@@ -1,3 +1,4 @@
+import { revision } from "../markdown/entities.mjs";
 import type { ChangeRequest } from "../application/change-provider.js";
 export interface DeliveryRecord {
   plan: string; stage: string; check: string;
@@ -33,4 +34,18 @@ export function summarize(id: string, revision: string, steps: DeliveryStep[], u
     total, completed, merged: count("gitlab") + count("github"), committed: count("commit"),
     manual: count("manual"), unconfirmed: total - completed,
   } };
+}
+
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+function canonical(value: JsonValue): string {
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (value && typeof value === "object")
+    return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + canonical(value[key]!)).join(",") + "}";
+  if (value === undefined || (typeof value === "number" && !Number.isFinite(value))) throw Error("Нужны данные JSON");
+  return JSON.stringify(value);
+}
+
+export function snapshotDigest(value: JsonValue): string {
+  return revision(canonical(value));
 }

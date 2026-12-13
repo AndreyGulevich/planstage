@@ -1,3 +1,4 @@
+import { safe, stat } from "../config/roots.mjs";
 import { live, baseline } from "../storage/source.mjs";
 import type { Source } from "../storage/catalog.js";
 import { folder, marker, rebase, render } from "./render.js";
@@ -64,4 +65,15 @@ export async function remotePlan(path: string, body: string, read: (path: string
     files.set(file, await read(file));
   }
   return assemble(path, files);
+}
+
+export function assets(root: string, source: Source, name: string) {
+  const paths: string[] = [];
+  const queue = [folder(name)+"/assets"];
+  for (const dir of queue) for (const item of (source.files(dir) ?? []).sort()) {
+    const path = dir + "/" + item;
+    if (stat(safe(root,path))?.isDirectory()) queue.push(path);
+    else paths.push(path);
+  }
+  return paths;
 }

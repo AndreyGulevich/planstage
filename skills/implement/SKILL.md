@@ -14,6 +14,13 @@ planstage contracts ID --stage ST --json
 
 Read the exact Markdown path from doctor. Check the stage, dependencies, affected rules and checks against the requested revision. Use the project's approval and readiness rules to decide whether work can start.
 
-For required dependencies, set EVIDENCE to the project-approved evidence JSON path relative to the repository root. Run `planstage delivery ID --file "$EVIDENCE" --json` and inspect the prerequisite entries in steps. An unfinished current stage can block the overall report. Check prerequisite IDs and revisions separately. A first stage with no prerequisites still needs the project's required approvals. Stop if required evidence is missing, blocked or unknown. Do not infer approval from a clean document.
+Run the two queries against the same project and evidence file. Omit both file flags if no evidence is needed.
+
+```sh
+planstage next ID --verified --file proof.json --json
+planstage context ID ST --revision REV --eligibility-digest DIGEST --file proof.json --json
+```
+
+Use the selected ID, stage, revision and eligibilityDigest from the first response. Check READY in both responses. Explain a refusal with `planstage why ID ST --file proof.json --json`. On mismatch repeat the selection. Resolve missing links in the original document. Stop on BLOCKED, UNKNOWN or a partial catalog. Required network checks need the same trusted provider passed by the caller to the API. A selection does not assign work.
 
 Preserve unrelated changes. Reproduce the expected behavior with a failing test, implement only the agreed stage and rerun the test. Follow the project’s impact analysis and verification rules. Run `planstage check --all --json` after edits. Record what ran, what failed and what remains unverified. Report the stage and changed paths without advancing another stage.

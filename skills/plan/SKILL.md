@@ -17,3 +17,5 @@ Search the returned plans by title, slug and ID. Open the matching Markdown path
 For a new proposal, use the project's creation command or the installed template in the active directory. Fill the identity and index entry. Describe the observable outcome, exclusions, risks and rollback. Link each requirement to a stage and a check with a reproducible expected result. Record prior rules with a file, full commit SHA and anchor where available.
 
 Replace ID with the actual plan ID. Check `planstage overlaps ID --json` and `planstage check --all --json`. Treat file hints as leads and unknown coverage as insufficient evidence. Report unresolved choices and stop at the proposal.
+
+Before opening a second plan, use `planstage next --verified --json` to check active work. A partial catalog or UNKNOWN cannot authorize a start. Keep one ID and one index entry. Declare prerequisite IDs and associate each CHECK with its stage through traceability or an explicit ST reference.

@@ -89,7 +89,9 @@ export function coordinate(project: Project, doc: Doc, configured: string | unde
       ({ project, path, anchor, revision, requirement: r.requirement }))),
   };
   validate(assignment);
-  return { assignment, warnings: conflicts(assignment, peers(project.root, options.peers)) };
+  const others = peers(project.root, options.peers);
+  const incompleteFiles = [assignment,...others].filter(a => !a.files.length).map(a => a.agent);
+  return { assignment, warnings: conflicts(assignment, others), incompleteFiles };
 }
 
 export function writeAssigned(project: Project, locate: () => Doc, configured: string | undefined,
@@ -109,5 +111,5 @@ export function writeAssigned(project: Project, locate: () => Doc, configured: s
     if (doc.id !== a.plan) throw Error("Перечитайте назначение для этого плана");
     return doc;
   }, { section: options.section, entity: options.entity, id: options.id, input: options.input,
-    revision: a.revision, dryRun: options.dryRun }, check);
+    revision: a.revision, dryRun: options.dryRun }, check, a.plan, a);
 }

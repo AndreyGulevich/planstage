@@ -1,6 +1,6 @@
 import { markdown, passport, planHeading } from "../markdown/parser.mjs";
 import { readPlan } from "../markdown/directory.js";
-import { live } from "./source.mjs";
+import { live, prefix } from "./source.mjs";
 
 const states = ["active", "verifying", "completed", "cancelled"];
 const folderOf = (status: string) => status === "blocked" ? "active" : status;
@@ -38,7 +38,7 @@ export function planRecord(path: string, text: string, scope: string, state: str
 export type Storage = { root: string; owners: Map<string, { dir: string }> };
 export type Source = {
   files(path: string): string[] | undefined;
-  read(path: string): string | null;
+  read(path: string, binary?: boolean): string | null;
   exists(path: string): boolean;
 };
 export type Issue = { code: string; path: string; fix: string; detail?: string; paths?: string[] };
@@ -119,4 +119,34 @@ export function candidates(storage: Storage, key: string, previous?: RecordOfPla
   const first = [...parsed.values()].find(record => record.id === key || record.slug === key);
   if (first?.id && first.id !== key) find(first.id);
   return documents.filter(doc => parsed.has(doc)).map(doc => parsed.get(doc)!);
+}
+
+// Только для проверенных запросов чтения. Запись и doctor по-прежнему обходят все документы.
+export function verifiedCatalog(storage: Storage, key?: string) {
+  const disk = live(storage.root);
+  const issues: Issue[] = [];
+  const source = {
+    ...disk,
+    read(path: string) {
+      if (!/\/(?:completed|cancelled)\/[^/]+\.md$/.test(path)) return disk.read(path);
+      const {text,whole} = prefix(storage.root,path);
+      if (whole) return text;
+      const header = passportSource(text);
+      if (header.length >= text.replace(/^\uFEFF/,"").length || /<|~~~|\x60{3}/.test(header)) return disk.read(path);
+      const slug = planSlug(path.split("/").at(-1)!);
+      if (key && (key === slug || passport(header).get("ID") === key)) return disk.read(path);
+      return header;
+    }
+  };
+  const entries = catalog(storage,undefined,undefined,issues,source);
+  const ids = new Set<string>();
+  for (const {record,validStatus} of entries) {
+    const {id,path} = record;
+    if (!validStatus || !id || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || ids.has(id))
+      issues.push({code: id && ids.has(id) ? "DUPLICATE_ID" : "INVALID_PASSPORT",path,fix:"Проверьте ID и статус"});
+    if (id) ids.add(id);
+  }
+  const matches = entries.filter(({record:r}) => key ? r.id === key || r.slug === key : r.status === "active");
+  if (key !== undefined && matches.length !== 1) throw Error("Укажите один ID плана");
+  return { entries:matches,partial:issues.length>0,issues };
 }

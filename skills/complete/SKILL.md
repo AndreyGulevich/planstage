@@ -17,4 +17,18 @@ Set EVIDENCE to the project-approved evidence JSON path relative to the reposito
 
 Match every required check, delivery, approval and CI result to the correct revision. Stop on missing, failed, blocked or unknown required evidence. Never convert an unverified result into acceptance.
 
-Only when closure is authorized and all requirements pass, set REV to the plan's current revision from doctor and REASON to the acceptance rationale. Preview with `planstage complete ID --reason "$REASON" --revision "$REV" --dry-run --json`. Inspect the destination, changed files and links. If the document changed, repeat verification. Otherwise rerun that exact command without `--dry-run` and verify the resulting status and index with doctor. Report remaining risks. Do not publish or merge as part of closure.
+Read the current revision from the plan. Set REV and REASON, then preview.
+
+```sh
+planstage complete ID --file "$EVIDENCE" --reason "$REASON" --revision "$REV" --dry-run --json
+```
+
+Check READY, the destination, the expected revision, files and links. Only when closure is authorized, set DIGEST to the returned previewDigest and apply with the same inputs.
+
+```sh
+planstage complete ID --file "$EVIDENCE" --reason "$REASON" --revision "$REV" --preview-digest "$DIGEST" --json
+planstage receipt ID --json
+planstage doctor --json
+```
+
+Remote projects require the trusted API client for both calls. Stop on a stale preview and review fresh evidence. After an interruption preserve the journal and lock. Have the owner exclude concurrent access, check the worktree Git directory and confirm the PID exited before moving the unchanged lock to a backup. Never move a live or unknown lock. Resume with the original apply arguments. Preserve conflicting edits. Report historical limits and remaining risks. Do not publish or merge as part of closure.

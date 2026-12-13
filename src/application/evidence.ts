@@ -1,14 +1,15 @@
 import { currentPlan } from "../markdown/directory.js";
 import { inspectChange, type DeliveryProvider } from "./change-provider.js";
-import { summarize, type DeliveryOptions, type DeliveryRecord, type DeliveryStep } from "../core/delivery.js";
+import { snapshotDigest, type JsonValue, summarize, type DeliveryOptions, type DeliveryRecord, type DeliveryStep } from "../core/delivery.js";
 import type { Project } from "../core/lifecycle.js";
-import { record, type Data } from "../schemas/registry.js";
+import { loadSchema, record, type Data } from "../schemas/registry.js";
 import { rows } from "../markdown/parser.mjs";
 import { revision } from "../markdown/entities.mjs";
-import { read } from "../storage/transactions.mjs";
+import { configPath } from "../storage/profiles.mjs";
+import { fingerprint, git as runGit, read } from "../storage/transactions.mjs";
 import { resolveCommit } from "../git/snapshot.mjs";
 import { cleanInput, reachable } from "../providers/local.mjs";
-import { witness } from "../providers/manual.js";
+import { inspectWitness, witness } from "../providers/manual.js";
 import { Blocked, type createGitlabProvider } from "../providers/gitlab.mjs";
 import { ids, inspectPlan, confirmed } from "../validation/plan.mjs";
 import { contractProject } from "../validation/contracts.mjs";
@@ -21,10 +22,15 @@ type Policy = { schema?: string; workflow?: Data; provider?: Data; git?: Data };
 type Gitlab = ReturnType<typeof createGitlabProvider>;
 type Info = ReturnType<typeof inspectPlan>;
 type Stage = Pick<DeliveryStep, "id" | "checks" | "declared">;
+type CheckIssue = {
+  stage: string;
+  check: string;
+  code: Extract<ReturnType<typeof inspectWitness>, string> | "MISSING_EVIDENCE" | "DUPLICATE_EVIDENCE" | "INPUT_MISMATCH";
+};
 const empty = (list: unknown) => Array.isArray(list) && !list.length;
 const full = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-function fromAgent(root: string, agent: NonNullable<DeliveryOptions["agent"]>): DeliveryRecord[] {
+function fromAgent(root: string, agent: NonNullable<DeliveryOptions["agent"]>, operation: Set<string>): DeliveryRecord[] {
   const { evidence: data, finish, author, limitations } = agent;
   if (
     !record(data) ||
@@ -45,7 +51,7 @@ function fromAgent(root: string, agent: NonNullable<DeliveryOptions["agent"]>): 
   const { plan, stage, revision: hash, evidence } = finish.handoff;
   if (typeof plan !== "string" || typeof stage !== "string" || typeof hash !== "string" || !Array.isArray(evidence))
     return [];
-  const snapshot = cleanInput(root);
+  const snapshot = cleanInput(root,operation);
   const current = (v: unknown) => record(v) && Object.entries(snapshot).every(([key, value]) => v[key] === value);
   if (!current(data.snapshot) || finish.git.head !== snapshot.head) return [];
   const runs = data.runs;
@@ -86,8 +92,9 @@ function fromAgent(root: string, agent: NonNullable<DeliveryOptions["agent"]>): 
   return [...latest.values()];
 }
 
-function portableStages(project: NonNullable<Project["portable"]>, text: string) {
+function portableStages(project: NonNullable<Project["portable"]>, text: string, final: boolean) {
   const { plan, diagnostics } = project.parse(text);
+  if (final && (!plan || diagnostics.length)) return { stages:[], checks:plan?.checks.map(c => c.id) ?? [] };
   if (!plan || diagnostics.length) throw Error("Сначала проверьте формат плана");
   const leaves = plan.stages.filter((s) => !["Retired", "Group"].includes(s.status));
   const stages = leaves.map(({ id, start, end }) => {
@@ -95,7 +102,7 @@ function portableStages(project: NonNullable<Project["portable"]>, text: string)
     const checks = plan.checks
       .filter(
         (c) =>
-          leaves.length === 1 ||
+          (leaves.length === 1 && (!final || !(ids(text.slice(c.start, c.end), "ST") as string[]).length)) ||
           plan.links.some((link) => link.stage === id && link.check === c.id) ||
           (ids(text.slice(c.start, c.end), "ST") as string[]).includes(id)
       )
@@ -124,7 +131,8 @@ async function merged(
   provider: Gitlab,
   target: string,
   id: string,
-  input: string
+  input: string,
+  final: boolean
 ) {
   const origin = contractProject(project.root);
   if (!origin || !provider?.capture || !target) throw Error();
@@ -149,15 +157,70 @@ async function merged(
     JSON.stringify(agreement(info.sections, true)) !== JSON.stringify(agreement(prior.sections, true))
   )
     throw new Blocked("Изменён согласованный план");
-  if (capture.sources[1]?.mergedSha !== input || capture.sources[1].pipeline.status !== "success") throw Error();
+  const { projectId, targetSha } = capture;
+  const sources: (typeof capture.sources[number] & { approvers?: number[] })[] = capture.sources;
+  if (sources[1]?.mergedSha !== input || sources[1].pipeline.status !== "success") throw Error();
+  if (final && (!projectId || !full.test(targetSha) || !sources[0]?.approvers?.length ||
+      sources[0]?.mergedSha !== plan.sha || sources.some(s => !s.pipeline?.id || s.pipeline.status !== "success")))
+    throw Error();
+  return { project: origin, projectId, target, targetSha, approvedRevision: revision(capture.planText),
+    sources: sources.map(({stage, headSha, baseSha, mergedSha, approvers, pipeline}) => ({
+      stage, headSha, baseSha, mergedSha, approvers, run: pipeline?.id, sha: pipeline?.sha
+    })) };
+
 }
 
-export async function delivery(
+// В снимок попадают только данные. Клиент провайдера и текст журналов остаются снаружи.
+const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
+function proof(root: string, options: DeliveryOptions | string, final: boolean): DeliveryOptions {
+  if (typeof options !== "string") return structuredClone(options);
+  const text = read(root, options);
+  if (text === null && final) return {};
+  if (text === null) throw Error("Не найден файл подтверждений");
+  try { return JSON.parse(text); } catch { throw Error("Проверьте JSON подтверждений"); }
+}
+
+function inputs(project: Project & {configRevision?: string | null}, policy: Policy, bundle: DeliveryOptions) {
+  const { root, portable } = project;
+  const config = fingerprint(root, configPath(root));
+  const profile = loadSchema(root, portable?.profile.id ?? "vinteo-v1");
+  if ((project.configRevision !== undefined && config !== project.configRevision) ||
+      (portable && snapshotDigest(json(profile)) !== snapshotDigest(json(portable.profile))))
+    throw Error("Изменились правила или схема, заново откройте проект");
+  const target = String(policy.git?.target ?? policy.git?.base ?? "");
+  let targetSha = null;
+  try { targetSha = resolveCommit(root,target); } catch { /* Нет локальной цели */ }
+  const position = { branch: runGit(root, "rev-parse", "--abbrev-ref", "HEAD") as string, head: resolveCommit(root, "HEAD") as string,
+    target, targetSha: targetSha as string | null, project: contractProject(root) ?? null };
+  if (!bundle || (bundle.records !== undefined && !Array.isArray(bundle.records)))
+    throw Error("Проверьте подтверждения");
+  const logs = bundle.records?.map(r => {
+    try { return fingerprint(root, r.log); } catch { return null; }
+  });
+  const records = bundle.records?.map(r => {
+    if (!r) return null;
+    const { plan, stage, check, source, revision, input, author, limitations, log, digest, result, name, reason } = r;
+    return { plan, stage, check, source, revision, input, author, limitations, log, digest, result, name, reason };
+  });
+  const requests = (map: DeliveryOptions["pullRequests"]) => map && Object.fromEntries(
+    Object.entries(map).map(([stage, r]) => [stage, r && {
+      number:r.number, target:r.target, base:r.base, head:r.head, merged:r.merged
+    }]));
+  const evidence = { records, mergeRequests:requests(bundle.mergeRequests), pullRequests:requests(bundle.pullRequests),
+    agent:bundle.agent };
+  const rulesDigest = snapshotDigest(json({ config, profile, policy }));
+  return { position, rulesDigest, localDigest: snapshotDigest(json({ position, rulesDigest, evidence, logs })) };
+}
+
+async function evaluate(
   project: Project,
   config: Policy,
   provider: Gitlab | DeliveryProvider,
   doc: Doc,
-  options: DeliveryOptions | string = {}
+  bundle: DeliveryOptions,
+  current: () => string,
+  final: boolean,
+  operation = new Set<string>()
 ) {
   const { root, portable } = project;
   const { workflow = {}, git = {} } = config;
@@ -173,7 +236,7 @@ export async function delivery(
         : !strict && portable && mode === "manual" && type === "manual"
           ? "manual"
           : undefined;
-  const bundle: DeliveryOptions = typeof options === "string" ? JSON.parse(read(root, options) ?? "") : options;
+
   if (
     !bundle ||
     typeof bundle !== "object" ||
@@ -181,10 +244,13 @@ export async function delivery(
     (bundle.records !== undefined && !Array.isArray(bundle.records))
   )
     throw Error("Проверьте подтверждения");
+
+  const facts: JsonValue[] = [];
+  const checkIssues: CheckIssue[] = [];
   const records = [...(bundle.records ?? [])];
   if (bundle.agent && source === "commit") {
     try {
-      records.push(...fromAgent(root, bundle.agent));
+      records.push(...fromAgent(root, bundle.agent, operation));
     } catch {
       /* Недоступный снимок не подтверждает поставку. */
     }
@@ -192,7 +258,7 @@ export async function delivery(
   const info = portable ? undefined : inspectPlan({ plan: doc.text, mode: "draft" }, project);
   const { stages, checks } = info
     ? { stages: stagesOf(info), checks: info.checks }
-    : portableStages(portable!, doc.text);
+    : portableStages(portable!, doc.text, final);
   const assigned = new Set(stages.flatMap((stage) => stage.checks));
   const unassigned = checks.filter((check) => !assigned.has(check));
   const branch = typeof git.target === "string" ? git.target : "";
@@ -215,6 +281,7 @@ export async function delivery(
     if (source === "gitlab" && !portable && (!info || !confirmed(info, stage.id))) return fail("Нет записи о слиянии");
     if (!stage.checks.length) return fail("Нет привязанных CHECK");
     const evidence: DeliveryRecord[] = [];
+    const issues: CheckIssue[] = [];
     for (const check of stage.checks) {
       const entries = records.filter(
         (r) =>
@@ -224,10 +291,17 @@ export async function delivery(
           r.revision === doc.revision &&
           r.source === source
       );
-      const entry = entries.length === 1 && witness(root, entries[0]!);
-      if (!entry || (evidence.length && entry.input !== evidence[0]!.input))
-        return fail("Нет однозначного подтверждения " + check);
-      evidence.push(entry);
+      const entry = !entries.length ? "MISSING_EVIDENCE" :
+        entries.length > 1 ? "DUPLICATE_EVIDENCE" : inspectWitness(root, entries[0]!);
+      if (typeof entry === "string") issues.push({ stage:stage.id, check, code:entry });
+      else if (evidence.length && entry.input !== evidence[0]!.input)
+        issues.push({ stage:stage.id, check, code:"INPUT_MISMATCH" });
+      else evidence.push(entry);
+      if (issues.length && !final) break;
+    }
+    if (issues.length) {
+      checkIssues.push(...issues);
+      return fail("Нет однозначного подтверждения " + issues[0]!.check);
     }
     const input = evidence[0]!.input;
     if (source === "commit") {
@@ -249,6 +323,9 @@ export async function delivery(
         return fail(github ? "Нужны номер PR и SHA слияния этапа" : "Нужны номер MR и SHA слияния этапа");
       const result = await inspectChange(provider, "check", request, { root, config });
       if (result.status !== "READY") return fail(result.reason!, result.status);
+      const { projectId, number, target, head, base, merged, start, diffBase, source: branchName, approver, run } = result.change!;
+      facts.push(json({ stage:stage.id, project: result.project, projectId, number, target, head, base, merged, start,
+        diffBase, source: branchName, approver, run }));
     } else if (source === "gitlab") {
       const normalize = (ref: string) => ref.replace(/^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)/, "");
       const base = normalize(String(git.base ?? ""));
@@ -257,7 +334,7 @@ export async function delivery(
       if (full.test(base)) return fail("Нужна проверяемая целевая ветка", "UNKNOWN");
       try {
         if (!provider || !("capture" in provider)) throw Error();
-        await merged(project, doc, info!, provider, target, stage.id, input);
+        facts.push(json(await merged(project, doc, info!, provider, target, stage.id, input, final)));
       } catch (e) {
         return e instanceof Blocked ? fail(e.message) : fail("Недостаточно данных GitLab", "UNKNOWN");
       }
@@ -266,7 +343,53 @@ export async function delivery(
   }
   const steps: DeliveryStep[] = [];
   for (const stage of stages) steps.push(await check(stage));
-  if (revision(currentPlan(root, doc.path)) !== doc.revision || (target && resolveCommit(root, branch) !== target))
+  if (revision(current()) !== doc.revision || (target && resolveCommit(root, branch) !== target))
     throw Error("Вход изменился во время проверки");
-  return summarize(doc.id, doc.revision, steps, unassigned);
+  return { report:summarize(doc.id, doc.revision, steps, unassigned), facts, checkIssues };
+}
+
+export async function deliverySnapshot(project: Project, config: Policy, provider: Gitlab | DeliveryProvider, doc: Doc,
+                                       options: DeliveryOptions | string = {},
+                                       current = () => currentPlan(project.root, doc.path), final = false, operation = new Set<string>()) {
+  const { root } = project;
+  const bundle = proof(root,options,final);
+  const local = inputs(project,config,bundle);
+  let { report, facts, checkIssues } = await evaluate(project,config,provider,doc,bundle,current,final,operation);
+  // Ответы по отдельным этапам обязаны описывать один проект и одну редакцию цели.
+  const targets = new Set(facts.map(fact => {
+    const data = fact as Data;
+    return JSON.stringify([data.project,data.projectId,data.target,data.targetSha ?? data.base]);
+  }));
+  if (targets.size > 1) {
+    const steps = report.steps.map(step => step.status !== "READY" ? step :
+      {...step, status:"UNKNOWN" as const, reason:"Изменился проект или цель", evidence:[]});
+    report = summarize(doc.id,doc.revision,steps,report.unassigned);
+  }
+  const usesAgent = bundle.agent && report.steps.some(s => s.evidence.some(r =>
+    !bundle.records?.some(item=>item?.plan===r.plan && item.stage===r.stage && item.check===r.check && item.revision===r.revision)));
+  const agentInput = usesAgent ? cleanInput(root,operation) : undefined;
+  const guardLocal = () => {
+    if (agentInput && agentInput.index !== cleanInput(root,operation).index)
+      throw Error("Изменился индекс Git");
+    if (inputs(project,config,proof(root,options,final)).localDigest !== local.localDigest ||
+        report.steps.some(s => s.evidence.some(r => !witness(root,r))))
+      throw Error("Вход изменился во время проверки");
+  };
+  guardLocal();
+  // После отдельного запроса readiness перепроверяем и документ.
+  // Во время переноса за его текущую версию отвечает журнал замен.
+  const guard = final ? guardLocal : () => {
+    guardLocal();
+    if (revision(current()) !== doc.revision) throw Error("Редакция изменилась во время проверки");
+  };
+  const inputDigest = snapshotDigest(json({ local:local.localDigest, report, facts }));
+  const proofFiles = new Set([...(typeof options === "string" ? [options] : []),
+    ...(bundle.records ?? []).map(r=>r?.log), ...report.steps.flatMap(s=>s.evidence.map(r=>r.log))]);
+  return { report, inputDigest, facts, guard, proofFiles, checkIssues, ...local };
+}
+
+export async function delivery(project: Project, config: Policy, provider: Gitlab | DeliveryProvider, doc: Doc,
+                               options: DeliveryOptions | string = {}) {
+  const bundle = typeof options === "string" ? proof(project.root,options,false) : options;
+  return (await evaluate(project,config,provider,doc,bundle,() => currentPlan(project.root,doc.path),false)).report;
 }

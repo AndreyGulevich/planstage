@@ -1,6 +1,6 @@
 {
   "name": "planstage",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
   "license": "MIT",
   "type": "module",
@@ -41,9 +41,9 @@
     "integrations/{github-actions,gitlab-ci}/check.yml",
     "dist/core/{contracts,conflicts}.{js,d.ts}",
     "dist/application/{history,overlaps}.{js,d.ts}",
-    "dist/core/delivery.{js,d.ts}",
+    "dist/core/{delivery,eligibility}.{js,d.ts}",
     "dist/providers/manual.{js,d.ts}",
-    "dist/application/{evidence,graph,progress,coordination}.{js,d.ts}",
+    "dist/application/{acceptance,complete,evidence,graph,next,progress,coordination}.{js,d.ts}",
     "dist/core/lifecycle.{js,d.ts}",
     "dist/markdown/{directory,render}.{js,d.ts}",
     "dist/application/migrate.{js,d.ts}",
@@ -76,7 +76,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "npm run build && node --test tests/e2e/standalone.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=4 tests/e2e/acceptance.test.mjs tests/e2e/completion.test.mjs tests/e2e/consumer-profile.test.mjs tests/e2e/context.test.mjs tests/e2e/contracts.test.mjs tests/e2e/coordination.test.mjs tests/e2e/directory-lifecycle.test.mjs tests/e2e/directory-write.test.mjs tests/e2e/eligibility.test.mjs tests/e2e/manifest-upgrade.test.mjs tests/e2e/next.test.mjs tests/e2e/profile-policy.test.mjs tests/e2e/public-api.test.mjs tests/e2e/public-upgrade.test.mjs tests/e2e/receipt.test.mjs tests/e2e/standalone.test.mjs",
     "test:upgrade": "node --test tests/e2e/upgrade.test.mjs"
   },
   "author": "Krivega",

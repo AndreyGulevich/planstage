@@ -20,6 +20,9 @@ import { renderPlan, type PlanInput } from "./schemas/document.js";
 
 export * from "./index.mjs";
 export * from "./core/model.js";
+export { snapshotDigest, type JsonValue } from "./core/delivery.js";
+export type { CompleteOptions, CompletionReport, Receipt } from "./application/complete.js";
+export type { AcceptanceReport } from "./application/acceptance.js";
 export type { DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
 export { resolveConfig, renderPlan };
 export { loadSchema, createSchema, listSchemas, ProfileError, type Profile, type Language } from "./schemas/registry.js";
@@ -29,6 +32,16 @@ export { PlanFormatError, type Diagnostic, type DiagnosticCode, type FormatOptio
 export { createPlanStage as createPlanflow };
 export type Planflow = PlanStage;
 export type PlanflowOptions = PlanStageOptions;
+
+export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
+  { mode: "stage"; stage: string } | { mode: "draft" | "review" | "final"; stage?: never }
+);
+export interface CreateOptions {
+  name: string; slug: string; issue: string; base?: string; scope?: string; dryRun?: boolean;
+}
+export type WriteOptions = { revision: string; dryRun?: boolean } & (
+  { section: string; entity?: never; id?: never } | { entity: string; id?: string; section?: never }
+) & ({ input: unknown; file?: never } | { file: string; input?: never });
 
 export interface PlanStageOptions {
   root: string;
@@ -60,3 +73,4 @@ export function createPlanStage({ root, config, provider, trusted }: PlanStageOp
     model: (key: string) => parseText(api.locate(key).text ?? "")
   };
 }
+export { evaluateEligibility, type Eligibility } from "./core/eligibility.js";

@@ -15,6 +15,8 @@ export function ownership(raw: string | null, file: string, agent?: string): Rec
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.2.0" &&
+    data?.version !== "0.1.0" &&
     (!prior || Number(prior[1]) > 24)
   )
     throw Error("Несовместимая версия " + file);

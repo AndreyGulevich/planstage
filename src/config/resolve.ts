@@ -51,3 +51,17 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   if (!Object.hasOwn(scopes, String(config.defaultScope ?? Object.keys(scopes)[0]))) throw new ProfileError("defaultScope", file);
   return { config, profile, configRevision: raw === undefined ? null : revision(raw) };
 }
+
+// Дополнительные правила начала работы нельзя подтвердить одной записью о поставке этапа.
+export function startPolicy(config: {workflow?: Data; provider?: Data}, portable: boolean) {
+  const { workflow = {}, provider } = config;
+  const mode = workflow.delivery ?? "mr";
+  const type = provider?.type ?? "gitlab";
+  const supported = (type === "github" && mode === "pr") || (type === "gitlab" && mode === "mr") ||
+    (type === "local" && mode === "commit") || (type === "manual" && mode === "manual");
+  if (!supported) return "UNSUPPORTED_DELIVERY";
+  if (portable && (workflow.requirePlanApproval || workflow.requirePlanMerge)) return "PLAN_APPROVAL_UNKNOWN";
+  if ((workflow.requireStageMerge || workflow.requireSuccessfulCI) && !["pr","mr"].includes(String(mode)))
+    return "UNSUPPORTED_RULE";
+  return undefined;
+}

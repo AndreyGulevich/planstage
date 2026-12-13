@@ -17,7 +17,7 @@ export interface MigrationOptions {
   dryRun?: boolean;
 }
 
-function references(root: string, path: string, text: string, before: Map<string,string>) {
+export function references(root: string, path: string, text: string, before: Map<string,string>) {
   const doc = parseDocument(text.replace(/^\uFEFF/, ""), {includeImages:true, includeUnlabeled:true});
   const hashes = new Map<string,string>();
   for (const url of doc.urls as string[]) {
@@ -36,7 +36,7 @@ function references(root: string, path: string, text: string, before: Map<string
   return [...hashes];
 }
 
-function incoming(root: string, source: Source, path: string, before: Map<string,string>) {
+export function incoming(root: string, source: Source, path: string, before: Map<string,string>) {
   for (const file of documents(root)) {
     if (before.has(file)) continue;
     const body = source.read(file);
@@ -50,7 +50,7 @@ function incoming(root: string, source: Source, path: string, before: Map<string
   }
 }
 
-function snapshot(source: Source, path: string) {
+export function snapshot(source: Source, path: string) {
   const entry = source.read(path)!;
   const files = new Map([[path,entry]]);
   const directory = entry.startsWith(marker);

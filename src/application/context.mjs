@@ -5,7 +5,9 @@ import { blocks, revision } from '../markdown/entities.mjs';
 import { currentPlan } from '../markdown/directory.js';
 import { projectStage } from './views.mjs';
 
-export function relatedStage(config, plan, id, { full = false, revision: expected } = {}) {
+/** @param {{full?:boolean,revision?:string}} [options] */
+export function relatedStage(config, plan, id, options = {}) {
+  const { full = false, revision: expected } = options;
   if (expected !== undefined && expected !== plan.revision)
     throw Error('Редакция плана изменилась. Повторите чтение.');
   const projection = projectStage(plan, id, config);

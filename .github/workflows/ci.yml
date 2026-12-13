@@ -19,5 +19,6 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm test
+      - name: Test installed archive and public API contracts
+        run: npm test
       - run: npm pack --dry-run --ignore-scripts

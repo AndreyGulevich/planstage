@@ -6,6 +6,16 @@ import { transfer, type Change } from "../storage/journal.js";
 import { documents, redirect } from "../storage/links.mjs";
 import { revision } from "../markdown/entities.mjs";
 
+import { assemble, assets, members } from "../markdown/directory.js";
+import { folder as directory, marker, render } from "../markdown/render.js";
+import { planLinkIssues } from "../validation/workspace.js";
+import { live } from "../storage/source.mjs";
+
+function assertLinks(source: Pick<Source, "read" | "exists">, path: string, text: string, materials: string[]) {
+  const [issue] = planLinkIssues(source, path, text, materials);
+  if (issue) throw Error("Проверьте ссылку в " + issue.path + " — " + (issue.detail ?? issue.code));
+}
+
 function pointer(text: string, file: string) {
   const pattern = "](" + file + ")";
   const lines = text.split(/(?<=\n)/);
@@ -34,12 +44,19 @@ function addIndex(text: string, link: string, cells: string[]) {
 }
 
 export function transition(project: Project, key: string, action: Action, options: Options) {
+  if (typeof action !== "string" || action === "complete") throw Error("Используйте api.complete с evidence, dryRun и previewDigest");
+  const { prepare, verify } = transitionSteps(project, key, action, options);
+  const { reason, revision, to, dryRun = false } = options;
+  return transfer(project.root, { action, key, reason, revision, to: to ?? null }, dryRun, (view, date) => prepare(view, date), verify);
+}
+
+export function transitionSteps(project: Project, key: string, action: Action, options: Options) {
   const { root } = project;
-  const { reason, revision: expected, to, dryRun = false } = options;
+  const { reason, revision: expected, to } = options;
   if (!key || !Object.hasOwn(destinations, action) || (action === "verify" ? to !== "verifying" : to !== undefined))
     throw Error("Проверьте команду и укажите для verify --to verifying");
   const status = destinations[action];
-  function prepare(source: Source, date: string) {
+  function prepare(source: Source, date: string, rollback = false) {
     const all = catalog(project, undefined, undefined, undefined, source);
     const matches = all.filter(({ record: r }) => r.id === key || r.slug === key);
     const found = matches[0];
@@ -48,20 +65,51 @@ export function transition(project: Project, key: string, action: Action, option
     const { record, validStatus, fields } = found;
     if (!validStatus) throw Error("Проверьте каталог и статус плана");
     const { path: from, text: original, id } = record;
-    if (source.read(from) !== original) throw Error("Сначала выполните migrate --to single");
+    const split = source.read(from)?.startsWith(marker) ?? false;
+    const beforeParts = split ? render(from,original) : new Map([[from,original]]);
+    if ([...beforeParts].some(([file,body])=>source.read(file)!==body)) throw Error("План изменился");
     if (expected !== revision(original)) throw Error("Редакция изменилась, повторите чтение");
     const file = from.slice(from.lastIndexOf("/") + 1);
     const folder = project.owners.get(record.scope)!.dir + "/" + (status === "blocked" ? "active" : status);
     const path = folder + "/" + file;
     const move = from !== path;
     if (move && source.read(path) !== null) throw Error("Путь занят " + path);
+    if (split && move && (members(source,path).length || assets(root,source,path).length))
+      throw Error("Занят каталог " + directory(path));
+    const reroute = (name:string,body:string) => redirect(name,body,from,path,project,undefined,split);
     let text = changeStatus(project, record, action, reason, date);
-    if (move) text = redirect(from, text, from, path, project);
+    if (move) text = reroute(from,text);
     if (!project.portable && action === "complete") {
       const report = validate(project, { ...record, path, text }, { mode: "final", preview: true });
       if (report.errors.length) throw Error(report.errors.map(e => e.message).join("\n"));
     }
-    const files: Change[] = [{ path, before: move ? null : original, after: text, ...(move && { modeFrom: from }) }];
+    const afterParts = split ? render(path,text) : new Map([[path,text]]);
+    if (split && assemble(path,afterParts)!==text) throw Error("Нарушена сборка плана");
+    const dirs = new Set([folder]);
+    const files: Change[] = [];
+    const removeParts: Change[] = [];
+    for (const [name,after] of afterParts) {
+      const prior = name===path ? from : directory(from)+name.slice(directory(path).length);
+      dirs.add(name.slice(0,name.lastIndexOf("/")));
+      if (move && source.read(name)!==null) throw Error("Занят путь " + name);
+      files.push({path:name,before:beforeParts.get(name)??null,after,...(move && {modeFrom:prior})});
+    }
+    for (const [name,before] of beforeParts) if (!afterParts.has(name)) {
+      const dest = name===from ? path : directory(path)+name.slice(directory(from).length);
+      removeParts.push({path:name,before,after:null,modeFrom:dest});
+    }
+    const materials: string[] = [];
+    if (split && move) for (const name of assets(root,source,from)) {
+      const dest = directory(path)+name.slice(directory(from).length);
+      const binary = !/\.md$/i.test(name);
+      const bytes = source.read(name, binary);
+      if (bytes===null || source.exists(dest)) throw Error("Проверьте материал " + name);
+      dirs.add(dest.slice(0,dest.lastIndexOf("/")));
+      materials.push(dest);
+      const after = binary ? bytes : reroute(name, bytes);
+      files.push({path:dest,before:null,after,binary,modeFrom:name});
+      removeParts.push({path:name,before:bytes,after:null,binary,modeFrom:dest});
+    }
     const oldIndex = from.slice(0, -file.length) + "README.md";
     const nextIndex = folder + "/README.md";
     const before = source.read(oldIndex);
@@ -69,32 +117,48 @@ export function transition(project: Project, key: string, action: Action, option
     const { row, link, remove } = pointer(before, file);
     const message = reason.trim().replaceAll("|", "\\|");
     if (move) {
-      files.push({ path: oldIndex, before, after: redirect(oldIndex, remove, from, path, project) });
+      files.push({ path: oldIndex, before, after: reroute(oldIndex,remove) });
       const current = source.read(nextIndex);
       if (current?.includes("](" + file + ")")) throw Error("Повтор указателя " + file);
       const cells = ["completed", "cancelled"].includes(status) ? [date, link, message] :
         [fields.get("Приоритет") || "—", link, message, fields.get("Следующий пересмотр") || "—"];
-      const after = addIndex(current ? redirect(nextIndex, current, from, path, project) : "# " + status + "\n\n", link, cells);
+      const after = addIndex(current ? reroute(nextIndex,current) : "# " + status + "\n\n", link, cells);
       pointer(after, file);
       files.push({ path: nextIndex, before: current, after });
       for (const name of documents(root)) {
         if ([from, path, oldIndex, nextIndex].includes(name)) continue;
+        if (split && [from,path].some(p=>name.startsWith(directory(p)+"/"))) continue;
         const body = source.read(name);
-        if (!body || (!body.includes(file) && !body.includes("%"))) continue;
-        const updated = redirect(name, body, from, path, project);
+        if (!body || (!body.includes(file.slice(0,-3)) && !body.includes("%"))) continue;
+        const updated = reroute(name,body);
         if (updated !== body) files.push({ path: name, before: body, after: updated });
       }
-      files.push({ path: from, before: original, after: null, modeFrom: path });
+      files.push(...removeParts);
     } else if (row.startsWith("|")) {
       const updated = row.replace(/(\]\([^)]+\)\s*\|)(?:\\\||[^|\n])*/, (_, prefix) => prefix + " " + message + " ");
       if (updated !== row) files.push({ path: oldIndex, before, after: before.replace(row, () => updated) });
     }
-    const plan = { id: id!, path, status, revision: revision(text), files: files.map(f => f.path) };
-    return { plan, dirs: [folder], files };
+    if (project.portable && action === "complete" && !rollback) {
+      // Проверяем будущее дерево до первой записи, в том числе при повторе по журналу.
+      const after = new Map(files.map(f => [f.path, f.after]));
+      const projected = {
+        exists: (file: string) => after.has(file) ? after.get(file) !== null : source.exists(file),
+        read: (file: string) => after.has(file) ? after.get(file)! : source.read(file),
+      };
+      assertLinks(projected, path, text, materials);
+    }
+    const plan = { id: id!, path, status, revision: revision(text), files: files.filter(f=>f.before!==f.after).map(f => f.path) };
+    return { plan, dirs: [...dirs], files };
   }
-  return transfer(root, { action, key, reason, revision: expected, to: to ?? null }, dryRun, prepare, plan => {
+  function verify(plan: ReturnType<typeof prepare>["plan"]) {
     const hits = catalog(project).filter(e => e.record.id === plan.id);
     if (hits.length !== 1 || hits[0]!.record.path !== plan.path || hits[0]!.record.status !== status)
       throw Error("Проверьте единственность и статус плана");
-  });
+    if (project.portable && action === "complete") {
+      const source = live(root);
+      const materials = source.read(plan.path)?.startsWith(marker) ? assets(root, source, plan.path) : [];
+      assertLinks(source, plan.path, hits[0]!.record.text, materials);
+    }
+  }
+  return { prepare, verify };
 }

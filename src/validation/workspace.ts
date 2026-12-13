@@ -8,10 +8,9 @@ export function validDate(value: string) {
   return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
 }
 
-function audit(storage: Storage, source: Source, today: string) {
-  const errors: Issue[] = [], warnings: Issue[] = [];
-  const found = new Set<string>();
-  const entries = catalog(storage, undefined, undefined, errors, source, found);
+type LinkSource = Pick<Source, "read" | "exists">;
+
+function linkInspector(source: LinkSource, errors: Issue[]) {
   const documents = new Map<string, ReturnType<typeof parseDocument>>();
   function document(path: string, text?: string) {
     if (!documents.has(path)) {
@@ -40,6 +39,27 @@ function audit(storage: Storage, source: Source, today: string) {
     return targets;
   }
 
+  return { document, links };
+}
+
+export function planLinkIssues(source: LinkSource, path: string, text: string, materials: string[]) {
+  const issues: Issue[] = [];
+  const { document, links } = linkInspector(source, issues);
+  links(path, document(path, text)!);
+  for (const file of materials) {
+    if (!/\.md$/i.test(file)) continue;
+    const doc = document(file);
+    if (!doc) issues.push({ code:"BROKEN_LINK", path:file, fix:"Восстановите материал" });
+    else links(file, doc);
+  }
+  return issues;
+}
+
+function audit(storage: Storage, source: Source, today: string) {
+  const errors: Issue[] = [], warnings: Issue[] = [];
+  const found = new Set<string>();
+  const entries = catalog(storage, undefined, undefined, errors, source, found);
+  const { document, links } = linkInspector(source, errors);
   const indexes = new Map<string, Map<string, number> | undefined>();
   function checkIndex(index: string) {
     if (!indexes.has(index)) {

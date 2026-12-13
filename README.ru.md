@@ -2,10 +2,15 @@
 
 PlanStage хранит планы в Markdown рядом с кодом. CLI и библиотека ESM работают с одними файлами.
 Для отдельного проекта достаточно Git, Node.js от 22.12 и npm. Сервер не нужен.
-Установите опубликованный пакет или соберите его из исходников. Лицензия MIT.
+При обновлении с 0.1.0 учтите, что для завершения плана нужны доказательства и отпечаток просмотра.
+[Порядок перехода](docs/migration.md) ·
+[Проверенные сочетания и ограничения](docs/compatibility.md) · Лицензия MIT.
+
+Установка версии 0.2.1 из реестра npm
 
 ```sh
-npm install --save-dev --save-exact planstage
+npm install --save-dev --save-exact --ignore-scripts planstage@0.2.1
+npx planstage@0.2.1 --version
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -21,7 +26,7 @@ PF="$PWD/node_modules/.bin/planstage"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.1.0.tgz"
+ARCHIVE="$PWD/planstage-0.2.1.tgz"
 ```
 
 Сверьте SHA-256 архива с контрольной суммой поставщика. Установите инструмент в отдельный
@@ -120,9 +125,38 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
   Для перехода на проверку используйте `verify timer --to verifying --reason "Реализовано" --revision SHA256`.
   Каждый переход меняет редакцию. Возьмите её из нового `read timer checks --json`.
 - Проверьте `validate timer --mode final` и отдельно `delivery timer --file proof.json`.
-  До закрытия требуйте READY. Команда `complete timer --reason "Проверено" --revision SHA256`
-  проверяет записи в документе и переносит его в completed. Она сама не проверяет журнал и Git.
+  С версии 0.2.0 для завершения нужны доказательства и отпечаток просмотра.
   После любого изменения плана прежнее подтверждение теряет актуальность.
+
+Для продолжения после перерыва подставьте полный ID из list. Без ID проверенный выбор
+сравнивает все активные планы. Вторая команда принимает этап, revision и eligibilityDigest
+из первого ответа. Для первого этапа без зависимостей можно убрать оба флага `--file`.
+
+```sh
+"$PF" next ID --verified --file proof.json --json
+"$PF" context ID ST --revision REV --eligibility-digest DIGEST --file proof.json --json
+```
+
+Только код 0 и READY разрешают старт. Код 1 означает запрет, код 2 — ошибку,
+неполный каталог или UNKNOWN. При изменении входов заново выполните выбор.
+Причины показывает `why ID ST --file proof.json --json`. Методы API называются
+`verifiedNext`, `verifiedContext` и `eligibility`. Используйте один доверенный провайдер.
+
+После выполнения всех CHECK подготовьте свежие доказательства для текущей редакции REV.
+Проверьте список файлов и перенесите previewDigest из просмотра в PREVIEW.
+
+```sh
+"$PF" complete ID --file proof.json --reason "Проверено" --revision REV --dry-run --json
+"$PF" complete ID --file proof.json --reason "Проверено" --revision REV --preview-digest PREVIEW --json
+"$PF" receipt ID --json
+```
+
+Если после закрытия изменились ссылки, укажите редакцию результата из `complete`
+в команде `receipt ID --revision SHA256`. При `matchesCurrent: false` протокол
+относится только к выбранной исторической редакции.
+
+Запись разделов и переходы работают также в составном формате. Для восстановления
+после прерывания следуйте [порядку проверки блокировки и журнала](docs/acceptance.md).
 
 Пример структуры proof.json для local. Замените условные значения данными реального запуска.
 Для каждой пары этапа и проверки нужна одна запись. Журнал должен быть читаемым непустым

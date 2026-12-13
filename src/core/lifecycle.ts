@@ -45,7 +45,10 @@ export function finalIssues({ plan }: ParseResult, delivery?: string) {
 }
 
 export function changeStatus(project: Project, record: ReturnType<typeof planRecord>, action: Action, reason: string, date: string) {
-  const { text, status } = record;
+  const { status } = record;
+  // Смещения Markdown отсчитываются от первого символа после BOM.
+  const bom = record.text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const text = record.text.slice(bom.length);
   const to = destinations[action];
   if (!allowed(status, to)) throw Error("Недопустимый переход " + status + " → " + to);
   if (!record.feature || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(record.id ?? "")) throw Error("Сначала проверьте формат и ID");
@@ -98,5 +101,5 @@ export function changeStatus(project: Project, record: ReturnType<typeof planRec
     if (rebuild(text, false, project) !== text) throw Error("Сверьте вычисляемые блоки SDK");
     result = rebuild(result, false, project);
   }
-  return result;
+  return bom + result;
 }

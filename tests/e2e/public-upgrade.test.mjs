@@ -1,0 +1,91 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync,readFileSync,writeFileSync,cpSync,readdirSync,statSync,rmSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { join,resolve } from "node:path";
+import { temp,emptyProject,manifest } from "../helpers/packed.mjs";
+import { sections } from "../helpers/sections.mjs";
+import { hash, installed } from "../helpers/scenario.mjs";
+import fixture from "../fixtures/managed-0.1.0.json" with { type:"json" };
+
+function hashes(root) {
+  return Object.fromEntries(readdirSync(root,{recursive:true}).sort()
+    .filter(p=>!p.startsWith(".git/")&&statSync(join(root,p)).isFile())
+    .map(p=>[p,hash(readFileSync(join(root,p)))]));
+}
+
+const baselines = [
+  ["0.1.0", process.env.PLANSTAGE_BASE_ARCHIVE, "c8e18a441d87e181c4f8108995a7d6344a68aa99851244cc90a58ccae80a01f6"],
+];
+if (process.env.PLANSTAGE_PREVIOUS_ARCHIVE)
+  baselines.push(["0.2.0", process.env.PLANSTAGE_PREVIOUS_ARCHIVE, "d557bbd2acb40f0df575e13ce270efb70096b82667c6756ea9b350cf5042a5e3"]);
+
+for (const [version, archive, digest] of baselines)
+test("Откат восстанавливает прежние настройки и навыки вместе " + version,async()=>{
+  let old;
+  if (archive) {
+    assert.equal(hash(readFileSync(archive)),digest);
+    const dir=join(temp,"baseline-" + version);
+    mkdirSync(dir);
+    writeFileSync(join(dir,"package.json"),'{"private":true}');
+    execFileSync("npm",["install","--offline","--no-audit","--no-fund","--ignore-scripts","--omit=peer",resolve(archive)],{cwd:dir});
+    old=join(dir,"node_modules/planstage/bin/planstage.mjs");
+  }
+  const candidate=hash(readFileSync(join(temp,manifest.filename)));
+  const previousModule=old?await import(pathToFileURL(resolve(old,"../../dist/index.js"))):await installed();
+  for(const schema of old?["standard","lightweight"]:["standard"]) {
+    const {cwd,run,git}=emptyProject();
+    const previous=(...args)=>JSON.parse(execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"}));
+    if(old) {
+      previous("init","--non-interactive","--schema",schema,"--agents","codex");
+      previous("agent","install","--agents","codex");
+    } else {
+      for (const [path,text] of Object.entries(fixture)) {
+        const file=join(cwd,path);
+        mkdirSync(join(file,".."),{recursive:true});
+        writeFileSync(file,text);
+      }
+    }
+    const create=["create","--slug","sample","--name","Тест","--issue","TASK","--base","main"];
+    const {id,path}=old?previous(...create):run(create);
+    const api=previousModule.createPlanStage({root:cwd});
+    git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Sample","--allow-empty");
+    const input=git("rev-parse","HEAD");
+    const data=sections(1,input);
+    for(const key of Object.keys(data)) if(!api.profile.sections.some(s=>s.id===key)) delete data[key];
+    const text=api.render({id,title:"Тест",sections:data});
+    writeFileSync(join(cwd,path),text);
+    writeFileSync(join(cwd,"test.log"),"OK");
+    const proof={plan:id,stage:"ST-01",check:"CHECK-01",source:"commit",author:"Test",limitations:[],
+      result:"passed",input,revision:hash(text),log:"test.log",digest:hash("OK")};
+    const verify=async client=>{
+      assert.equal((await client.delivery(id,{records:[proof]})).status,"READY");
+      assert.equal((await client.delivery(id,{records:[{...proof,digest:"0".repeat(64)}]})).status,"BLOCKED");
+      assert.deepEqual(client.doctor().errors,[]);
+    };
+    await verify(api);
+    const baseline=old?previous("list"):run(["list"]);
+    const original=hashes(cwd);
+    const backup=cwd+"-backup";
+    cpSync(cwd,backup,{recursive:true});
+    for(const args of [["update"],["agent","update","--agents","codex"]]) {
+      const preview=run([...args,"--dry-run"]);
+      run([...args,"--revision","0".repeat(64)],2);
+      assert.equal(run([...args,"--revision",preview.revision]).version,manifest.version);
+      const repeat=run([...args,"--dry-run"]);
+      assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
+    }
+    assert.equal(candidate,hash(readFileSync(join(temp,manifest.filename))));
+    assert.deepEqual(run(["list"]),baseline);
+    await verify((await installed()).createPlanStage({root:cwd}));
+    writeFileSync(join(cwd,"AGENTS.md"),"Manual");
+    cpSync(cwd,cwd+"-saved",{recursive:true});
+    for(const name of readdirSync(cwd)) if(name!==".git") rmSync(join(cwd,name),{recursive:true});
+    for(const name of readdirSync(backup)) if(name!==".git") cpSync(join(backup,name),join(cwd,name),{recursive:true});
+    assert.deepEqual(hashes(cwd),original);
+    await verify(previousModule.createPlanStage({root:cwd}));
+    assert.equal(readFileSync(join(cwd+"-saved","AGENTS.md"),"utf8"),"Manual");
+    assert.deepEqual(old?previous("list"):run(["list"]),baseline);
+  }
+});

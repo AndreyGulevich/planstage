@@ -2,7 +2,7 @@ import { Blocked, requireEvidence as check } from "../providers/gitlab.mjs";
 import { contractProject } from "../validation/contracts.mjs";
 import { compareSnapshot } from "../git/snapshot.mjs";
 import { measureChanges } from "../git/size.mjs";
-import type { Status } from "../core/delivery.js";
+import { snapshotDigest, type Status } from "../core/delivery.js";
 import type { Data } from "../schemas/registry.js";
 
 export type ChangeRequest = { number: number; target: string; base: string; head: string; merged?: string };
@@ -90,7 +90,8 @@ export async function inspectChange(
         change.merged === (merged ?? null),
       "Ответ не соответствует запросу"
     );
-    const original = JSON.stringify(change);
+    const digest = (data: Change) => snapshotDigest(JSON.parse(JSON.stringify(data)));
+    const original = digest(change);
     const result: ChangeResult = { status: "READY", verified: verify, provider: type, project, change };
     if (action === "size") {
       if (!workspace) throw Error();
@@ -110,7 +111,7 @@ export async function inspectChange(
       }
     }
     const again = await provider.inspect(input, verify);
-    check(JSON.stringify(again) === original, "Изменились данные поставки");
+    check(digest(again) === original, "Изменились данные поставки");
     return result;
   } catch (e) {
     return e instanceof Blocked

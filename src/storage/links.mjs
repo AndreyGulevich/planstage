@@ -14,16 +14,21 @@ export function documents(root) {
 // Меняем только адреса узлов Markdown. Ссылки на SHA, примеры кода,
 // видимые подписи, параметры запроса, определения и якоря сохраняются.
 /** @param {object} [config]
- * @param {(url:string)=>string} [mapUrl] */
-export function redirect(path, text, from, to, config = undefined, mapUrl = undefined) {
+ * @param {(url:string)=>string} [mapUrl]
+ * @param {boolean} [parts] */
+export function redirect(path, text, from, to, config = undefined, mapUrl = undefined, parts = false) {
   const edits = [];
+  const destination = name => name === from ? to :
+    parts && name.startsWith(from.slice(0,-3) + "/") ? to.slice(0,-3) + name.slice(from.length-3) : name;
+  const output = destination(path);
   function visit(node) {
     if (["link", "image", "definition"].includes(node.type) && !(mapUrl ? /^(?:[a-z][\w+.-]*:|\/|$)/i : /^(?:[a-z][\w+.-]*:|\/|#|$)/i).test(node.url)) {
       let target;
       try { ({ target } = linkTarget(path, node.url)); } catch { return; }
-      if (target !== from && path !== from) return;
-      const folder = posix.dirname(path === from ? to : path);
-      if (!mapUrl && path === from && target !== from && linkTarget(to, node.url).target === target) return;
+      const moved = destination(target);
+      if (!mapUrl && output === path && moved === target) return;
+      const folder = posix.dirname(output);
+      if (!mapUrl && linkTarget(output, node.url).target === moved) return;
       const url = mapUrl ? node.url : node.url.split(/[?#]/)[0];
       if (!url) return;
       const { start, end } = node.position;
@@ -32,12 +37,12 @@ export function redirect(path, text, from, to, config = undefined, mapUrl = unde
       const match = /^\](?:\(|:)\s*<?/.exec(content.slice(close));
       if (!match || !content.startsWith(url, close + match[0].length)) throw Error("Проверьте ссылку в " + path);
       const offset = start.offset + close + match[0].length;
-      const next = mapUrl ? mapUrl(url) : posix.relative(folder, target === from ? to : target).split("/").map(encodeURIComponent).join("/");
+      const next = mapUrl ? mapUrl(url) : posix.relative(folder, moved).split("/").map(encodeURIComponent).join("/");
       edits.push({ offset, size: url.length, next });
     }
     node.children?.forEach(visit);
   }
-  visit(fromMarkdown(text));
+  visit(fromMarkdown(text.startsWith("\uFEFF") ? " " + text.slice(1) : text));
   if (!edits.length) return text;
   const derived = !mapUrl && text.includes("<!-- plan:") ? [...blocks(text).values()].filter(b => b.kind === "plan") : [];
   const original = text;

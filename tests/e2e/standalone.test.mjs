@@ -1,68 +1,11 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, renameSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { before, test } from "node:test";
+import { test } from "node:test";
 
-let bin, manifest, temp;
-before((t) => {
-  temp = mkdtempSync(join(tmpdir(), "planstage test "));
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const npm = (cwd, ...args) => execFileSync("npm", args, { cwd, encoding: "utf8" });
-  [manifest] = JSON.parse(
-    npm(import.meta.dirname + "/../..", "pack", "--ignore-scripts", "--json", "--pack-destination", temp),
-  );
-  writeFileSync(join(temp, "package.json"), '{"private":true}');
-  npm(
-    temp,
-    "install",
-    "--prefer-offline",
-    "--no-audit",
-    "--no-fund",
-    "--ignore-scripts",
-    "--omit=peer",
-    "./" + manifest.filename,
-  );
-  assert.ok(!existsSync(join(temp, "node_modules/typescript")));
-  bin = join(temp, "node_modules/planstage/bin/planstage.mjs");
-});
-
-function project(schema = "standard", provider) {
-  const cwd = mkdtempSync(join(temp, "project "));
-  const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "" };
-  const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main");
-  git(
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.invalid",
-    "commit",
-    "-qm",
-    "Fixture",
-    "--allow-empty",
-  );
-  const run = (args, code = 0, input = "") => {
-    const out = spawnSync(process.execPath, [bin, ...args, "--json"], {
-      cwd,
-      env,
-      input,
-      encoding: "utf8",
-      timeout: 15000,
-    });
-    assert.equal(out.status, code, args.join(" ") + " " + (out.stdout + out.stderr).slice(0, 400));
-    return JSON.parse(out.stdout);
-  };
-  const init = ["init", "--agents", "none", "--non-interactive", "--schema", schema];
-  if (provider) init.push("--provider", provider);
-  const preview = run([...init, "--dry-run"]);
-  assert.ok(!existsSync(join(cwd, ".planstage")));
-  run([...init, "--revision", preview.revision]);
-  const create = ["create", "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"];
-  return { cwd, git, run, create };
-}
+import { manifest, project } from "../helpers/packed.mjs";
 
 test("Архив содержит руководство и все команды для работы с планом", () => {
   const { run } = project();
@@ -156,7 +99,16 @@ test("Изолированный Git-проект без package.json прохо
   assert.equal(run(delivery, 1).status, "BLOCKED");
   writeFileSync(join(cwd, "test.log"), log);
   assert.equal(run(delivery).status, "READY");
-  run([...close, current]);
+  run([...close, current], 2);
+  const accepted = [...close,current,"--file","proof.json"];
+  const { previewDigest } = run([...accepted,"--dry-run"]);
+  run(accepted, 2);
+  run([...accepted,"--preview-digest","0".repeat(64)], 2);
+  run([...accepted,"--reason","Другое","--preview-digest",previewDigest], 2);
+  const result = run([...accepted,"--preview-digest",previewDigest]);
+  const history = run(["receipt",id]);
+  assert.equal(history.receipt.sourceRevision,current);
+  assert.equal(history.receipt.resultRevision,result.revision);
   assert.equal(run(delivery, 1).status, "BLOCKED");
   assert.equal(run(["list", "--status", "completed"]).plans[0].id, id);
   assert.deepEqual(run(["doctor"]).errors, []);
@@ -275,7 +227,10 @@ test("Ручная приёмка отдельно от слияния", () => {
     assert.equal(proof.progress.merged, 0);
     assert.deepEqual(run(["validate", id, "--mode", "final"]).errors, []);
   }
-  run(["complete", id, "--reason", "Принято", "--revision", revision]);
+  const close = ["complete",id,"--reason","Принято","--revision",revision,"--file","proof.json"];
+  const { previewDigest } = run([...close,"--dry-run"]);
+  run([...close,"--preview-digest",previewDigest]);
+  assert.equal(run(["receipt",id]).receipt.checks[0].source,"manual");
 });
 
 test("Переносимый GitLab требует совпадения MR, проекта, цели и двух ответов провайдера", () => {

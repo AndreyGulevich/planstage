@@ -1,0 +1,148 @@
+import { acceptanceSnapshot, type AcceptanceReport } from "./acceptance.js";
+import { transitionSteps } from "./transition.js";
+import { snapshotDigest, type DeliveryOptions, type Status } from "../core/delivery.js";
+import type { Project } from "../core/lifecycle.js";
+import { revision } from "../markdown/entities.mjs";
+import { catalog, type Source } from "../storage/catalog.js";
+import { originalSource, transfer, type Change, type Pending } from "../storage/journal.js";
+import { binaryDigest, pendingTransaction, read, temporaryPath } from "../storage/transactions.mjs";
+
+type Inputs = Parameters<typeof acceptanceSnapshot>;
+type Snapshot = Awaited<ReturnType<typeof acceptanceSnapshot>>;
+export type CompleteOptions = { revision: string; reason: string; evidence: DeliveryOptions | string } &
+  ({ dryRun: true; previewDigest?: never } | { dryRun: false; previewDigest: string });
+export interface CompletionReport {
+  id: string;
+  status: Status;
+  acceptance: AcceptanceReport;
+  revision: string | null;
+  path?: string;
+  files: string[];
+  previewDigest?: string;
+}
+
+const hash = (value: unknown) => snapshotDigest(JSON.parse(JSON.stringify(value)));
+const sha = (text: string | null, binary?: boolean): string | null =>
+  text === null ? null : binary ? binaryDigest(text) : revision(text);
+const valid = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function manifest(files: Change[]) {
+  return files.map(({ path, before, after, binary }) => ({ path, before:sha(before,binary), after:sha(after,binary) }))
+    .sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+function proof(snapshot: Snapshot) {
+  const { report, inputDigest, facts, position, rulesDigest } = snapshot;
+  return { inputDigest, facts, position, rulesDigest, checks:report.steps.flatMap(s =>
+    s.evidence.map(({ stage, check, source, input, author, digest, limitations, name, reason }) =>
+      ({ stage, check, source, input, author, digest, limitations, name, reason }))) };
+}
+
+type Body = ReturnType<typeof proof> & {
+  version: 1; rulesVersion: 1; id: string; sourceRevision: string; resultRevision: string;
+  date: string; reason: string; files: ReturnType<typeof manifest>;
+};
+export type Receipt = Body & { observedAt: string; previewDigest: string; checksum: string };
+
+// Сам протокол включаем в отпечаток без производных полей и времени наблюдения.
+function preview(body: Body, path: string) {
+  const files = [...body.files, { path, before:null, after:hash(body) }].sort((a,b) => a.path < b.path ? -1 : 1);
+  return hash({ action:"complete", inputDigest:body.inputDigest, reason:body.reason, date:body.date, files });
+}
+
+function parseReceipt(text: string, path: string, id: string, resultRevision: string): Receipt {
+  const receipt: Receipt = JSON.parse(text);
+  const { checksum, ...signed } = receipt;
+  const { observedAt, previewDigest, ...body } = signed;
+  if (body.version !== 1 || body.rulesVersion !== 1 || body.id !== id || body.resultRevision !== resultRevision ||
+      !valid(body.sourceRevision) || !valid(body.inputDigest) || !body.checks.length ||
+      new Date(observedAt).toISOString() !== observedAt || hash(signed) !== checksum || preview(body,path) !== previewDigest)
+    throw Error("Проверьте протокол приёмки " + path);
+  return receipt;
+}
+
+function receiptPath(project: Project, scope: string, id: string, revision: string) {
+  if (!/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || !valid(revision)) throw Error("Проверьте ID и редакцию");
+  return project.owners.get(scope)!.dir + "/receipts/" + id + "/" + revision + ".json";
+}
+
+export function receipt(project: Project, doc: Inputs[3] & { scope:string; status:string },
+                        { revision = doc.revision }: { revision?: string } = {}) {
+  const { id, scope, revision:currentRevision } = doc;
+  if (doc.status !== "completed") throw Error("План не завершён");
+  const path = receiptPath(project,scope,id,revision);
+  const text = read(project.root,path);
+  if (!text) throw Error("Нет протокола приёмки для этой редакции. Укажите SHA-256 закрытия из " + path.slice(0,path.lastIndexOf("/")));
+  const record = parseReceipt(text,path,id,revision);
+  const matchesCurrent = revision === currentRevision;
+  return { id, revision, currentRevision, matchesCurrent, path, receipt:record, historical:true,
+    limitations:[matchesCurrent ? "Протокол соответствует текущей редакции закрытого плана." :
+      "Текущая редакция отличается от закрытой. Протокол не подтверждает последующие изменения.",
+      "Проверена целостность протокола. Исходная редакция, журналы и внешние факты повторно не проверялись."] };
+}
+
+export async function complete(project: Project, config: Inputs[1], provider: Inputs[2], key: string,
+                               options: CompleteOptions): Promise<CompletionReport> {
+  const { root } = project;
+  const { reason, revision:expected, dryRun, evidence, previewDigest } = options;
+  if (!valid(expected) || !reason?.trim() || !evidence || typeof dryRun !== "boolean" ||
+      (dryRun ? previewDigest !== undefined : !valid(previewDigest)))
+    throw Error("Для complete нужны evidence, revision, reason и dryRun либо previewDigest после просмотра");
+  const params = { action:"complete", key, reason, revision:expected, previewDigest:previewDigest ?? null };
+  const saved: Pending | undefined = pendingTransaction(root, params);
+  const source = originalSource(root,saved);
+  function original() {
+    const matches = catalog(project,undefined,undefined,undefined,source).filter(e => e.record.id === key);
+    const record = matches[0]?.record;
+    if (matches.length !== 1 || !record || revision(record.text) !== expected)
+      throw Error("Укажите уникальный ID и текущую редакцию плана");
+    return { ...record, id:key, revision:expected };
+  }
+  const doc = original();
+  // Сеть используется только между двумя короткими секциями под блокировкой.
+  const paths = new Set<string>();
+  function account(files: Change[],token?: string) {
+    files.forEach(({path},i)=>{
+      paths.add(path);
+      if (token) paths.add(temporaryPath(path,token,i));
+    });
+  }
+  if (saved) account(saved.files,saved.token);
+  const snapshot = await acceptanceSnapshot(project,config,provider,doc,evidence,() => original().text,source,paths);
+  const { acceptance, guard } = snapshot;
+  const status = acceptance.status;
+  if (!saved && status !== "READY") {
+    if (!dryRun) throw Error("Приёмка не подтверждена, повторите просмотр");
+    return { id:key, status, acceptance, revision:null, files:[] };
+  }
+  const { prepare, verify } = transitionSteps(project, key, "complete", { revision:expected, reason });
+  let changes: Change[] = [];
+  const checks = { saved, rollback:!!saved?.rollback, guard(token?:string) {
+    if (token) account(changes,token);
+    guard();
+  } };
+  function build(view: Source, date: string) {
+    const operation = prepare(view,date,checks.rollback || status !== "READY");
+    const { plan, files, dirs } = operation;
+    const path = receiptPath(project,doc.scope,key,plan.revision);
+    if (view.read(path) !== null) throw Error("Путь протокола уже занят " + path);
+    const prior = saved && parseReceipt(saved.files.at(-1)?.after ?? "",path,key,plan.revision);
+    if (prior && (status !== "READY" || prior.inputDigest !== acceptance.inputDigest)) checks.rollback = true;
+    const { inputDigest, position, facts, rulesDigest, checks:accepted } =
+      checks.rollback && prior ? prior : proof(snapshot);
+    const body: Body = { version:1, rulesVersion:1, id:key, sourceRevision:expected, resultRevision:plan.revision,
+      inputDigest, position, facts, rulesDigest, checks:accepted, date, reason, files:manifest(files) };
+    const digest = preview(body,path);
+    if (!dryRun && digest !== previewDigest) throw Error("Изменились входы или previewDigest, повторите просмотр");
+    const signed = { ...body, observedAt:prior?.observedAt ?? new Date().toISOString(), previewDigest:digest };
+    const after = JSON.stringify({ ...signed, checksum:hash(signed) },null,2) + "\n";
+    dirs.push(path.slice(0,path.lastIndexOf("/")));
+    files.push({ path, before:null, after });
+    if (!checks.rollback && files.some(f => f.before!==f.after && snapshot.proofFiles.has(f.path)))
+      throw Error("Храните файлы доказательств отдельно от переносимых материалов");
+    changes = files;
+    plan.files.push(path);
+    return { ...operation, plan:{...plan,previewDigest:digest} };
+  }
+  const plan = transfer(root,params,dryRun,build,verify,checks);
+  return { ...plan, status, acceptance };
+}

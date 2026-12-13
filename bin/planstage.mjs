@@ -21,7 +21,10 @@ const help = [
   "planstage agent install|update [--agents codex,claude,cursor,copilot] [--client-version VERSION]",
   "  [--revision SHA256] [--dry-run] [--json]",
   "  Без --client-version создаются файлы без проверки версии клиента.",
-  "planstage block|resume|complete|cancel ID --reason TEXT --revision SHA256 [--dry-run] [--json]",
+  "planstage block|resume|cancel ID --reason TEXT --revision SHA256 [--dry-run] [--json]",
+  "planstage complete ID --file FILE.json --reason TEXT --revision SHA256 (--dry-run | --preview-digest SHA256) [--json]",
+  "planstage receipt ID [--revision SHA256] [--json]",
+  "planstage acceptance ID --file FILE.json [--json]",
   "planstage verify ID --to verifying --reason TEXT --revision SHA256 [--dry-run] [--json]",
   "planstage change describe|check|size | ci --provider github|gitlab --project HTTPS_URL --number N",
   "  --target BRANCH --base TARGET_SHA --head SOURCE_SHA [--merged MERGE_SHA] [--json]",
@@ -43,22 +46,25 @@ const agent = command === "agent";
 const setup = command === "init" || command === "update";
 const history = command === "contracts" || command === "overlaps";
 const remote = command === "change" || command === "ci";
-const move = ["block", "resume", "verify", "complete", "cancel"].includes(command);
+const completion = command === "complete" || command === "receipt";
+const move = ["block", "resume", "verify", "cancel"].includes(command);
 const coordinate = command === "coordinate";
-const proof = command === "delivery" || command === "graph";
+const proof = command === "acceptance" || command === "delivery" || command === "graph";
 const audit = command === "doctor" || command === "check";
 if (planCommand(command)) {
   try {
     const result = await runPlan(process.cwd(), command, args.slice(1));
     console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
-    if (result.readiness === "UNKNOWN") process.exitCode = 2;
+    if (["why","context","next"].includes(command) && ["READY","BLOCKED","UNKNOWN"].includes(result.status))
+      process.exitCode = {READY:0,BLOCKED:1,UNKNOWN:2}[result.status];
+    else if (result.readiness === "UNKNOWN") process.exitCode = 2;
     else if (result.readiness === "BLOCKED" || result.errors?.length || (result.mode === "final" && result.pending?.length)) process.exitCode = 1;
   } catch ({ message }) {
     if (json) console.log(JSON.stringify({ errors: [{ message }] }));
     else console.error(message);
     process.exitCode = 2;
   }
-} else if (command === "migrate" || agent || setup || history || remote || command === "schema" || command === "config" || audit || move || proof || coordinate) {
+} else if (command === "migrate" || agent || setup || history || remote || command === "schema" || command === "config" || audit || move || completion || proof || coordinate) {
   try {
     const root = process.cwd();
     const string = { type: "string" };
@@ -73,7 +79,8 @@ if (planCommand(command)) {
     } : remote ? Object.fromEntries(
       ["provider","project","number","target","base","head","merged","reviewer","app","check"].map(k => [k,string])
     ) : coordinate ? {agent:string,stage:string,target:string,file:string,path:{...string,multiple:true}}
-      : proof ? { file: string } : move ? { reason: string, revision: string, to: string, "dry-run": { type: "boolean" } }
+      : command === "complete" ? { reason:string, revision:string, file:string, "dry-run":flag, "preview-digest":string }
+      : command === "receipt" ? { revision:string } : proof ? { file: string } : move ? { reason: string, revision: string, to: string, "dry-run": { type: "boolean" } }
       : audit ? { base: string, all: { type: "boolean" } } : command === "config" ? { schema: string, language: string }
       : args[1] === "create" ? { extends: string, "dry-run": { type: "boolean" } } : {};
     const { values, positionals } = parseArgs({ args: args.slice(1), options, allowPositionals: true });
@@ -132,8 +139,19 @@ if (planCommand(command)) {
       result = createPlanStage({ root }).coordinate(action, { agent, stage, target, peers: file, files: path });
     } else if (command === "graph" && positionals.length === 1) {
       result = await createPlanStage({ root }).graph(action, values.file);
-    } else if (command === "delivery" && positionals.length === 1) {
-      result = await createPlanStage({ root }).delivery(action, values.file);
+    } else if (command === "receipt" && positionals.length === 1) {
+      result = createPlanStage({ root }).receipt(action, { revision:values.revision });
+    } else if (command === "complete" && positionals.length === 1) {
+      const dryRun = !!values["dry-run"], previewDigest = values["preview-digest"];
+      if (!values.file || dryRun === (previewDigest !== undefined))
+        throw Error("Для complete укажите --file и сначала --dry-run, затем --preview-digest SHA256");
+      result = await createPlanStage({ root }).complete(action, {
+        reason:values.reason, revision:values.revision, evidence:values.file, dryRun, previewDigest
+      });
+      process.exitCode = { READY: 0, BLOCKED: 1, UNKNOWN: 2 }[result.status];
+    } else if (proof && positionals.length === 1) {
+      if (command === "acceptance" && !values.file) throw Error("Укажите --file");
+      result = await createPlanStage({ root })[command](action, values.file);
       process.exitCode = { READY: 0, BLOCKED: 1, UNKNOWN: 2 }[result.status];
     } else if (move && positionals.length === 1)
       result = createPlanStage({ root }).transition(action, command, { ...values, dryRun: values["dry-run"] });

@@ -5,23 +5,37 @@ import { legacyProfile } from "../markdown/sections.mjs";
 import { describe } from "../storage/catalog.js";
 import { ids, inspectPlan } from "../validation/plan.mjs";
 import { validDate } from "../validation/workspace.js";
-import { delivery } from "./evidence.js";
+import { deliverySnapshot as delivery } from "./evidence.js";
+import { decision, evaluateEligibility } from "../core/eligibility.js";
+import { snapshotDigest, type JsonValue } from "../core/delivery.js";
+import { startPolicy } from "../config/resolve.js";
+import { readiness } from "./readiness.mjs";
 import { dependencies, progress } from "./progress.js";
 import { availability } from "./views.mjs";
 
 type Input = Parameters<typeof delivery>;
 export type PlanGraph = Awaited<ReturnType<typeof graph>>;
 
-function cards(text: string) {
+export function cards(text: string, portable = false) {
   const targets = new Map<string, Span>();
   const { sections } = parseDocument(text);
-  let section = 0;
+  let role: string | undefined;
   for (const [i, { start, depth }] of sections.entries()) {
     const newline = text.indexOf("\n", start);
-    const line = text.slice(start, newline < 0 ? text.length : newline);
-    if (depth <= 2) section = Number(/^##\s+(\d+)\./.exec(line)?.[1]);
-    const id = /^#{3,4}\s+(?:[\d.]+\s+)?(ST-\d+(?:\.\d+)?|CHECK-\d+)(?=\s|$)/.exec(line)?.[1];
-    if (!id || section !== (id.startsWith("ST") ? 18 : 15)) continue;
+    const line = text.slice(start, newline < 0 ? text.length : newline).trimEnd();
+    if (depth <= 2) {
+      if (portable) role = /\{#(checks|requirements|quality)\}$/.exec(line)?.[1];
+      else if (/^##\s+18\./.test(line)) role = "stages";
+      else if (/^##\s+15\./.test(line)) role = "checks";
+      else role = undefined;
+      continue;
+    }
+    const id = /^#{3,4}\s+(?:[\d.]+\s+)?(ST-\d+(?:\.\d+)?|CHECK-\d+|N?FR-\d+)(?=\s|$)/.exec(line)?.[1];
+    if (!id || !role) continue;
+    if (role === "stages" && !id.startsWith("ST-")) continue;
+    if (role === "checks" && !id.startsWith("CHECK-")) continue;
+    if (role === "requirements" && !id.startsWith("FR-")) continue;
+    if (role === "quality" && !id.startsWith("NFR-")) continue;
     let j = i + 1;
     while (sections[j] && sections[j]!.depth > depth) j++;
     if (targets.has(id)) throw Error("Повтор карточки");
@@ -54,14 +68,43 @@ export function graphModel(project: Project, doc: Input[3]) {
   return { plan, info };
 }
 
-export async function graph(project: Project, config: Input[1], provider: Input[2], doc: Input[3], options?: Input[4]) {
-  const { text, revision } = doc;
+export async function decisionsFor(project: Project, config: Input[1], provider: Input[2], doc: Input[3],
+                                   options?: Input[4], only?: string) {
   const { plan, info } = graphModel(project, doc);
-  const { id, status, stages, decisions } = plan;
-  const card = cards(text);
-  const report = await delivery(project, config, provider, doc, options).catch(() => {
+  const { report, inputDigest, guard } = await delivery(project, config, provider, doc, options).catch(() => {
     throw Error("Проверьте доказательства и перечитайте редакцию плана");
   });
+  const results = evaluateEligibility(plan,doc.revision,report,String(config.workflow?.delivery ?? "mr"));
+  const policy = startPolicy(config, !!project.portable);
+  const verified = new Map<string,ReturnType<typeof finish>>();
+  function finish(stage: string, facts: unknown) {
+    const result = results.get(stage)!;
+    result.status = decision(result.reasons);
+    const data: JsonValue = JSON.parse(JSON.stringify({id:plan.id,inputDigest,result,facts}));
+    return {id:plan.id,...result,eligibilityDigest:snapshotDigest(data)};
+  }
+  for (const [stage, result] of results) {
+    if (only && stage !== only) continue;
+    let facts;
+    if (policy) result.reasons.push({code:policy,status:"UNKNOWN",path:[stage]});
+    if (info && !project.local && result.action !== "closed") {
+      const response =
+        await readiness(project,doc,{stage},provider);
+      facts = response;
+      if (response.readiness !== "READY")
+        result.reasons.push({code:"READINESS",status:response.readiness==="BLOCKED"?"BLOCKED":"UNKNOWN",path:[stage]});
+    }
+    verified.set(stage, finish(stage,facts));
+  }
+  if (info) guard();
+  return {plan,info,report,verified};
+}
+
+export async function graph(project: Project, config: Input[1], provider: Input[2], doc: Input[3], options?: Input[4]) {
+  const { text, revision } = doc;
+  const { plan, info, report, verified } = await decisionsFor(project,config,provider,doc,options);
+  const { id, status, stages, decisions } = plan;
+  const card = cards(text);
   const result = progress(report);
   const groups = new Set(stages.filter(s => s.status === "Group").map(s => s.id));
   const active = stages.filter(s => s.status !== "Retired");
@@ -76,7 +119,7 @@ export async function graph(project: Project, config: Input[1], provider: Input[
       ...(status === "active" ? [] : [status]),
       ...(["Blocked", "Group", "Merged", "Committed", "Accepted"].includes(s.status) ? [s.status] : []),
     ];
-    return { ...entry(s), ...proof, blocked };
+    return { ...entry(s), ...proof, blocked, eligibility: verified.get(s.id)! };
   });
   const checks = plan.checks.map(c => ({ id: c.id, card: card(c), ...result.check(c.id) }));
   const unverifiedChecks = checks.filter(c => !c.verified).map(c => c.id);

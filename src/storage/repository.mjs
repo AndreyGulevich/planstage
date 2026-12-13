@@ -1,5 +1,8 @@
+import { selectionApi } from "../application/next.js";
 import { coordinate, writeAssigned } from "../application/coordination.js";
 import { graph } from "../application/graph.js";
+import { complete, receipt } from "../application/complete.js";
+import { acceptanceSnapshot } from "../application/acceptance.js";
 import { delivery } from "../application/evidence.js";
 import { finalIssues } from "../core/lifecycle.js";
 import { transition } from "../application/transition.js";
@@ -187,6 +190,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     return {...report, contracts:history};
   }
   return {
+    ...selectionApi(storage,config,provider),
     doctor: checkAll,
     checkAll,
     readiness: (key, options = {}) =>
@@ -216,6 +220,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     readChanges: (options = {}) => compare(options, (snapshot) => readChanges(snapshot, config)),
     measureChanges: (options = {}) =>
       compare(options, (snapshot) => measureChanges(snapshot, { ...config.size, ...options })),
+    /** @param {string} key @param {import("../index.js").ValidationOptions} [options] */
     validate: (key, options) => {
       const plan = get(key);
       if (!portable) return validate(storage, plan, options);
@@ -231,6 +236,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {{stage?: string}} [options] */
     status: (key, { stage } = {}) =>
       portable ? overview(key, stage) : stage ? projectStage(get(key), stage, storage) : summary(get(key), false, storage),
+    /** @param {string} key @returns {{id: string, revision: string, next: string|null, steps?: {id:string,available:boolean,blocked:string[]}[]}} */
     next: (key) => {
       const doc = get(key);
       if (!portable) return summary(doc, true, storage);
@@ -247,10 +253,18 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {{stage?: string}} [options] */
     roadmap: (key, { stage } = {}) =>
       portable ? overview(key, stage) : stage ? projectStage(get(key), stage, storage) : view(get(key), "roadmap", undefined, storage),
+    /** @param {string} key @param {string} id @param {{full?:boolean,revision?:string}} [options] */
     context: (key, id, options) => relatedStage(storage, get(key), id, options),
+    /** @param {{scope?: string, status?: string, type?: "feature"|"legacy", search?: string}} [options] */
     list: (options) => list(storage, options),
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
     delivery: (key, options) => delivery(storage, config, provider, get(key), options),
+    /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} evidence */
+    acceptance: async (key, evidence) => (await acceptanceSnapshot(storage, config, provider, get(key), evidence)).acceptance,
+    /** @param {string} key @param {import("../application/complete.js").CompleteOptions} options */
+    complete: (key, options) => complete(storage, config, provider, key, options),
+    /** @param {string} key @param {{revision?: string}} [options] */
+    receipt: (key, options) => receipt(storage, get(key), options),
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
     graph: async (key, options) => graph(storage, config, provider, get(key), options),
     /** @param {string} key @param {import("../application/coordination.js").CoordinationOptions} options */
@@ -258,10 +272,13 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {import("../core/conflicts.js").Assignment} assignment @param {import("../application/coordination.js").AssignedEdit} options */
     writeAssigned: (key, assignment, options) => writeAssigned(storage, () => get(key), config.git?.target, assignment, options),
     locate: get,
+    /** @param {string} key @param {string} section @param {{links?: boolean}} [options] */
     read: (key, section, options) => selection(get(key).text, section, options),
     /** @param {string} key @param {import("../core/lifecycle.js").Action} action @param {import("../core/lifecycle.js").Options} options */
     transition: (key, action, options) => transition(storage, key, action, options),
-    write: (key, options) => write(storage, () => get(key), options),
+    /** @param {string} key @param {import("../index.js").WriteOptions} options @returns {{id:string, revision:string, changed:boolean, entityId?:string, excess?:number, pending:string[], next?:string}} */
+    write: (key, options) => write(storage, () => get(key), options, undefined, key),
+    /** @param {import("../index.js").CreateOptions} options @returns {{id:string, slug:string, path:string, revision:string, filled:number, next:string}} */
     create: (options) => create(storage, options),
   };
 }

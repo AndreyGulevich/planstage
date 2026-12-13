@@ -26,7 +26,7 @@ function* htmlAnchors(value) {
 }
 
 export function parseDocument(text, { includeImages = false, includeUnlabeled = false } = {}) {
-  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+  const body = text.replace(/^\uFEFF/, "").replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
   const tree = fromMarkdown(body);
   const sections = [];
   const headings = new Set();

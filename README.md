@@ -6,10 +6,19 @@ Keep execution plans in Markdown alongside the code they describe. Developers an
 
 ## Quick start
 
+Upgrading from 0.1.0? The `complete` command now requires evidence and a preview digest.
+Read the [migration guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) before upgrading.
+
+To install from source, run `npm ci --ignore-scripts`, `npm test` and `npm pack` in the
+source checkout. In the target project install the reviewed archive with
+`npm install --save-dev --save-exact --ignore-scripts /absolute/path/planstage-0.2.1.tgz`.
+For a registry installation, use the commands below.
+
 Use Node.js 22.12 or later and Git. Run these commands at the root of a trusted Git checkout with at least one commit. This example assumes a local branch named `main`. Substitute your own target branch if needed.
 
 ```sh
-npm install --save-dev --save-exact planstage
+npm install --save-dev --save-exact --ignore-scripts planstage@0.2.1
+npx planstage@0.2.1 --version
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 
@@ -61,7 +70,26 @@ For projects without npm metadata, install the CLI separately with `npm install 
 - Use `doctor` for catalog checks and `validate` for draft, review, stage and final checks. For final acceptance, both `errors` and `pending` must be empty.
 - With local delivery, record a full commit SHA reachable from the target branch and set the stage to `Committed`. Record successful checks as `Passed`. For manual acceptance use `Accepted` with a named witness, author and reason.
 - Run `delivery timer --file proof.json` and require `READY` before closing the plan. Evidence includes a plan revision, a stage, a check, the input revision and a log digest. A change to the plan invalidates the previous evidence. See [the evidence example](https://github.com/Krivega/planstage/blob/main/docs/migration.md#local-evidence).
-- Transitions include `block`, `resume`, `verify --to verifying`, `complete` and `cancel`. Supply the plan ID, a reason and the current revision. Preview first. The `complete` command checks recorded document statuses. It does not contact a provider or verify logs.
+- Transitions include `block`, `resume`, `verify --to verifying`, `complete` and `cancel`. Supply the plan ID, a reason and the current revision. Preview first. Since 0.2.0, closing requires a verified preview and its digest. Older clients must migrate before upgrading. See [recovery and receipts](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md).
+
+## Resume and close
+
+Use the full ID returned by `list`. For a first step without prerequisites, omit both file flags on selection and context. For subsequent steps supply the same evidence, including prerequisite checks. Replace ST, REV and DIGEST with the returned stage, revision and eligibilityDigest. A partial catalog, BLOCKED or UNKNOWN stops selection. Use `why ID ST` with the same evidence to investigate.
+
+```sh
+npx planstage next ID --verified --file proof.json --json
+npx planstage context ID ST --revision REV --eligibility-digest DIGEST --file proof.json --json
+```
+
+After updating the document, collect fresh evidence for every check. Review the file list and use the exact previewDigest as PREVIEW. Keep the reason, revision and evidence unchanged. Required remote checks need a trusted API provider.
+
+```sh
+npx planstage complete ID --reason "Tests passed" --revision REV --file proof.json --dry-run --json
+npx planstage complete ID --reason "Tests passed" --revision REV --file proof.json --preview-digest PREVIEW --json
+npx planstage receipt ID --json
+```
+
+If a later link update changed the closed plan, use `receipt ID --revision SHA256` with the revision returned by `complete`. When `matchesCurrent` is false, the receipt applies only to the selected historical revision.
 - Most commands support `--json`. Exit code 1 indicates a failed check, setup conflict or blocked result. Code 2 indicates an invalid invocation, stale revision, access issue or unknown result. See `planstage --help` for command syntax. Diagnostics are primarily in Russian.
 
 ## Profiles and integrations

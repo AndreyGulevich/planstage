@@ -6,7 +6,12 @@ import { blocks, edit, lines, revision, schema } from '../markdown/entities.mjs'
 import { rebuild } from '../markdown/derived.mjs';
 import { markdown, parseDocument } from '../markdown/parser.mjs';
 import { range, rows } from '../markdown/sections.mjs';
-import { locked, replace } from '../storage/transactions.mjs';
+import { render } from '../markdown/render.js';
+import { assemble, currentPlan } from '../markdown/directory.js';
+import { catalog } from '../storage/catalog.js';
+import { transfer } from '../storage/journal.js';
+import { snapshot, references, incoming } from './migrate.js';
+import { locked, replace, pendingTransaction } from '../storage/transactions.mjs';
 import { stat } from '../config/roots.mjs';
 
 // В старых переносимых планах журнал находился внутри последнего раздела.
@@ -79,27 +84,19 @@ function readInput({ file, input, entity }) {
   return input;
 }
 
-export function write(storage, locate, options, verify = () => {}) {
+export function write(storage, locate, options, verify = () => {}, selector, assignment) {
   const { entity, id, revision: expected, section: key } = options;
   if (Boolean(entity) === Boolean(key) || (id !== undefined && (!entity || !id)))
     throw Error('Укажите вид карточки или раздел');
-  return locked(storage.root, (journal, guard) => {
-    if (stat(journal)) throw Error('Сначала завершите создание по журналу ' + journal);
-    const check = () => {
-      verify();
-      // Во время проверки ссылок Git блокировка могла перейти другому процессу.
-      guard();
-    };
-    check();
-    const plan = locate();
-    if (read(storage.root, plan.path) !== plan.text) throw Error('Сначала выполните migrate --to single');
+  const dry = Boolean(options.dryRun || options['dry-run']);
+  function editPlan(plan, input) {
     const profile = storage.portable?.profile;
     assertFormat(plan.text, storage.format, profile?.id);
     if (profile && (entity || !profile.sections.some(s => s.id === key))) throw Error("Укажите ID раздела схемы");
     if (!plan.feature) throw Error('Старый формат. Запись без явной миграции невозможна.');
     if (expected !== plan.revision)
       throw Error('Редакция изменилась. Повторите read и перенесите свои правки.');
-    const input = readInput(options);
+
     if (!entity && typeof input !== 'string') throw Error('Укажите текст раздела');
     const patch = entity
       ? edit(plan, entity, id, input, storage.stage, storage.local)
@@ -107,10 +104,7 @@ export function write(storage, locate, options, verify = () => {}) {
     const text = profile ? patch.text : rebuild(patch.text, !entity, storage);
     assertFormat(text, storage.format, profile?.id);
     const pending = profile ? storage.portable.parse(text).diagnostics.map(d => d.message) : checkDraft(text, plan, storage);
-    if (!options.dryRun && !options['dry-run'])
-      replace(storage.root, plan.path, plan.text, text, check);
-    else check();
-    return {
+    return { text, result: {
       id: plan.id,
       entityId: patch.entityId,
       excess: patch.excess,
@@ -118,6 +112,50 @@ export function write(storage, locate, options, verify = () => {}) {
       revision: revision(text),
       changed: text !== plan.text,
       next: pending[0],
-    };
+    } };
+  }
+  // Для обычной правки сохраняем прежний путь одной атомарной замены.
+  const single = locked(storage.root, (journal, guard) => {
+    if (stat(journal)) return;
+    verify();
+    const plan = locate();
+    if (read(storage.root, plan.path) !== plan.text) return;
+    const { text, result } = editPlan(plan, readInput(options));
+    const check = () => { verify(); guard(); };
+    if (dry) check();
+    else replace(storage.root, plan.path, plan.text, text, check);
+    return result;
   });
+  if (single) return single;
+
+  const input = readInput(options);
+  const params = { action:assignment ? 'writeAssigned' : 'write', assignment:assignment ?? null, selector, revision:expected, section:key ?? null,
+    entity:entity ?? null, id:id ?? null, input:revision(JSON.stringify(input)) };
+  const saved = pendingTransaction(storage.root,params);
+  let result;
+  transfer(storage.root, params, dry, source => {
+    verify();
+    const entries = catalog(storage,undefined,undefined,undefined,source);
+    const matches = entries.filter(({record:r}) => r.id === selector || r.slug === selector);
+    const plan = matches[0]?.record;
+    if (matches.length !== 1 || !plan?.id || entries.filter(e => e.record.id === plan.id).length !== 1)
+      throw Error('Укажите уникальный ID');
+    const before = snapshot(source,plan.path);
+    if (!before.directory || before.text !== plan.text) throw Error('Проверьте состав плана');
+    const patch = editPlan({...plan,revision:revision(plan.text)}, input);
+    result = patch.result;
+    const after = render(plan.path,patch.text);
+    if (assemble(plan.path,after) !== patch.text) throw Error('Проверьте обратную сборку');
+    references(storage.root,plan.path,patch.text,before.files);
+    const removed = new Map([...before.files].filter(([path])=>!after.has(path)));
+    if (removed.size) incoming(storage.root,source,plan.path,removed);
+    const files = [...new Set([...before.files.keys(),...after.keys()])].map(path =>
+      ({path,before:before.files.get(path) ?? null,after:after.get(path) ?? null}));
+    const dirs = [...new Set([...after.keys()].map(path=>path.slice(0,path.lastIndexOf('/'))))];
+    return {files,dirs,plan:{id:plan.id,path:plan.path,status:plan.status,revision:result.revision,
+      files:files.filter(f=>f.before!==f.after).map(f=>f.path)}};
+  }, plan => {
+    if (revision(currentPlan(storage.root,plan.path)) !== plan.revision) throw Error('Проверьте состав плана');
+  }, { saved, guard:verify, rollback:false });
+  return result;
 }

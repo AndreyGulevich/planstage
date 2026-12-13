@@ -5,7 +5,9 @@ const commands = {
   list: "[--scope NAME] [--status active|blocked|verifying|completed|cancelled] [--type feature|legacy] [--search TEXT]",
   create: "--name TITLE --slug SLUG --issue TEXT [--base REF] [--scope NAME] [--dry-run]",
   status: "ID [--stage ST]",
-  next: "ID",
+  next: "[ID] [--verified [--file FILE]]",
+  why: "ID ST [--file FILE]",
+  context: "ID ST --revision SHA256 --eligibility-digest SHA256 [--file FILE]",
   read: "ID SECTION [--links]",
   write: "ID SECTION|--entity KIND [--id KEY] --file PATH|- --revision SHA256 [--dry-run]",
   roadmap: "ID [--stage ST]",
@@ -31,14 +33,14 @@ export async function runPlan(root, op, args) {
   const options = Object.fromEntries(
     [...commands[op].matchAll(/--([\w-]+)/g)].map(([, name]) => [
       name,
-      { type: ["dry-run", "links"].includes(name) ? "boolean" : "string" },
+      { type: ["dry-run", "links", "verified"].includes(name) ? "boolean" : "string" },
     ]),
   );
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
   const [key, section] = positionals;
-  const count = ["list", "create"].includes(op)
+  const count = ["list", "create"].includes(op) || (op === "next" && values.verified && !key)
     ? 0
-    : op === "stage" || op === "read" || (op === "write" && !values.entity)
+    : ["stage", "read", "why", "context"].includes(op) || (op === "write" && !values.entity)
       ? 2
       : 1;
   if (
@@ -53,6 +55,15 @@ export async function runPlan(root, op, args) {
   if (api.profile.id !== "vinteo-v1" && legacy.has(op))
     throw Error(op + " требует профиля vinteo-v1. Для переносимых схем используйте graph и delivery.");
   switch (op) {
+    case "next":
+      if (values.verified) return api.verifiedNext(key,values.file);
+      if (values.file) throw Error(usage(op));
+      return api.next(key);
+    case "why":
+      return api.eligibility(key,section,values.file);
+    case "context":
+      if (!values.revision || !values["eligibility-digest"]) throw Error(usage(op));
+      return api.verifiedContext(key,section,{revision:values.revision,eligibilityDigest:values["eligibility-digest"],evidence:values.file});
     case "list":
       return { plans: api.list(values) };
     case "create":

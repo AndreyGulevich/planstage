@@ -1,0 +1,86 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { emptyProject, manifest } from "../helpers/packed.mjs";
+import fixture from "../fixtures/managed-0.1.0.json" with { type: "json" };
+
+for (const [command, file, managed] of [
+  [["update"], ".planstage/manifest.json", "docs/plans/active/_feature-template.md"],
+  [["agent", "update", "--agents", "codex"], ".agents/skills/.planstage.json", ".agents/skills/planstage-plan/SKILL.md"],
+]) test(command.join(" ") + " обновляет только проверенный набор 0.1.0", () => {
+  const { cwd, run } = emptyProject();
+  const read = path => readFileSync(join(cwd, path), "utf8");
+  const save = (path, text) => writeFileSync(join(cwd, path), text);
+  run(command, 2);
+  for (const [path, text] of Object.entries(fixture)) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    save(path, text);
+  }
+  const old = JSON.parse(read(file));
+  for (const patch of [{ version: "0.1.1" }, { version: "0.1.0-alpha.25" }, { format: 2 },
+    { id: "other" }, { hashes: {} }, { hashes: { ...old.hashes, [Object.keys(old.hashes)[0]]: "BAD" } }]) {
+    const raw = JSON.stringify({ ...old, ...patch });
+    save(file, raw);
+    run(command, 2);
+    for (const [path, text] of Object.entries(fixture)) assert.equal(read(path), path === file ? raw : text);
+  }
+  save(file, fixture[file]);
+  const preview = run([...command, "--dry-run"]);
+  assert.ok(preview.files.includes(file));
+  save(managed, "edited");
+  run([...command, "--revision", preview.revision], 2);
+  assert.equal(run(command, 1).conflicts[0].path, managed);
+  assert.equal(read(managed), "edited");
+  assert.equal(read(file), fixture[file]);
+  save(managed, fixture[managed]);
+  run([...command, "--revision", preview.revision]);
+  const current = JSON.parse(read(file));
+  assert.equal(current.version, manifest.version);
+  for (const [name, hash] of Object.entries(current.hashes)) {
+    const path = old.id ? ".agents/skills/" + name + "/SKILL.md" : name;
+    assert.equal(createHash("sha256").update(read(path)).digest("hex"), hash);
+  }
+  for (const args of [[...command, "--dry-run"], command]) {
+    const result = run(args);
+    for (const key of ["files", "dirs", "conflicts"]) assert.deepEqual(result[key], []);
+  }
+});
+
+test("Четыре адаптера сохраняют местные изменения и отклоняют непроверенную версию",()=>{
+  const {cwd,run}=emptyProject();
+  const {agents,skills}=run(["agent","list"]);
+  assert.deepEqual(agents.map(a=>a.id),["codex","claude","cursor","copilot"]);
+  const all=["--agents",agents.map(a=>a.id).join(",")];
+  run(["agent","install",...all]);
+  assert.deepEqual(run(["agent","update",...all]).files,[]);
+  for(const {id,directory,format} of agents) {
+    const args=["agent","update","--agents",id];
+    run([...args,"--client-version","99.0.0"],2);
+    const meta=JSON.parse(readFileSync(join(cwd,directory,".planstage.json")));
+    assert.equal(meta.format,format);
+    for(const name of skills) assert.ok(readFileSync(join(cwd,directory,name,"SKILL.md"),"utf8").includes("name: "+name));
+    const file=join(cwd,directory,skills[0],"SKILL.md");
+    writeFileSync(file,"Manual");
+    assert.equal(run(args,1).conflicts.length,1);
+    assert.equal(readFileSync(file,"utf8"),"Manual");
+  }
+});
+
+test("Повторный init без npm сохраняет ручную часть AGENTS.md",()=>{
+  const {cwd,run}=emptyProject();
+  const file=join(cwd,"AGENTS.md");
+  writeFileSync(file,"# Manual\n");
+  const args=["init","--non-interactive","--language","en","--provider","local","--schema","standard","--agents","codex"];
+  const preview=run([...args,"--dry-run"]);
+  assert.equal(readFileSync(file,"utf8"),"# Manual\n");
+  run([...args,"--revision",preview.revision]);
+  const first=readFileSync(file,"utf8");
+  assert.ok(first.includes("# Manual"));
+  for (const command of [[...args,"--dry-run"],args]) {
+    const {files,dirs,conflicts}=run(command);
+    assert.deepEqual([files,dirs,conflicts],[[],[],[]]);
+    assert.equal(readFileSync(file,"utf8"),first);
+  }
+});

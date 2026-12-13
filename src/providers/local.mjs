@@ -160,7 +160,8 @@ export function localFinal(storage, plan, info, mode) {
 }
 
 // Снимок agent evidence для чистого HEAD. Несохранённые изменения не являются коммитом.
-export function cleanInput(root) {
+// В ходе восстановления допускаются только уже сверенные пути операции.
+export function cleanInput(root, operation = new Set()) {
   requireRoot(root, true);
   const run = (...args) => git(root, args, {}, { strict: true });
   const head = resolveCommit(root, 'HEAD');
@@ -170,7 +171,9 @@ export function cleanInput(root) {
       .toString()
       .split('\0')
       .some((file) => /^[a-zS] /.test(file)) ||
-    run('status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none').length ||
+    run('status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none')
+      .toString().split('\0').some(row => row &&
+        (!/^(?: [MD]|\?\?) /.test(row) || !operation.has(row.slice(3)))) ||
     resolveCommit(root, 'HEAD') !== head ||
     revision(run('ls-files', '--stage', '-z')) !== index
   )
