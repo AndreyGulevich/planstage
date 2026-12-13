@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-In PlanStage 0.6.0 every plan has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
+In PlanStage 0.6.1 every plan has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |

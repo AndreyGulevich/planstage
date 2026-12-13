@@ -241,7 +241,7 @@ export function compareSnapshot(cwd, values, inspect) {
   return values.head ? run({ cwd, base, head }) : withWorkingTree(base, run);
 }
 
-function tree(cwd, ref) {
+export function treeOid(cwd, ref) {
   if (typeof ref !== 'string' || !ref) throw Error('Нужны два снимка Git');
   return git(
     cwd,
@@ -279,8 +279,8 @@ export function readChanges({ cwd, base, head }, config = {}) {
         ),
     );
   const baseCommit = base;
-  base = tree(cwd, base);
-  head = tree(cwd, head);
+  base = treeOid(cwd, base);
+  head = treeOid(cwd, head);
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const read = (...args) => decoder.decode(git(cwd, args));
   const names = read(
@@ -356,7 +356,7 @@ export function readChanges({ cwd, base, head }, config = {}) {
 // объектов. В пустом bare-репозитории нет локальных настроек и атрибутов checkout.
 export function* changes(cwd, base, head, dir, classify) {
   requireRoot(cwd);
-  const trees = [tree(cwd, base), tree(cwd, head)];
+  const trees = [treeOid(cwd, base), treeOid(cwd, head)];
   const objects = utf8
     .decode(git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'objects']))
     .slice(0, -1);

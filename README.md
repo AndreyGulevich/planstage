@@ -14,7 +14,7 @@ The CLI and JavaScript API work with the same files.
 
 [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
-This guide covers the **0.6.0 release candidate**. Install it from the local archive below.
+This guide covers the **0.6.1 release candidate**. Install it from the local archive below.
 Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
 
 ![Work locally, trace plan changes in Git and verify each stage against its checks.](assets/planstage-benefits.svg)
@@ -61,19 +61,19 @@ Use Node.js 22.12 or later, Git and npm. In the source checkout build the archiv
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.6.0.tgz"
+ARCHIVE="$PWD/planstage-0.6.1.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit. Substitute your local target branch for `main` if needed.
-Copy the verified archive to `vendor/planstage-0.6.0.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.6.1.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.0.tgz
-npx --offline planstage@0.6.0 --version
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.1.tgz
+npx --offline planstage@0.6.1 --version
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 

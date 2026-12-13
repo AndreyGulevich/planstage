@@ -1,4 +1,4 @@
-# Upgrading to the 0.6.0 candidate
+# Upgrading to the 0.6.1 candidate
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -6,7 +6,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.6.0.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.6.1.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -16,12 +16,12 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.6.0`. In the same shell, run the following commands
+Confirm that the version is `0.6.1`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Catalog migration
 
-PlanStage 0.6.0 requires `version: 2` in project settings and `schemaVersion: 2` with
+PlanStage 0.6.1 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -122,9 +122,9 @@ required CI jobs and both scopes separately before enabling a consumer.
 ## Managed installations
 
 Complete [catalog migration](#catalog-migration) before updating older managed installations.
-Installation and skill manifests from 0.3.2 remain readable.
-For an offline upgrade test in the package checkout, set `PLANSTAGE_032_ARCHIVE` and
-`PLANSTAGE_021_ARCHIVE` to the original archives and run
+Installation and skill manifests from 0.3.2 and 0.6.0 remain readable.
+For an offline upgrade test in the package checkout, point `PLANSTAGE_032_ARCHIVE`,
+`PLANSTAGE_021_ARCHIVE` and `PLANSTAGE_060_ARCHIVE` at their original archives and run
 `PLANSTAGE_ACCEPT_UPGRADE=1 node --test tests/e2e/public-upgrade.test.mjs` after building.
 The original 0.3.2 SHA-256 is `3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b`.
 
@@ -154,6 +154,14 @@ Include untracked files. Repeat applicable previews and expect empty `dirs`,
 Repeat the previews in the target checkout before applying there.
 For rollback, recover pending operations first, preserve later work separately,
 then restore the previous snapshot and tool together.
+
+## From 0.6.0
+
+Use the [managed installation steps](#managed-installations) to refresh settings
+and installed skills. Finish any interrupted conversion with the original client
+and repeat the migration preview with the candidate before approving new results.
+For the offline upgrade test, the original 0.6.0 archive has SHA-256
+`91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44`.
 
 ## From local candidate 0.3.1
 

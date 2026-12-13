@@ -9,6 +9,24 @@ export function legacy(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "delivery-test-")));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const git = (...args) => execFileSync("git", args, {cwd:root, encoding:"utf8"}).trim();
+  const plumbing = (args, input, env = {}) =>
+    execFileSync("git", args, {cwd:root, input, encoding:"utf8", env:{...process.env,...env}}).trim();
+  const blob = body => plumbing(["hash-object","-w","--stdin"],body);
+  const commitTree = (tree,parent) => git("commit-tree",tree,"-p",parent,"-m","synthetic snapshot");
+  const saveLinks = links => {
+    for (const [path,target] of Object.entries(links))
+      git("update-index","--add","--cacheinfo","120000,"+blob(target)+","+path);
+    git("commit","-qm","Git links");
+    // У некоторых сред нет разрешения создавать ссылки на диске.
+    git("update-index","--skip-worktree","--",...Object.keys(links));
+    return git("rev-parse","HEAD");
+  };
+  const editTree = (ref, rows) => {
+    const env={GIT_INDEX_FILE:join(root,".git","test-index")};
+    plumbing(["read-tree",ref],undefined,env);
+    plumbing(["update-index","--index-info"],rows.join("\n")+"\n",env);
+    return plumbing(["write-tree"],undefined,env);
+  };
   const write = (file, body) => {
     mkdirSync(dirname(join(root,file)), { recursive:true });
     writeFileSync(join(root,file),body);
@@ -45,7 +63,7 @@ scopes:
   }
   write("docs/feature-assets/old.bin",Buffer.from([255,0,1]));
   const head = save();
-  return {root,git,write,read,save,config,head,files};
+  return {root,git,plumbing,blob,commitTree,editTree,write,read,save,saveLinks,config,head,files};
 }
 
 export const mapping = ({config,plans}) => ({config,plans:plans.filter(p=>p.feature).map(({id,scope,path,revision})=>({

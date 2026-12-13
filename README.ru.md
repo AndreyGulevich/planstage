@@ -16,7 +16,7 @@ CLI и библиотека ESM работают с одними файлами.
 [Порядок перехода](https://github.com/Krivega/planstage/blob/main/docs/migration.md) ·
 [Проверенные сочетания и ограничения](https://github.com/Krivega/planstage/blob/main/docs/compatibility.md) · Лицензия MIT.
 
-Здесь описан **кандидат 0.6.0**. [Установите его из локального архива](#сборка-и-установка).
+Здесь описан **кандидат 0.6.1**. [Установите его из локального архива](#сборка-и-установка).
 Ссылки на руководства и примеры ведут в ветку main. Для точного совпадения со сборкой
 открывайте файлы из той же копии исходников.
 
@@ -68,7 +68,7 @@ CLI и библиотека ESM работают с одними файлами.
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.6.0.tgz"
+ARCHIVE="$PWD/planstage-0.6.1.tgz"
 ```
 
 Если архив получен от поставщика, сверьте SHA-256 с его контрольной суммой. Установите инструмент в отдельный
@@ -83,11 +83,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 ```
 
 Для постоянной установки в Node-проекте скопируйте проверенный архив в
-`vendor/planstage-0.6.0.tgz`. Из корня проекта установите его по относительному пути,
+`vendor/planstage-0.6.1.tgz`. Из корня проекта установите его по относительному пути,
 чтобы зависимость работала и в другой копии проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.0.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.1.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```

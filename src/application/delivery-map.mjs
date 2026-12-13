@@ -23,13 +23,13 @@ const sha = /\b[a-f0-9]{40}(?:[a-f0-9]{24})?\b/;
 const iid = /!(\d+)\b/;
 const invalid = path => { throw Error("Проверьте карту переноса — " + path); };
 
-export function legacyConfig(root,source) {
+export function legacyConfig(root,source,checkRoot) {
   const files=profileFiles(root,source), file=files.config;
   const old=yaml(files.read(file),file);
   const schema=old.schema ?? "enterprise";
   if (![1,2].includes(old.version)) throw Error("Проверьте версию конфигурации");
   const {portable}=resolveSchema(root,schema,files);
-  const storage=roots(root,old);
+  const storage=roots(root,old,checkRoot);
   if (old.version===2) return {old,storage,config:old,files,portable};
   if (old.schemaVersion!==undefined && old.schemaVersion!==1 || !portable && old.planDelivery!==undefined)
     throw Error("Смешаны форматы конфигурации");
@@ -178,8 +178,8 @@ function conflictingStage(text,delivery) {
   }
 }
 
-export function prepareMap(root,head,source,inventory,map,trusted={}) {
-  const {storage,old,config,files,portable}=legacyConfig(root,source);
+export function prepareMap(root,head,source,inventory,map,trusted={},checkRoot) {
+  const {storage,old,config,files,portable}=legacyConfig(root,source,checkRoot);
   const schema=config.schema;
   const issues=[],blockers=[],plans=[],ids=new Set(),changes=new Map();
   const settings=portable ? resolveProject(root,{},trusted,{

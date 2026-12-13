@@ -1,6 +1,6 @@
 {
   "name": "planstage",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
   "license": "MIT",
   "type": "module",
@@ -51,7 +51,7 @@
     "dist/markdown/{directory,render}.{js,d.ts}",
     "dist/application/{migrate,migrate-delivery}.{js,d.ts}",
     "dist/application/{enterprise-proof,delivery-map,delivery-boundary}.{mjs,d.mts}",
-    "dist/storage/delivery-migration.{mjs,d.mts}",
+    "dist/storage/{delivery-migration,doctor-snapshot}.{mjs,d.mts}",
     "dist/application/transition.{js,d.ts}",
     "dist/storage/journal.{js,d.ts}",
     "dist/application/{init,update}.{js,d.ts}",

@@ -1,58 +1,174 @@
-import { dirname, posix } from "node:path";
-import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { parseDocument } from "../markdown/parser.mjs";
 import { contractProject } from "../validation/contracts.mjs";
 import { linkTarget } from "./source.mjs";
 import { revision } from "../markdown/entities.mjs";
-import { git, requireRoot, resolveCommit } from "../git/snapshot.mjs";
-import { safe, stat } from "../config/roots.mjs";
+import { comparisonDirectory, git, requireRoot, resolveCommit, treeOid } from "../git/snapshot.mjs";
+import { pathParts, safe, stat } from "../config/roots.mjs";
 import { prepareMap, legacyConfig } from "../application/delivery-map.mjs";
 import { transfer } from "./journal.js";
 import { locked, read, temporaryPath } from "./transactions.mjs";
 
 const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
-const max=128*1024*1024;
+const max=128*1024*1024, maxFile=16*1024*1024;
 const hash=data=>revision(JSON.stringify(data));
 const text=(root,args)=>decoder.decode(git(root,args));
 const valid=id=>typeof id==="string" && /^[a-f0-9]{64}$/.test(id);
 
+// ls-tree нормализует режимы и выводит тип по режиму записи, даже если
+// фактический объект другого типа. Проверяем записи дерева и заголовки blob.
+function validateObjects(root,oid,directories,files,fail) {
+  const trees=new Map([[oid,""]]), blobs=new Map();
+  for (const [path,entry] of directories) if (!trees.has(entry.oid)) trees.set(entry.oid,path);
+  for (const [path,entry] of files) if (!blobs.has(entry.oid)) blobs.set(entry.oid,path);
+  const batch=(flag,objects)=>git(root,["cat-file",flag],{}, {input:[...objects.keys()].join("\n")+"\n"});
+  if (blobs.size) {
+    const rows=decoder.decode(batch("--batch-check",blobs)).split("\n");
+    let i=0;
+    for (const [id,path] of blobs)
+      if (rows[i++]!==id+" blob "+files.get(path).size) throw fail("Проверьте тип объекта Git",path);
+  }
+
+  const raw=batch("--batch",trees);
+  const oidSize=oid.length/2;
+  let offset=0;
+  for (const [id,path] of trees) {
+    const line=raw.indexOf(10,offset);
+    const [actual,type,size]=raw.toString("latin1",offset,line).split(" ");
+    const end=line+1+Number(size);
+    if (line<0 || actual!==id || type!=="tree" || !/^\d+$/.test(size) || raw[end]!==10)
+      throw fail("Повреждено дерево Git",path || ".");
+    offset=line+1;
+    let previous;
+    while (offset<end) {
+      const sep=raw.indexOf(32,offset), zero=raw.indexOf(0,offset);
+      if (sep<offset || zero<=sep || zero+1+oidSize>end) throw fail("Повреждено дерево Git",path || ".");
+      const mode=raw.toString("latin1",offset,sep);
+      const name=raw.subarray(sep+1,zero);
+      const full=(path ? path+"/" : "")+decoder.decode(name);
+      const key=mode==="40000" ? Buffer.concat([name,Buffer.from("/")]) : name;
+      if (!/^(?:40000|100644|100755|120000)$/.test(mode) || !name.length || name.includes(47) ||
+          previous && previous.compare(key)>=0)
+        throw fail("Проверьте запись дерева Git",full);
+      previous=key;
+      offset=zero+1+oidSize;
+    }
+    offset=end+1;
+  }
+}
+
 // Чтение снимка без checkout, фильтров Git и исполнения кода из проверяемой ветки.
-export function snapshot(root,head) {
-  const tree=new Map(),folders=new Map(),cache=new Map();
-  let total=0;
-  for (const row of text(root,["ls-tree","-rlz",head]).split("\0")) {
+export function snapshot(root,head,spill) {
+  const tree=new Map(), directories=new Map(), folders=new Map(), cache=new Map();
+  const oid=treeOid(root,head);
+  let total=0, readFailure;
+  for (const row of text(root,["ls-tree","-rtlz",oid]).split("\0")) {
     if (!row) continue;
     const i=row.indexOf("\t"),path=row.slice(i+1);
     const [mode,type,oid,size]=row.slice(0,i).split(/\s+/);
-    tree.set(path,{mode,type,oid,size:Number(size)});
-    let file=path;
-    while (file.includes("/")) {
-      const parent=posix.dirname(file);
-      if (!folders.has(parent)) folders.set(parent,new Set());
-      folders.get(parent).add(posix.basename(file));
-      file=parent;
+    const folder=mode==="040000" && type==="tree";
+    if (i<0 || !path || tree.has(path) || directories.has(path) ||
+        (!folder && (type!=="blob" || !/^(?:100644|100755|120000)$/.test(mode) ||
+          !/^\d+$/.test(size) || !Number.isSafeInteger(Number(size)))))
+      throw Error("Проверьте тип или размер объекта Git "+path+" ("+head+")");
+    if (folder) {
+      directories.set(path,{mode,type,oid});
+      folders.set(path,[]);
+    } else tree.set(path,{mode,type,oid,size:Number(size)});
+    folders.get(posix.dirname(path))?.push(posix.basename(path));
+  }
+  const error=(message,path)=>Error(message+" "+path+" ("+head+")");
+  validateObjects(root,oid,directories,tree,error);
+  function inspect(path) {
+    let name="";
+    const parts=pathParts(path);
+    for (const [i,part] of parts.entries()) {
+      name+=i ? "/"+part : part;
+      const file=tree.get(name);
+      if (file?.mode==="120000") throw error("Символическая ссылка",name);
+      if (file && i<parts.length-1) return {blockedBy:name};
     }
+    return {entry:tree.get(path) ?? directories.get(path)};
+  }
+  function entry(path) {
+    const {entry,blockedBy}=inspect(path);
+    if (blockedBy) throw error("Нужен каталог",blockedBy);
+    return entry;
+  }
+  function file(path) {
+    if (entry(path)?.type!=="blob") throw error("Нужен обычный файл",path);
+    return tree.get(path);
+  }
+  function absent(path) {
+    if (inspect(path).entry) throw error("Путь архива должен отсутствовать",path);
+  }
+  function assertReads() {
+    if (readFailure) throw readFailure;
   }
   function bytes(path) {
-    const file=tree.get(path);
-    if (!file) return null;
+    assertReads();
+    const info=entry(path);
+    if (!info) return null;
+    if (info.type!=="blob") throw error("Нужен обычный файл",path);
     if (cache.has(path)) return cache.get(path);
-    if (file.type!=="blob" || !/^100(?:644|755)$/.test(file.mode) ||
-        file.size>16*1024*1024 || (total+=file.size)>max)
-      throw Error("Проверьте тип или размер файла "+path);
-    const data=git(root,["cat-file","blob",file.oid]);
-    cache.set(path,data);
-    return data;
+    try {
+      if (spill?.has(path)) return readFileSync(spill.get(path));
+      if (info.size>maxFile || total+info.size>max)
+        throw error("Проверьте тип или размер файла",path);
+      const data=git(root,["cat-file","blob",info.oid]);
+      if (data.length!==info.size) throw error("Изменился размер объекта Git",path);
+      if (spill) spill.set(path,data);
+      else cache.set(path,data);
+      total+=info.size;
+      return data;
+    } catch (error) {
+      readFailure=error;
+      throw error;
+    }
   }
   const source={
     files:path=>{
-      if (tree.has(path)) throw Error(path);
-      return folders.has(path) ? [...folders.get(path)] : undefined;
+      if (entry(path)?.type==="blob") throw error("Нужен каталог",path);
+      return folders.get(path)?.slice();
     },
-    read:path=>tree.has(path) ? decoder.decode(bytes(path)) : null,
-    exists:path=>folders.has(path) || tree.get(path)?.type==="blob" && tree.get(path)?.mode!=="120000",
+    read:path=>{
+      const data=bytes(path);
+      return data===null ? null : decoder.decode(data);
+    },
+    exists:path=>Boolean(entry(path)),
   };
-  return {tree,bytes,source};
+  return {tree,directories,oid,bytes,source,inspect,entry,file,absent,assertReads,
+    get retainedBytes() { return spill ? 0 : total; }};
+}
+
+// Только рабочие стороны хранят тела в памяти. Исторический путь получает
+// закрытую копию после первого чтения; бюджет остаётся у снимка.
+export function withSnapshots(root,active,use) {
+  const snapshots=new Map();
+  let dir, sequence=0;
+  try {
+    function get(sha) {
+      if (!snapshots.has(sha)) {
+        const paths=new Map();
+        const spill=active.includes(sha) ? undefined : {
+          has:path=>paths.has(path),
+          get:path=>paths.get(path),
+          set(path,data) {
+            dir ??= comparisonDirectory();
+            const file=join(dir,String(sequence++));
+            writeFileSync(file,data,{flag:"wx",mode:0o600});
+            paths.set(path,file);
+          },
+        };
+        snapshots.set(sha,snapshot(root,sha,spill));
+      }
+      return snapshots.get(sha);
+    }
+    return use({get,alias:(sha,snap)=>snapshots.set(sha,snap)});
+  } finally {
+    if (dir) rmSync(dir,{recursive:true,force:true});
+  }
 }
 
 // Проверяем фактические ссылки Markdown, включая определения и изображения.
@@ -87,19 +203,35 @@ export function checkArchiveLinks(root,snap,{index,files,project,base,path}) {
   }
 }
 
-function verifyArchives(root,head,archives,current,dirs) {
+function archiveInputs(root,head,archives,current,snapshots) {
   if (!Array.isArray(archives)) throw Error("Проверьте карту архивов");
   const ids=new Set();
-  for (const item of archives) {
-    const {id,path,index,indexDigest,base,head:archived,files,obligations}=item;
+  return archives.map(item=>{
+    const {id,path,index,base,head:archived,files}=item;
     const fail=p=>{ throw Error("Проверьте архив "+p); };
     if (!id || !item.project || ids.has(id) || !Array.isArray(files) || !files.some(f=>f.from===path) ||
         ![base,archived].every(v=>typeof v==="string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(v))) fail(id);
     ids.add(id);
     git(root,["merge-base","--is-ancestor",base,archived]);
     git(root,["merge-base","--is-ancestor",archived,head]);
-    const original=snapshot(root,base),moved=snapshot(root,archived);
-    if (current.source.exists(path) || moved.source.exists(path)) fail(path);
+    const original=snapshots.get(base),moved=snapshots.get(archived);
+    for (const {from,to} of files) {
+      original.file(from);
+      for (const snap of [moved,current]) {
+        snap.absent(from);
+        snap.file(to);
+      }
+    }
+    moved.file(index);
+    current.file(index);
+    return {item,original,moved};
+  });
+}
+
+function verifyArchives(root,archives,current,dirs) {
+  for (const {item,original,moved} of archives) {
+    const {id,index,indexDigest,base,files,obligations}=item;
+    const fail=p=>{ throw Error("Проверьте архив "+p); };
     const pointer=current.source.read(index);
     if (!pointer?.includes("<!-- planstage:archive -->") || !pointer.includes(id) ||
         !pointer.includes("/-/tree/"+base+")") || !obligations?.length ||
@@ -110,28 +242,34 @@ function verifyArchives(root,head,archives,current,dirs) {
     for (const {from,to,sha256} of files) {
       if (!valid(sha256) || original.tree.get(from)?.mode!==current.tree.get(to)?.mode ||
           moved.tree.get(to)?.mode!==current.tree.get(to)?.mode ||
-          [original.bytes(from),moved.bytes(to),current.bytes(to)].some(body=>!body || revision(body)!==sha256)) fail(to);
+          [[original,from],[moved,to],[current,to]].some(([snap,path])=>revision(snap.bytes(path))!==sha256)) fail(to);
       dirs.push(to);
     }
   }
 }
 
-export function preview(root,head,map,trusted) {
-  const current=snapshot(root,head);
+export function preview(root,head,map,trusted,snapshots,gitRoots=false) {
+  const current=snapshots.get(head);
+  const checkRoot=gitRoots ? current.entry : undefined;
   const {tree,bytes,source}=current;
-  const {storage,files,old,portable}=legacyConfig(root,source);
+  const {storage,files,old,portable}=legacyConfig(root,source,checkRoot);
   const dirs=[posix.dirname(files.config),storage.integrations,...storage.related];
   for (const {dir,template,assets} of storage.owners.values()) dirs.push(dir,template,assets);
+  for (const dir of dirs) current.entry(dir);
+  const verifyPrior=!portable && old.version===1 && map;
+  const archives=verifyPrior ? archiveInputs(root,head,map.archives ?? [],current,snapshots) : [];
   const indexes=portable ? [] : [...tree.keys()].filter(path=>/(?:^|\/)README\.md$/.test(path) &&
     source.read(path)?.startsWith("<!-- planstage:archive -->"));
-  if (!portable && old.version===1 && map) {
+  if (verifyPrior) {
     for (const index of indexes) if (!map.archives?.some(item=>item.index===index))
       throw Error("Нет записи архива в карте "+index);
-    verifyArchives(root,head,map.archives ?? [],current,dirs);
+    verifyArchives(root,archives,current,dirs);
   }
   const paths=[...tree.keys()].filter(p=>dirs.some(dir=>p===dir || p.startsWith(dir+"/")));
   const inventory=paths.map(path=>({path,mode:tree.get(path).mode,sha256:revision(bytes(path))}));
-  const op=prepareMap(root,head,source,inventory,map,trusted);
+  let op;
+  try { op=prepareMap(root,head,source,inventory,map,trusted,checkRoot); }
+  finally { current.assertReads(); }
   op.summary.archiveIndexes=indexes;
   if (op.files) {
     for (const {path,after} of op.files)
@@ -191,7 +329,7 @@ export function migrate(directory,options={}) {
   const head=resolveCommit(root,"HEAD");
   if (backup && head!==backup.head) throw Error("Изменился HEAD, проверьте журнал");
   const map=backup?.map ?? options.map, trusted=options.trusted ?? backup?.trusted ?? {};
-  const op=preview(root,head,map,trusted);
+  const op=withSnapshots(root,[head],snapshots=>preview(root,head,map,trusted,snapshots));
   const {summary,dirs}=op;
   if (id && summary.report!==id) throw Error("Не совпадают копия и повторный просмотр");
   const files=op.files ?? [];

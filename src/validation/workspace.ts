@@ -12,6 +12,20 @@ export function validDate(value: string) {
 
 type LinkSource = Pick<Source, "read" | "exists">;
 
+// Для подготовки снимка нужны те же цели, что и при проверке ссылок.
+export function documentLinks(path: string, text: string | ReturnType<typeof parseDocument>,
+  visit: (href: string, location: ReturnType<typeof linkTarget>) => void,
+  invalid?: (href: string) => void) {
+  const doc = typeof text === "string" ? parseDocument(text, { includeImages: true, includeUnlabeled: true }) : text;
+  for (const href of doc.urls as string[]) {
+    if (/^(?:[a-z][\w+.-]*:|\/)/i.test(href)) continue;
+    let location;
+    try { location = linkTarget(path, href); }
+    catch { invalid?.(href); continue; }
+    visit(href, location);
+  }
+}
+
 function linkInspector(source: LinkSource, errors: Issue[]) {
   const documents = new Map<string, ReturnType<typeof parseDocument>>();
   function document(path: string, text?: string) {
@@ -25,19 +39,20 @@ function linkInspector(source: LinkSource, errors: Issue[]) {
 
   function links(path: string, doc: ReturnType<typeof parseDocument>) {
     const targets = new Map<string, number>();
-    for (const href of doc.urls as string[]) {
-      if (/^(?:[a-z][\w+.-]*:|\/)/i.test(href)) continue;
+    const unsafe = (href: string) => {
+      errors.push({ code: "UNSAFE_PATH", path, detail: href, fix: "Проверьте доступ и путь внутри проекта" });
+    };
+    documentLinks(path, doc, (href, { target, anchor }) => {
       try {
-        const { target, anchor } = linkTarget(path, href);
         targets.set(target, 1 + (targets.get(target) ?? 0));
         if (!source.exists(target))
           errors.push({ code: "BROKEN_LINK", path, detail: href, fix: "Восстановите файл или исправьте ссылку" });
         else if (anchor && /\.md$/i.test(target) && !document(target)?.anchors.has(anchor))
           errors.push({ code: "BROKEN_ANCHOR", path, detail: href, fix: "Сверьте якорь с заголовком" });
       } catch {
-        errors.push({ code: "UNSAFE_PATH", path, detail: href, fix: "Проверьте доступ и путь внутри проекта" });
+        unsafe(href);
       }
-    }
+    }, unsafe);
     return targets;
   }
 

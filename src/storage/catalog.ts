@@ -2,7 +2,7 @@ import { markdown, passport, planHeading } from "../markdown/parser.mjs";
 import { readPlan } from "../markdown/directory.js";
 import { live, prefix } from "./source.mjs";
 
-const states = ["active", "verifying", "completed", "cancelled"];
+export const planStates = ["active", "verifying", "completed", "cancelled"];
 const folderOf = (status: string) => status === "blocked" ? "active" : status;
 export function planSlug(file: string) {
   return /^(?!README\.md$|_)(?:\d{4}-\d\d-\d\d-)?([^/]+)\.md$/.exec(file)?.[1];
@@ -22,7 +22,7 @@ export function describe(path: string, text: string, scope: string, state: strin
   const value = fields.get("Статус") ?? fields.get("Состояние работы") ?? "";
   const current = value.split(/\s+/)[0]!.replace(/[.,;:]+$/, "");
   const validStatus = folderOf(current) === state;
-  const status = states.includes(folderOf(current)) ? current : state;
+  const status = planStates.includes(folderOf(current)) ? current : state;
   const slug = planSlug(path.slice(path.lastIndexOf("/") + 1))!;
   const record = {
     id: fields.get("ID") || undefined, slug, path, scope, status,
@@ -45,12 +45,12 @@ export type Issue = { code: string; path: string; fix: string; detail?: string; 
 type Document = [path: string, text: string, owner: string, state: string];
 function visitPlans({ root, owners }: Storage, visit: (document: Document) => void, scope?: string, status?: string,
                         issues?: Issue[], source: Source = live(root), indexes?: Set<string>) {
-  if ((scope && !owners.has(scope)) || (status && !states.includes(folderOf(status))))
+  if ((scope && !owners.has(scope)) || (status && !planStates.includes(folderOf(status))))
     throw Error("Проверьте --scope и --status");
   for (const [owner, { dir }] of owners) {
     if (scope && scope !== owner) continue;
     let available = false;
-    for (const state of states) {
+    for (const state of planStates) {
       const folder = dir + "/" + state;
       let files;
       try {

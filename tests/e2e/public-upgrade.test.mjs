@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync,spawnSync } from "node:child_process";
 import { mkdirSync,readFileSync,writeFileSync,cpSync,readdirSync,statSync,rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join,resolve } from "node:path";
-import { temp,emptyProject,manifest } from "../helpers/packed.mjs";
+import { temp,emptyProject,manifest,bin } from "../helpers/packed.mjs";
 import { sections } from "../helpers/sections.mjs";
+import { legacy,mapping } from "../helpers/legacy-delivery.mjs";
+import { migrateDelivery } from "../../dist/index.js";
 import { hash, installed } from "../helpers/scenario.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type:"json" };
 
@@ -187,3 +189,92 @@ test("Откат восстанавливает прежние настройк�
     else run(["list"],2);
   }
 });
+
+const archive060=process.env.PLANSTAGE_060_ARCHIVE;
+test("Обновление установленного PlanStage 0.6.0 до 0.6.1",
+  {skip:!archive060 && !process.env.PLANSTAGE_ACCEPT_UPGRADE},()=>{
+    assert.ok(archive060,"Нужен закреплённый архив PLANSTAGE_060_ARCHIVE");
+    assert.equal(hash(readFileSync(archive060)),"91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44");
+    const previousDir=join(temp,"previous-060");
+    mkdirSync(previousDir);
+    writeFileSync(join(previousDir,"package.json"),'{"private":true}');
+    execFileSync("npm",["install","--offline","--no-audit","--no-fund","--ignore-scripts","--omit=peer",resolve(archive060)],{cwd:previousDir});
+    const old=join(previousDir,"node_modules/planstage/bin/planstage.mjs");
+    const {cwd,run}=emptyProject();
+    const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
+    assert.equal(version(old),"0.6.0");
+    assert.equal(version(bin),"0.6.1");
+    const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
+    writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
+    previous("init","--non-interactive","--schema","standard","--agents","codex");
+    previous("agent","install","--agents","codex");
+    writeFileSync(join(cwd,"docs/handbook.md"),"Ручной документ");
+    const managed=[
+      {args:["update"],manifest:".planstage/manifest.json",path:name=>name},
+      {args:["agent","update","--agents","codex"],manifest:".agents/skills/.planstage.json",
+        path:name=>".agents/skills/"+name+"/SKILL.md"},
+    ];
+    const read=path=>readFileSync(join(cwd,path));
+    const write=(path,data)=>writeFileSync(join(cwd,path),data);
+    const managedBlock=/<!-- planstage:start -->[\s\S]*?<!-- planstage:end -->\r?\n?/;
+    const manual=()=>[read("AGENTS.md").toString().replace(managedBlock,""),read("docs/handbook.md")];
+    const handWritten=manual();
+    for (const {args,manifest,path} of managed) {
+      function checkManifest(version) {
+        const data=JSON.parse(read(manifest));
+        assert.equal(data.format,1);
+        assert.equal(data.version,version);
+        const entries=Object.entries(data.hashes);
+        assert.ok(entries.length);
+        for (const [name,digest] of entries) {
+          const content=read(path(name));
+          const input=name==="AGENTS.md" ? managedBlock.exec(content.toString())?.[0] : content;
+          assert.ok(input,name);
+          assert.equal(hash(input),digest,name);
+        }
+        return path(entries.find(([name])=>name!=="AGENTS.md")[0]);
+      }
+      const edited=checkManifest("0.6.0"), prior=read(manifest), body=read(edited);
+      const local=Buffer.concat([body,Buffer.from("\nЛокальное изменение\n")]);
+      write(edited,local);
+      assert.ok(run(args,1).conflicts.some(c=>c.path===edited));
+      assert.deepEqual(read(edited),local);
+      assert.deepEqual(read(manifest),prior);
+      write(edited,body);
+      const preview=run([...args,"--dry-run"]);
+      assert.ok(preview.files.includes(manifest));
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.6.1");
+      checkManifest("0.6.1");
+      const repeat=run(args);
+      assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
+    }
+    assert.deepEqual(manual(),handWritten);
+  });
+
+test("Установленный CLI проверяет переход и сохраняет JSON и код выхода",
+  {skip:!process.env.PLANSTAGE_021_ARCHIVE},t=>{
+    const f=legacy(t), {root,config,write,save,read,saveLinks}=f;
+    write(config,read(config).replace("schema: enterprise\n",""));
+    save();
+    const base=saveLinks({"unrelated/link":"missing"});
+    const map=mapping(migrateDelivery(root,{inventory:true}));
+    const {previewDigest,report}=migrateDelivery(root,{map});
+    migrateDelivery(root,{map,previewDigest,apply:true});
+    const head=save(), project="demo/plans", mr=10;
+    const approval=join(temp,"cli-boundary-approval.json");
+    writeFileSync(approval,JSON.stringify({mode:"forward",base,head,project,mr,report,map,companions:[]}));
+    const archive=process.env.PLANSTAGE_021_ARCHIVE;
+    function run(expected,number,digest) {
+      const result=spawnSync(process.execPath,[bin,"verify-delivery-boundary",
+        "--project",project,"--mr",String(number),"--base",base,"--head",head,"--approval",approval,
+        "--old-package",archive,"--old-package-digest",digest,"--json"],{cwd:root,encoding:"utf8"});
+      assert.equal(result.status,expected,result.stdout+result.stderr);
+      return JSON.parse(result.stdout);
+    }
+    const digest="5f3a766f3e4c2529b367f3f26896341df5038ad94739c557de5c2fa5ea0a290e";
+    const result=run(0,mr,digest);
+    assert.deepEqual(Object.keys(result),["project","mr","base","head","mode","transitions","diagnostics"]);
+    assert.deepEqual(result.transitions.map(plan=>plan.scope),["clients","sdk"]);
+    assert.match(run(2,mr+1,digest).errors[0].message,/разрешение/);
+    assert.match(run(2,mr,"0".repeat(64)).errors[0].message,/архив/);
+  });
