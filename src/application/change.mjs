@@ -280,7 +280,7 @@ function checked(snapshot, key, options, storage, config, stored) {
   const plan = hits[0],
     old = [...inventory(changes.before, rules).values()].find((p) => p.id === plan.id);
   assertFormat(plan.text, storage.format);
-  if (stage && storage.metadata(plan.text).strategy?.delivery === "commit")
+  if (stage && storage.metadata(plan.text).strategy.delivery === "commit")
     throw Error("Для этапа с поставкой коммитом MR не создаётся");
   const canonical = plan.owner.assets + '/' + plan.slug + '/mr/' + (stage ?? 'plan') + '.md';
   const info = inspectPlan(

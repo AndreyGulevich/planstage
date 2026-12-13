@@ -40,7 +40,7 @@ test("Доверенная проверка замечает новый, уда�
   const {checkStrategies}=await import("../../examples/delivery/check-strategy.mjs");
   const {cwd,run,create}=project("lightweight");
   const config=join(cwd,".planstage/config.yaml");
-  writeFileSync(config,readFileSync(config,"utf8")+"planDelivery:\n  allowed: [epic-commit]\n  epicMerge: [git, none]\n");
+  writeFileSync(config,readFileSync(config,"utf8")+"planDelivery:\n  allowed: [direct-commit, epic-commit]\n  epicMerge: [git, none]\n");
   const {id,path,strategy}=run([...create,"--delivery","commit","--epic","epic/solo","--epic-merge","git"]);
   const approved={[id]:{schemaVersion:2,strategy}};
   assert.throws(()=>checkStrategies(cwd,{}));
@@ -65,13 +65,14 @@ test("Команды руководства сочетают MR в main с тр�
   assert.ok(existsSync(join(cwd,dirname(path),"README.md")));
   assert.ok(guide.includes('git add -- "$PLAN_PATH" '+dirname(path)+'/README.md'));
   const {plan} = api.model(id);
-  assert.equal(plan.schemaVersion,1);
-  assert.equal(plan.strategy,undefined);
+  assert.equal(plan.schemaVersion,2);
+  assert.deepEqual(plan.strategy,{delivery:"mr",target:"main"});
+  assert.deepEqual(api.create({name:"Direct",slug:"direct",issue:"DEMO-5",delivery:"mr",target:"main",dryRun:true}).strategy,plan.strategy);
   for (const command of options.split("## vinteo-v1")[0].match(/^planstage create .*$/gm))
     assert.ok(run(command.slice(10).split(" ")).strategy);
   assert.equal(api.list().length,4);
   assert.equal(readFileSync(file,"utf8"),config);
-  assert.throws(()=>api.create({name:"Bad",slug:"bad",issue:"DEMO",delivery:"mr",target:"main"}));
+  assert.throws(()=>api.create({name:"Bad",slug:"bad",issue:"DEMO",delivery:"mr",target:"other"}));
 });
 
 test("Ссылки из обоих README установленного архива ведут к доступным файлам и разделам", async () => {
@@ -134,10 +135,10 @@ test("Установка по README переносится вместе с vend
 
 async function pendingPlan() {
   const { cwd, run, create } = project();
-  const { id, path } = run(create);
+  const { id, path, strategy } = run(create);
   const api = (await installed()).createPlanStage({ root: cwd });
   const { goal, scope, stages, checks, architecture, risks, requirements } = sections(2);
-  writeFileSync(join(cwd, path), api.render({ id, title: "Таймер",
+  writeFileSync(join(cwd, path), api.render({ id, strategy, title: "Таймер",
     sections: { goal, scope, stages, checks, architecture, risks, requirements } }));
   return { cwd, id, run };
 }

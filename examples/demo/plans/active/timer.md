@@ -1,7 +1,8 @@
 ---
 kind: exec-plan
 schema: game
-schemaVersion: 1
+schemaVersion: 2
+strategy: { delivery: commit, target: main }
 ---
 
 # Round timer

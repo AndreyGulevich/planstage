@@ -1,15 +1,16 @@
 export type EpicMerge = "none" | "git" | "mr";
 export interface StrategyInput {
-  delivery?: "commit" | "mr";
+  delivery?: "commit" | "mr" | "pr" | "manual";
   target?: string;
   epic?: string;
   epicMerge?: EpicMerge;
 }
 export type PlanStrategy =
-  | { delivery: "commit" | "mr"; target: string; epic?: never; epicMerge?: never }
+  | { delivery: "commit" | "mr" | "pr" | "manual"; target: string; epic?: never; epicMerge?: never }
   | { delivery: "commit" | "mr"; target: string; epic: string; epicMerge: EpicMerge };
 
-export const deliveryKinds = ["direct-commit", "epic-commit", "epic-mr"];
+export const vinteoKinds = ["direct-commit", "direct-mr", "epic-commit", "epic-mr"];
+export const deliveryKinds = [...vinteoKinds, "direct-pr", "direct-manual"];
 export const mergeKinds: EpicMerge[] = ["none", "git", "mr"];
 export const strategyKeys = ["delivery", "target", "epic", "epicMerge"];
 
@@ -25,7 +26,7 @@ export function validStrategy(value: unknown, vinteo = false): value is PlanStra
   const keys = Object.keys(value);
   const { delivery, target, epic, epicMerge } = value as StrategyInput;
   if (!keys.every(k => strategyKeys.includes(k)) || !branch(target)) return false;
-  if (keys.length === 2) return (delivery === "commit" || (vinteo && delivery === "mr")) && !("epic" in value || "epicMerge" in value);
+  if (keys.length === 2) return (delivery === "commit" || delivery === "mr" || (!vinteo && (delivery === "pr" || delivery === "manual"))) && !("epic" in value || "epicMerge" in value);
   return keys.length === 4 && (delivery === "commit" || delivery === "mr") &&
     branch(epic) && epic !== target && !epic.startsWith(target + "/") && !target.startsWith(epic + "/") &&
     !!epicMerge && mergeKinds.includes(epicMerge) && (!vinteo || epicMerge !== "none");
@@ -43,7 +44,6 @@ export function deliveryPolicy(strategy: PlanStrategy) {
 }
 
 export interface DeliveryLimits { allowed: string[]; epicMerge: string[] }
-export const vinteoKinds = [...deliveryKinds, "direct-mr"];
 export const integrations = ["git", "mr"];
 
 export function hasLimits(value: unknown): value is DeliveryLimits {

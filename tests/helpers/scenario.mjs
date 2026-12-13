@@ -10,7 +10,7 @@ import { sections } from "./sections.mjs";
 export async function scenario(count = 2, schema = "strict", provider = "local") {
   const fixture = project(schema, provider);
   const { cwd: root, git, run, create } = fixture;
-  const { id, path } = run(create);
+  const { id, path, strategy } = run(create);
   const { createPlanStage } = await installed();
   const api = createPlanStage({ root });
   git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Step","--allow-empty");
@@ -18,7 +18,7 @@ export async function scenario(count = 2, schema = "strict", provider = "local")
   const data = sections(count, sha);
   for (const key of Object.keys(data)) if (!api.profile.sections.some(s => s.id === key)) delete data[key];
   const file = join(root, path);
-  const save = () => writeFileSync(file, api.render({id, title:"Таймер", sections:data}));
+  const save = () => writeFileSync(file, api.render({id, strategy, title:"Таймер", sections:data}));
   save();
   const log = "private.log";
   const prove = (text = "PRIVATE_LOG") => {

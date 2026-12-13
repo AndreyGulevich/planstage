@@ -18,7 +18,9 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
 to `traceability` using real IDs from the plan.
 
-For [vinteo-v1 and its descendants](plan-delivery.md#vinteo-v1), both configuration and plan use version 2. Keep the schema definition at version 1. Inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`. Without configuration the old reader is unavailable.
+All profiles use `version: 2` for project configuration and `schemaVersion: 2` with `strategy` for plans. Keep the schema definition at version 1. [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
+
+For [vinteo-v1 and its descendants](plan-delivery.md#vinteo-v1), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
 
 Run these commands from the Git project root. For a local installation, replace `planstage`
 with `./node_modules/.bin/planstage`.
@@ -162,5 +164,5 @@ requires a separate migration because its directories and document format differ
 - Keep each local YAML file within 64 KiB. Avoid duplicate keys, YAML aliases and `<<` merges.
   If validation fails, inspect `file` and `field` in the output of `planstage schema validate ID --json`.
 - The schema file's `version` and the plan header's `schemaVersion` serve different purposes.
-  With [explicit per-plan delivery](plan-delivery.md), the CLI writes `schemaVersion: 2` and
+  For every [delivery mode](plan-delivery.md), the CLI writes `schemaVersion: 2` and
   `strategy` to the plan. The local schema file keeps `version: 1`.

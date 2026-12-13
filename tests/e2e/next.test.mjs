@@ -89,7 +89,7 @@ test("doctor и проверка относительно базы различ�
   assert.ok(run(check,1).errors.some(e=>e.code==="INVALID_DATE"));
   assert.deepEqual(run(["doctor"],1).errors,JSON.parse(JSON.stringify(api.doctor().errors)));
   assert.equal(readFileSync(file,"utf8"),invalid);
-  const unknown=text.replace("schemaVersion: 1","schemaVersion: 9");
+  const unknown=text.replace("schemaVersion: 2","schemaVersion: 9");
   writeFileSync(file,unknown);
   assert.throws(()=>api.write(id,{revision:api.locate(id).revision,section:"scope",input:"Change"}));
   assert.equal(readFileSync(file,"utf8"),unknown);

@@ -49,7 +49,7 @@ export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
 );
 export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").planRecord>,"text"|"title"> & {
   schema?: string;
-  schemaVersion?: 1 | 2;
+  schemaVersion?: 2;
   strategy?: PlanStrategy;
   deliveryPolicy?: ReturnType<typeof import("./core/strategy.js").deliveryPolicy>;
   planDelivery?: import("./core/strategy.js").DeliveryLimits;
@@ -88,23 +88,25 @@ export function createPlanStage({ root, config, provider, trusted, hooks = {} }:
   const check = () => checkStrategyRules(root,profile,configRevision);
   const language = (settings.project as Data)?.language as Language | undefined;
   const limits = structuredClone(trusted ?? {});
-  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy">) => { if (plan.strategy || !portable) check(); return policyFor(settings, limits, plan); };
+  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy">) => { check(); return policyFor(settings, limits, plan); };
   const verifyStrategy = (strategy: PlanStrategy) => policy({schemaVersion:2, strategy});
   const resolve = (input: StrategyInput) => resolveStrategy(settings, limits, input);
   const render = (input: PlanInput, lang = language) => {
-    if (input.strategy !== undefined) verifyStrategy(input.strategy);
-    return renderPlan(profile, input, lang);
+    const strategy = input.strategy === undefined ? resolve({}) : input.strategy;
+    verifyStrategy(strategy);
+    return renderPlan(profile, {...input,strategy}, lang);
   };
-  const format = { ...settings as FormatOptions, verifyStrategy };
+  const format = { ...settings as FormatOptions, family:profile.family, verifyStrategy };
   const parseText = (text: string) => parse(text, format, profile, (settings.size as Data)?.limit as number | undefined);
   const overrides = structuredClone(config);
   function baselineHeader(source: Source) {
     const files = profileFiles(root, source);
-    if (portable && files.read(files.config) === undefined) return;
-    const prior = resolveProject(root, overrides, limits, files);
+    const prior = portable && files.read(files.config) === undefined
+      ? {config:settings, profile, portable}
+      : resolveProject(root, overrides, limits, files);
 
     const verifyStrategy = (strategy: PlanStrategy) => resolveStrategy(prior.config, limits, strategy);
-    const format = { ...prior.config as FormatOptions, verifyStrategy };
+    const format = { ...prior.config as FormatOptions, family:prior.profile.family, verifyStrategy };
     if (portable !== prior.portable) throw Error("Смена формата требует verify-delivery-boundary");
     return Object.assign((text: string) => readHeader(text, format, prior.profile.id),
       { owners: roots(root,prior.config).owners, config:prior.config });
@@ -119,7 +121,7 @@ export function createPlanStage({ root, config, provider, trusted, hooks = {} }:
   return {
     migrate: (key: string, options: MigrationOptions) => migrate(root, settings, key, options, text => {
       const result = parseText(text);
-      if (result.plan?.strategy) checkStrategyRules(root, profile, configRevision);
+      if (result.plan) checkStrategyRules(root, profile, configRevision);
       return result;
     }),
     ...api, change, ci: (request: ChangeRequest) => change("ci", request),

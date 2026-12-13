@@ -179,7 +179,7 @@ export function validateDocuments(input, storage) {
   const mr = fields.get('MR плана') ?? '';
   if (operation === 'первое согласование' && mr !== 'Ожидается после открытия')
     errors.push('Для первого согласования ещё нет MR плана');
-  if (implementation && info.strategy?.delivery === 'commit') errors.push('Этап поставляется коммитом');
+  if (implementation && info.strategy.delivery === 'commit') errors.push('Этап поставляется коммитом');
   const sha = (implementation ? revision : mr).match(/\b[a-f0-9]{40}\b/)?.[0];
   if (!revision.includes('/' + info.slug + '.md)') && !revision.includes('-' + info.slug + '.md)'))
     errors.push('Паспорт — ссылка на редакцию плана');

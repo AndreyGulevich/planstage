@@ -12,8 +12,8 @@ const limit = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0 && Number
 const choices = (valid: string[]) => (value: unknown) => Array.isArray(value) && value.length > 0 &&
   value.length === new Set(value).size && value.every(v => valid.includes(v));
 const shape: Data = {
-  planDelivery: { allowed: choices(deliveryKinds), epicMerge: choices(mergeKinds) },
-  version: one(1), schema: validId, schemaVersion: one(1), agents: array(validId), defaultScope: validId,
+  planDelivery: { allowed: choices(deliveryKinds), epicMerge: (v: unknown) => Array.isArray(v) && (!v.length || choices(mergeKinds)(v)) },
+  version: one(2), schema: validId, schemaVersion: one(2), agents: array(validId), defaultScope: validId,
   project: { type: one("generic", "game", "node"), name: str, owner: str, language: one("ru", "en") },
   storage: { plans: path, assets: path, template: path, integrations: path, related: array(path) },
   scopes: { "*": { root: (v: unknown) => v === "." || path(v), plans: path, assets: path, template: path, area: str, owner: str, format: one("feature", "sdk") } },
@@ -25,7 +25,7 @@ const shape: Data = {
 };
 
 const vinteoShape = {
-  ...shape, version: one(2),
+  ...shape,
   planDelivery: {
     allowed: choices(vinteoKinds),
     epicMerge: (v: unknown) => Array.isArray(v) && (!v.length || choices(integrations)(v))
@@ -62,7 +62,7 @@ function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "
     if (record(rule) && record(value)) result[key] = merge(file, record(prior) ? prior : {}, value, rule, field + ".", lock);
     else if (prefix === "planDelivery." && Array.isArray(prior) && typeof rule === "function" && rule(value)) {
       const common = prior.filter(v => (value as unknown[]).includes(v));
-      if (!common.length && (key !== "epicMerge" || fields === shape.planDelivery)) throw new ProfileError(field, file);
+      if (!common.length && key !== "epicMerge") throw new ProfileError(field, file);
       result[key] = common;
     } else if (typeof rule !== "function" || !rule(value) || (lock && prior !== undefined && JSON.stringify(prior) !== JSON.stringify(value)))
       throw new ProfileError(field, file);
@@ -80,22 +80,31 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   const schema = String(trusted.schema ?? overrides.schema ?? local.schema ?? "vinteo-v1");
   const { profile, portable } = resolveSchema(root, schema, files);
   const fields = portable ? shape : vinteoShape;
-  if (!portable && (raw === undefined ? overrides.version : local.version) !== 2)
-    throw new ProfileError("planDelivery.version", file, "Нужна миграция vinteo-v1 на версию 2");
-  if (raw !== undefined && portable && local.version !== 1) throw new ProfileError("version", file);
+  if ((raw === undefined ? overrides.version ?? (portable ? 2 : undefined) : local.version) !== 2)
+    throw new ProfileError("planDelivery.version", file, "Нужна миграция на версию 2 (migrate-delivery)");
   if (raw !== undefined && schema !== (local.schema ?? "vinteo-v1") &&
       (!portable || !resolveSchema(root, String(local.schema ?? "vinteo-v1"), files).portable))
     throw new ProfileError("schema", file);
   if (!portable && !hasLimits((raw === undefined ? overrides : local).planDelivery))
     throw new ProfileError("planDelivery", file);
-  const defaults = { ...(profile.planDelivery && {planDelivery:profile.planDelivery}), version: portable ? 1 : 2, schema, project: { language: "ru" }, workflow: profile.workflow };
+  const defaults = { ...(profile.planDelivery && {planDelivery:profile.planDelivery}), version: 2, schema, project: { language: "ru" },
+    ...(portable && {git:{target:"refs/heads/main"},provider:{type:"local"}}),
+    workflow: portable ? {delivery:"commit", ...profile.workflow} : profile.workflow };
   const disk = merge(file, defaults, local, fields);
   if (!portable && raw !== undefined) validateVinteo(disk, file, !!profile.planDelivery);
   const project = merge(file, disk, overrides, fields, "", !portable && raw !== undefined);
   if (!portable) validateVinteo(project, file, raw !== undefined || !!profile.planDelivery);
+  if (portable && trusted.planDelivery && !project.planDelivery)
+    project.planDelivery = {allowed:["direct-" + (project.workflow as Data).delivery], epicMerge:[]};
   const config = merge(file, project, trusted, fields, "", true);
+  if (portable) {
+    const target = (config.git as Data).target;
+    if (typeof target !== "string" || !target.startsWith("refs/heads/") || !branch(target.slice(11)))
+      throw new ProfileError("git.target", file);
+  }
   if (!portable) validateVinteo(config, file, true);
-  if (record(config.planDelivery) && (!config.planDelivery.allowed || !config.planDelivery.epicMerge))
+  if (record(config.planDelivery) && (!Array.isArray(config.planDelivery.allowed) || !Array.isArray(config.planDelivery.epicMerge) ||
+      (config.planDelivery.allowed.some(key => key.startsWith("epic-")) && !config.planDelivery.epicMerge.length)))
     throw new ProfileError("planDelivery", file);
   if (record(config.size) && Number(config.size.warning) > Number(config.size.limit ?? 400)) throw new ProfileError("size.warning", file);
   const scopes = record(config.scopes) ? config.scopes : { project: {} };
@@ -108,7 +117,7 @@ export function startPolicy(config: {version?: number; workflow?: Data; provider
   const { workflow = {}, provider } = config;
   const mode = workflow.delivery ?? "mr";
   const type = provider?.type ?? "gitlab";
-  const supported = config.version === 2 ? !portable && type === "gitlab" && (mode === "mr" || mode === "commit") :
+  const supported = !portable ? type === "gitlab" && (mode === "mr" || mode === "commit") :
     (type === "github" && mode === "pr") || (type === "gitlab" && mode === "mr") ||
     (type === "local" && mode === "commit") || (type === "manual" && mode === "manual");
   if (!supported) return "UNSUPPORTED_DELIVERY";

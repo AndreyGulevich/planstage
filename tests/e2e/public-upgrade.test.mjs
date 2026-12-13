@@ -85,27 +85,58 @@ test("Откат восстанавливает прежние настройк�
       }
     }
     const create=["create","--slug","sample","--name","Тест","--issue","TASK","--base","main"];
-    const {id,path}=old?previous(...create):run(create);
-    const api=previousModule.createPlanStage({root:cwd});
+    const {id,path}=old?previous(...create):{id:"PLAN-20261213-SAMPLE",path:"docs/plans/active/sample.md"};
+    const api=old && previousModule.createPlanStage({root:cwd});
     git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Sample","--allow-empty");
     const input=git("rev-parse","HEAD");
     const data=sections(1,input);
-    for(const key of Object.keys(data)) if(!api.profile.sections.some(s=>s.id===key)) delete data[key];
-    const text=api.render({id,title:"Тест",sections:data});
+    const template="docs/plans/active/_feature-template.md";
+    const source=fixture[template];
+    for(const key of Object.keys(data))
+      if(api ? !api.profile.sections.some(s=>s.id===key) : !source.includes("{#"+key+"}")) delete data[key];
+    const text=api ? api.render({id,title:"Тест",sections:data}) :
+      source.replace("{{ID}}",id).replace(/\{#(\w+)\}/g,(heading,key)=>heading+"\n\n"+data[key]);
     writeFileSync(join(cwd,path),text);
+    if (!old) writeFileSync(join(cwd,"docs/plans/active/README.md"),"| P2 | [Тест](sample.md) | ST-01 | — |\n",{flag:"a"});
     writeFileSync(join(cwd,"test.log"),"OK");
     const proof={plan:id,stage:"ST-01",check:"CHECK-01",source:"commit",author:"Test",limitations:[],
       result:"passed",input,revision:hash(text),log:"test.log",digest:hash("OK")};
     const verify=async client=>{
+      proof.revision=hash(readFileSync(join(cwd,path)));
       assert.equal((await client.delivery(id,{records:[proof]})).status,"READY");
       assert.equal((await client.delivery(id,{records:[{...proof,digest:"0".repeat(64)}]})).status,"BLOCKED");
       assert.deepEqual(client.doctor().errors,[]);
     };
-    await verify(api);
-    const baseline=old?previous("list"):run(["list"]);
+    if (api) await verify(api);
+    const baseline=old && previous("list");
+    git("add",".");
+    git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Legacy");
     const original=hashes(cwd);
+    run(["update","--dry-run"],2);
+    run(["list"],2);
+    const {config,plans}=run(["migrate-delivery","--inventory"]);
+    assert.equal(config.version,2);
+    assert.deepEqual(plans.map(p=>p.id),[id]);
+    const map=join(temp,"map-"+version+"-"+schema+".json");
+    writeFileSync(map,JSON.stringify({config,plans:plans.map(({scope,id,path,revision,proposal})=>({
+      scope,id,path,revision,reason:"Direct",strategy:proposal
+    }))}));
+    const args=["migrate-delivery","--map",map];
+    const {previewDigest}=run([...args,"--dry-run"]);
+    assert.deepEqual(hashes(cwd),original);
+    const apply=[...args,"--apply","--preview-digest",previewDigest];
+    const {report}=run(apply);
+    const undo=["migrate-delivery","--restore",report];
+    run([...undo,"--preview-digest",run([...undo,"--dry-run"]).previewDigest]);
+    assert.deepEqual(hashes(cwd),original);
     const backup=cwd+"-backup";
     cpSync(cwd,backup,{recursive:true});
+    run(apply);
+    const migrated=readFileSync(join(cwd,path),"utf8");
+    assert.equal(migrated.split("---\n").slice(2).join("---\n"),text.split("---\n").slice(2).join("---\n"));
+    assert.equal(JSON.parse(readFileSync(join(cwd,".planstage/manifest.json"))).hashes[template],hash(readFileSync(join(cwd,template))));
+    const after=run(["list"]);
+    assert.deepEqual(after.plans[0].strategy,{delivery:"commit",target:"main"});
     for(const args of [["update"],["agent","update","--agents","codex"]]) {
       const preview=run([...args,"--dry-run"]);
       run([...args,"--revision","0".repeat(64)],2);
@@ -114,13 +145,10 @@ test("Откат восстанавливает прежние настройк�
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
     assert.equal(candidate,hash(readFileSync(join(temp,manifest.filename))));
-    assert.deepEqual(run(["list"]),baseline);
+    assert.deepEqual(run(["list"]),after);
     await verify((await installed()).createPlanStage({root:cwd}));
     if (version==="0.2.1") {
-      const current=(await installed()).createPlanStage({root:cwd,config:{
-        planDelivery:{allowed:["direct-commit"],epicMerge:["none"]}}});
-      const v2=current.render({id,title:"Test",sections:data,strategy:{delivery:"commit",target:"main"}});
-      writeFileSync(join(cwd,path),v2);
+      const v2=migrated;
       assert.equal(api.validate(id,{mode:"review"}).errors[0].code,"UNSUPPORTED_SCHEMA_VERSION");
       assert.throws(()=>api.write(id,{revision:hash(v2),section:"goal",input:"Lost"}));
       assert.equal(readFileSync(join(cwd,path),"utf8"),v2);
@@ -130,8 +158,9 @@ test("Откат восстанавливает прежние настройк�
     for(const name of readdirSync(cwd)) if(name!==".git") rmSync(join(cwd,name),{recursive:true});
     for(const name of readdirSync(backup)) if(name!==".git") cpSync(join(backup,name),join(cwd,name),{recursive:true});
     assert.deepEqual(hashes(cwd),original);
-    await verify(previousModule.createPlanStage({root:cwd}));
+    if (old) await verify(previousModule.createPlanStage({root:cwd}));
     assert.equal(readFileSync(join(cwd+"-saved","AGENTS.md"),"utf8"),"Manual");
-    assert.deepEqual(old?previous("list"):run(["list"]),baseline);
+    if (old) assert.deepEqual(previous("list"),baseline);
+    else run(["list"],2);
   }
 });

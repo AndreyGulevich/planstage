@@ -1,8 +1,9 @@
+import { branch as validBranch } from "../core/strategy.js";
 import { configPath } from "../storage/profiles.mjs";
 import { selectAgents } from "../agents/adapters.js";
 import { stringify } from "yaml";
 import { resolveProject } from "../config/resolve.js";
-import { renderPlan, renderTemplate } from "../schemas/document.js";
+import { renderTemplate } from "../schemas/document.js";
 import { rules, type Data, type Language } from "../schemas/registry.js";
 
 export interface InitOptions {
@@ -28,15 +29,11 @@ function initial(options: InitOptions) {
   const { type = "generic", schema = "standard", language = "ru", agents = ["codex"] } = options;
   const strict = schema === legacy;
   const { provider = strict ? "gitlab" : "local", branch = strict ? "next" : "main" } = options;
-  if (
-    !delivery.has(provider) ||
-    !/^[a-zA-Z0-9_][a-zA-Z0-9._/-]*$/.test(branch) ||
-    branch.split("/").some((part) => !part || /^\.|\.\.|\.lock$|\.$/.test(part))
-  )
+  if (!delivery.has(provider) || !validBranch(branch))
     throw Error("Проверьте провайдера и имя целевой ветки");
   const remote = provider === "gitlab" || provider === "github";
   return {
-    version: strict ? 2 : 1,
+    version: 2,
     ...(strict && { planDelivery: { allowed: ["direct-mr"], epicMerge: [] } }),
     project: { type, language },
     schema,
@@ -92,11 +89,7 @@ export function blueprint(root: string, options: InitOptions, installed: boolean
     )
   )
     throw Error("Параметры отличаются. Измените " + configPath(root) + " и выполните update --dry-run");
-  const template = strict ? renderTemplate(profile, language) : renderPlan(
-    profile,
-    { id: "PLAN-20000101-EXAMPLE", title: en ? "Plan title" : "Название плана" },
-    language
-  ).replace("PLAN-20000101-EXAMPLE", "{{ID}}");
+  const template = renderTemplate(profile, language);
   const block = [
     start,
     "## PlanStage",

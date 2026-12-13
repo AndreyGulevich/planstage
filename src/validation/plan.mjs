@@ -522,7 +522,7 @@ export function inspectPlan(
   const missing = mode === 'draft' ? pending : errors;
   if (!['draft', 'review', 'stage', 'final'].includes(mode))
     errors.push('Неизвестный режим проверки');
-  const strategy = format?.version === 2 ? readHeader(plan,format).strategy : undefined;
+  const strategy = readHeader(plan,format).strategy;
   const sections = markdown(plan);
   const parts = sectionsOf(sections, planTitles, errors, missing);
   const sdk = isSdk(plan);
@@ -561,7 +561,7 @@ export function inspectPlan(
     errors,
     missing,
     stage,
-    strategy ? strategy.delivery === "commit" : local,
+    strategy.delivery === "commit",
   );
   const screens = cards(parts[7], 'UI', 7, []);
   for (const step of steps.values()) {
@@ -672,7 +672,7 @@ export function validatePlan(input) {
 export function confirmed(info, id) {
   const step = info.steps.get(id);
   return (
-    step?.status === (info.strategy?.delivery === 'commit' ? 'Committed' : 'Merged') &&
+    step?.status === (info.strategy.delivery === 'commit' ? 'Committed' : 'Merged') &&
     step.fact &&
     ![...info.pending, ...info.errors].some(
       (m) =>

@@ -216,17 +216,16 @@ function proofProject(provider) {
 
 test("Ручная приёмка отдельно от слияния", () => {
   const { run, id, cwd, save, record } = proofProject("manual");
-  save("Committed");
-  run(["validate", id, "--mode", "final"], 1);
-  let revision;
-  for (const status of ["Merged", "Accepted"]) {
-    revision = save(status);
-    writeFileSync(join(cwd, "proof.json"), JSON.stringify({ records: [record(revision)] }));
-    const proof = run(["delivery", id, "--file", "proof.json"]);
-    assert.equal(proof.progress.manual, 1);
-    assert.equal(proof.progress.merged, 0);
-    assert.deepEqual(run(["validate", id, "--mode", "final"]).errors, []);
+  for (const status of ["Committed","Merged"]) {
+    save(status);
+    run(["validate", id, "--mode", "final"], 1);
   }
+  const revision = save("Accepted");
+  writeFileSync(join(cwd, "proof.json"), JSON.stringify({ records: [record(revision)] }));
+  const proof = run(["delivery", id, "--file", "proof.json"]);
+  assert.equal(proof.progress.manual, 1);
+  assert.equal(proof.progress.merged, 0);
+  assert.deepEqual(run(["validate", id, "--mode", "final"]).errors, []);
   const close = ["complete",id,"--reason","Принято","--revision",revision,"--file","proof.json"];
   const { previewDigest } = run([...close,"--dry-run"]);
   run([...close,"--preview-digest",previewDigest]);
@@ -265,7 +264,7 @@ test("Переносимый GitLab требует совпадения MR, пр
     );
   };
   assert.deepEqual(check(request), ["READY", 2]);
-  assert.deepEqual(check(request, projectUrl, true), ["BLOCKED", 2]);
+  assert.deepEqual(check(request, projectUrl, true), ["UNKNOWN", 2]);
   assert.deepEqual(check(request, projectUrl + "2"), ["BLOCKED", 0]);
   for (const mismatch of [{ number: 8 }, { target: "other" }, { merged: request.head }])
     assert.deepEqual(check({ ...request, ...mismatch }), ["BLOCKED", 0]);

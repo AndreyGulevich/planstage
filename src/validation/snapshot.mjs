@@ -254,7 +254,7 @@ function checkTransition(info, basePlan, fields, errors) {
 // достоверность MR подтверждает поставщик данных о проекте.
 function checkHistory(old, info, storage, stepId, errors) {
   const prior = inspectPlan({ plan: old.text, mode: 'draft' }, storage);
-  if (prior.strategy && !isDeepStrictEqual(prior.strategy, info.strategy)) {
+  if (!isDeepStrictEqual(prior.strategy, info.strategy)) {
     const started = [...prior.steps.values()].some(s => !['Pending','Group'].includes(s.status) || /!\d+|[a-f0-9]{40}/.test(s.mr));
     if (started || stepId || storage.hooks?.unstarted?.({
       id:old.id, path:old.path, strategy:prior.strategy, planning:prior.planning,

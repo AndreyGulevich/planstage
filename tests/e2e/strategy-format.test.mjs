@@ -7,21 +7,24 @@ const planDelivery={allowed:["direct-commit","epic-commit","epic-mr"],epicMerge:
 const strategy={delivery:"commit",target:"main",epic:"true",epicMerge:"none"};
 
 test("Версии разделены, повреждённые или запрещённые стратегии отклоняются при чтении",async()=>{
-  const {root,api:legacy,id,data}=await scenario();
+  const {root,api:plain,id,data}=await scenario();
   const {createPlanStage}=await installed();
   const open=extra=>createPlanStage({root,config:{planDelivery,...extra}});
   const api=open();
   const input={id,title:"Test",sections:data};
-  const v1=api.render(input);
-  assert.equal(v1,legacy.render(input));
-  assert.equal(api.parse(v1).plan.schemaVersion,1);
+  const direct=api.render(input);
+  assert.equal(direct,plain.render(input));
+  assert.equal(api.parse(direct).plan.schemaVersion,2);
+  assert.deepEqual(api.parse(direct).plan.strategy,{delivery:"commit",target:"main"});
+  const old=direct.replace(/schemaVersion: 2[^]*?---/,"schemaVersion: 1\n---");
+  assert.equal(api.parse(old).diagnostics[0].code,"MIGRATION_REQUIRED");
   const v2=api.render({...input,strategy});
   assert.deepEqual(api.parse(v2).plan.strategy,strategy);
   assert.equal(api.parse(v2).plan.schemaVersion,2);
-  assert.equal(legacy.parse(v2).plan,null);
-  assert.equal(open({schemaVersion:1}).parse(v2).plan,null);
+  assert.equal(plain.parse(v2).plan,null);
+  assert.throws(()=>open({schemaVersion:1}),/schemaVersion/);
   assert.equal(open({workflow:{requireSuccessfulCI:true}}).parse(v2).plan,null);
-  for(const text of [v1.replace("schemaVersion: 1","schemaVersion: 2"),v2.replace("Version: 2","Version: 1"),
+  for(const text of [direct.replace(/strategy:[^]*?---/,"---"),v2.replace("Version: 2","Version: 1"),
     v2.replace("Version: 2","Version: 3"),v2.replace("strategy:","strategy: null\nother:"),
     v2.replace("strategy:","strategy:\n  extra: true"),v2.replace("strategy:","strategy:\n  target: main"),
     v2.replace("target: main","target: other"),v2.replace(/  epicMerge:.+\n/,""),

@@ -105,8 +105,8 @@ function create(storage, options) {
     throw Error("Для vinteo-v1 укажите --delivery и --target из настроек проекта");
   if (Object.keys(input).length && !input.delivery)
     throw Error("Проверьте --delivery и схему плана");
-  const strategy = input.delivery ? storage.resolve(input) : undefined;
-  const params = { schema:storage.profile.id, name, slug, issue, base, scope, ...(strategy && { strategy, configRevision: storage.configRevision }) };
+  const strategy = storage.resolve(input);
+  const params = { schema:storage.profile.id, name, slug, issue, base, scope, strategy, configRevision: storage.configRevision };
   const owner = owners.get(scope);
   if (!owner || typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
     throw Error("Проверьте --scope и --slug");
@@ -126,7 +126,7 @@ function create(storage, options) {
       index = dir + "README.md";
     const id = "PLAN-" + date.replaceAll("-", "") + "-" + slug.toUpperCase();
     const before = original ?? read(root, index);
-    const plan = { id, slug, path, ...(strategy && { strategy }) };
+    const plan = { id, slug, path, strategy };
     if (
       matches(plan).some((p) => original === undefined || p.path !== path) ||
       before?.includes("](" + file + ")")
@@ -162,7 +162,7 @@ function create(storage, options) {
       ],
     };
   }
-  const checks = strategy ? { saved: pendingTransaction(root, params), guard:storage.checkRules, rollback: false } : undefined;
+  const checks = { saved: pendingTransaction(root, params), guard:storage.checkRules, rollback: false };
   return transaction(root, params, options.dryRun || options["dry-run"], prepare, (plan) => {
     const found = matches(plan);
     if (found.length !== 1 || found[0].id !== plan.id || found[0].path !== plan.path)
@@ -184,13 +184,12 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
   storage.configRevision = configRevision;
   const checkRules = () => checkStrategyRules(storage.root, document.profile, configRevision);
   storage.checkRules = checkRules;
-  storage.format = {version:config.version, schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
+  storage.format = {family:document.profile.family, version:config.version, schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
     checkRules();
     document.verifyStrategy(strategy);
   }};
   storage.portable = portable && { ...portable, checkRules, delivery: config.workflow?.delivery };
   function metadata(text) {
-    if (portable) return {};
     checkRules();
     const { strategy } = readHeader(text,storage.format,document.profile.id);
     const { deliveryPolicy } = document.policy({schemaVersion:2,strategy});
@@ -216,7 +215,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     if (stage && !steps.some(s => s.id === stage)) throw Error("Неизвестный шаг " + stage);
     const value = stage ? steps.find(s => s.id === stage) :
       { id: plan.id, status: plan.status, steps, totals: { stages: steps.length }, missing: diagnostics };
-    return plan.strategy ? { ...value, strategy: plan.strategy } : value;
+    return { ...value, strategy: plan.strategy };
   }
   /** @param {{ base?: string }} [options] */
   const checkAll = (options = {}) => workspace(storage, options, document.baselineHeader);
@@ -272,7 +271,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
       const { plan: model, diagnostics } = result;
       if (stage && !model?.stages.some(s => s.id === stage)) throw Error("Проверьте ID этапа");
       const { pending, errors } = mode === "final"
-        ? finalIssues(result, config.workflow?.delivery) : { pending: [], errors: [] };
+        ? finalIssues(result) : { pending: [], errors: [] };
       return { id: plan.id, revision: plan.revision, mode, errors: [...diagnostics, ...errors], pending, warnings: [] };
     },
     /** @param {string} key @param {{stage?: string}} [options] */
@@ -310,9 +309,9 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
     graph: async (key, options) => graph(storage, config, provider, get(key), options),
     /** @param {string} key @param {import("../application/coordination.js").CoordinationOptions} options */
-    coordinate: (key, options) => coordinate(storage, get(key), config.git?.target, options),
+    coordinate: (key, options) => coordinate(storage, get(key), options),
     /** @param {string} key @param {import("../core/conflicts.js").Assignment} assignment @param {import("../application/coordination.js").AssignedEdit} options */
-    writeAssigned: (key, assignment, options) => writeAssigned(storage, () => get(key), config.git?.target, assignment, options),
+    writeAssigned: (key, assignment, options) => writeAssigned(storage, () => get(key), assignment, options),
     locate: get,
     /** @param {string} key @param {string} section @param {{links?: boolean}} [options] */
     read: (key, section, options) => selection(get(key).text, section, options),
@@ -320,7 +319,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     transition: (key, action, options) => transition(storage, key, action, options),
     /** @param {string} key @param {import("../index.js").WriteOptions} options @returns {{id:string, revision:string, changed:boolean, entityId?:string, excess?:number, pending:string[], next?:string}} */
     write: (key, options) => write(storage, () => get(key), options, undefined, key),
-    /** @param {import("../index.js").CreateOptions} options @returns {{id:string, slug:string, path:string, revision:string, filled:number, next:string, strategy?:import("../core/strategy.js").PlanStrategy}} */
+    /** @param {import("../index.js").CreateOptions} options @returns {{id:string, slug:string, path:string, revision:string, filled:number, next:string, strategy:import("../core/strategy.js").PlanStrategy}} */
     create: (options) => create(storage, options),
   };
 }

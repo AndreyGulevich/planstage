@@ -1,4 +1,7 @@
-version: 1
+version: 2
+git: { base: main, target: refs/heads/main }
+provider: { type: local }
+workflow: { delivery: commit }
 schema: game
 project: { language: en }
 storage: { plans: plans }

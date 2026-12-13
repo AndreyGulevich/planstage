@@ -16,8 +16,7 @@ Read the exact Markdown path from doctor. Check the stage, dependencies, affecte
 
 Read `planstage status ID --json` and confirm the delivery rules before starting.
 
-- For v1, read `workflow.delivery`, `provider.type` and `git.target` from `planstage config --json` and the trusted project policy. Follow the configured commit, GitLab MR, GitHub PR or manual acceptance workflow. For manual acceptance use a named witness and reason. Resolve missing or conflicting rules before proceeding.
-- For v2, confirm the approved `strategy` against status and verified context. Use `strategy.epic` when present, otherwise `strategy.target`. Use a distinct commit or MR per stage and keep the epic available for final acceptance.
+Confirm the approved `strategy` against status and verified context. Use `strategy.epic` when present, otherwise `strategy.target`. Use a distinct commit, GitLab MR or GitHub PR per stage. For manual acceptance use a named witness and reason. Keep the epic available for final acceptance. Stop on missing or conflicting rules.
 
 Run the two queries against the same project and evidence file. For a first stage without prerequisites, omit `--file` from both queries and from `why`. For GitLab add the same trusted `--project HTTPS_URL` to next, context and why. For GitHub use the API with a trusted provider.
 

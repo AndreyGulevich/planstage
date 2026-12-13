@@ -158,8 +158,7 @@ function build(text, authorEdit, merged, commit) {
 
 // Сначала пересобираем карту, затем считаем по ней подтверждённые слияния.
 export function rebuild(text, authorEdit = false, config) {
-  const commit = config?.format?.version === 2
-    ? readHeader(text, config.format).strategy.delivery === "commit" : !!config?.local;
+  const commit = readHeader(text, config?.format).strategy.delivery === "commit";
   const initial = build(text, authorEdit, 0, commit);
   if (authorEdit || !/(?:Merged|Committed)/.test(initial)) return initial;
   const info = inspectPlan({ plan: initial, mode: 'draft' }, config);

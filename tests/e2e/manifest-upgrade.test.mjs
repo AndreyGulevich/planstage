@@ -18,8 +18,11 @@ for (const [command, file, managed] of [
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
     save(path, text);
   }
+  // Обновление управляемых файлов выполняется после перехода конфигурации на v2.
+  const config = ".planstage/config.yaml";
+  save(config, read(config).replace(/^version: 1/m, "version: 2"));
   const old = JSON.parse(read(file));
-  for (const version of ["0.2.1","0.3.0","0.3.1","0.3.2","0.4.0","0.4.1"]) {
+  for (const version of ["0.2.1","0.3.0","0.3.1","0.3.2","0.4.0","0.4.1","0.4.2","0.5.0"]) {
     save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }
@@ -28,7 +31,7 @@ for (const [command, file, managed] of [
     const raw = JSON.stringify({ ...old, ...patch });
     save(file, raw);
     run(command, 2);
-    for (const [path, text] of Object.entries(fixture)) assert.equal(read(path), path === file ? raw : text);
+    for (const [path, text] of Object.entries(fixture)) assert.equal(read(path), path === file ? raw : path === config ? text.replace(/^version: 1/m, "version: 2") : text);
   }
   save(file, fixture[file]);
   const preview = run([...command, "--dry-run"]);

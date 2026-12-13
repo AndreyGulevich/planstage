@@ -84,7 +84,7 @@ function readInput({ file, input, entity }) {
   return input;
 }
 
-export function write(storage, locate, options, verify = () => {}, selector, assignment, configured) {
+export function write(storage, locate, options, verify = () => {}, selector, assignment) {
   const { entity, id, revision: expected, section: key } = options;
   if (Boolean(entity) === Boolean(key) || (id !== undefined && (!entity || !id)))
     throw Error('Укажите вид карточки или раздел');
@@ -92,8 +92,8 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
   function editPlan(plan, input) {
     const profile = storage.portable?.profile;
     const { strategy } = readHeader(plan.text, storage.format, profile?.id);
-    const target = strategy ? "refs/heads/" + (strategy.epic ?? strategy.target) : configured;
-    if (assignment && target && assignment.target.ref !== target)
+    const target = "refs/heads/" + (strategy.epic ?? strategy.target);
+    if (assignment && assignment.target.ref !== target)
       throw Error("Изменилась цель назначения. Повторите coordinate.");
     if (profile && (entity || !profile.sections.some(s => s.id === key))) throw Error("Укажите ID раздела схемы");
     if (!plan.feature) throw Error('Старый формат. Запись без явной миграции невозможна.');
@@ -102,7 +102,7 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
 
     if (!entity && typeof input !== 'string') throw Error('Укажите текст раздела');
     const patch = entity
-      ? edit(plan, entity, id, input, storage.stage, strategy?.delivery === "commit" || storage.local)
+      ? edit(plan, entity, id, input, storage.stage, strategy.delivery === "commit")
       : { text: section(plan.text, key, input, profile) };
     const text = profile ? patch.text : rebuild(patch.text, !entity, storage);
     assertFormat(text, storage.format, profile?.id);

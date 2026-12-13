@@ -19,7 +19,7 @@ export interface AcceptanceReport {
   checkIssues: Awaited<ReturnType<typeof deliverySnapshot>>["checkIssues"];
   inputDigest: string;
   epic?: import("./epic.js").EpicResult;
-  strategy?: import("../core/strategy.js").PlanStrategy;
+  strategy: import("../core/strategy.js").PlanStrategy;
   progress: DeliveryReport["progress"];
 }
 
@@ -47,7 +47,7 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   if (!validStatus || !allowed(record.status, "completed")) reasons.add("INVALID_STATUS");
   if (portable) {
     const result = portable.parse(doc.text);
-    const { pending, errors } = finalIssues(result, portable.delivery);
+    const { pending, errors } = finalIssues(result);
     for (const diagnostic of [...result.diagnostics,...errors,...pending]) {
       reasons.add(diagnostic.code);
       if (diagnostic.entityId?.startsWith("CHECK-")) open.add(diagnostic.entityId);
@@ -63,7 +63,7 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
     const materials = source.read(doc.path)?.startsWith(marker) ? assets(project.root, source, doc.path) : [];
     for (const issue of planLinkIssues(source, doc.path, doc.text, materials)) reasons.add(issue.code);
   }
-  const { report, epic, inputDigest, checkIssues } = snapshot;
+  const { report, epic, inputDigest, checkIssues, strategy } = snapshot;
   const { id, revision, steps, unassigned, progress } = report;
   if (!steps.length) reasons.add("NO_STAGES");
   if (unassigned.length) reasons.add("UNASSIGNED_CHECK");
@@ -81,8 +81,7 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
     }
   }
   const requiredChecks = [...new Set([...steps.flatMap(s => s.checks),...unassigned])];
-  const strategy = !portable ? project.parse?.(doc.text).plan?.strategy : undefined;
-  const acceptance: AcceptanceReport = { ...(strategy && {strategy}), id, revision, inputDigest, progress, checkIssues,
+  const acceptance: AcceptanceReport = { strategy, id, revision, inputDigest, progress, checkIssues,
     ...(epic && {epic}), status:blocked ? "BLOCKED" : epic?.status ?? report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
   return { ...snapshot, acceptance, verifiedRemovals };
 }

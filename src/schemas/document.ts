@@ -6,7 +6,7 @@ import { diagnostic, ProfileError, type Diagnostic } from "../core/diagnostics.j
 import type { Language, Profile } from "./registry.js";
 
 export interface PlanInput { strategy?: PlanStrategy; id: string; title: string; sections?: Record<string, string>; priority?: string }
-export function renderPlan(profile: Profile, input: PlanInput, language: Language = "ru") {
+export function renderPlan(profile: Profile, input: PlanInput & {strategy:PlanStrategy}, language: Language = "ru") {
   return render(profile, input, language, false);
 }
 
@@ -25,9 +25,9 @@ function render(profile: Profile, input: PlanInput, language: Language, template
       throw new ProfileError("sections." + key, profile.id);
   const legacy = profile.family === "vinteo-v1" || profile.id === "vinteo-v1";
   const { strategy } = input;
-  if (!template && (legacy || strategy !== undefined) && !validStrategy(strategy, legacy))
+  if (!template && !validStrategy(strategy, legacy))
     throw new ProfileError("strategy", profile.id);
-  const version = strategy ? "schemaVersion: 2\n" + stringify({strategy}).trimEnd() : legacy ? "schemaVersion: 2" : "schemaVersion: 1";
+  const version = strategy ? "schemaVersion: 2\n" + stringify({strategy}).trimEnd() : "schemaVersion: 2";
   const meta = ["---", "kind: exec-plan", "schema: " + profile.id, version, "---", "", "# " + title, ""];
   const fields = language === "en"
     ? ["- **Plan type:** feature", "- **ID:** " + id, "- **Status:** active", "- **Priority:** " + priority, ""]

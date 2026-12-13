@@ -11,10 +11,10 @@ export type Action = keyof typeof destinations;
 export type Options = { reason: string; revision: string; to?: string; dryRun?: boolean };
 export type Project = Storage & {
   profile?: { id: string; family?: string };
-  policy?(plan: Pick<Plan, "schemaVersion" | "strategy">): import("../schemas/registry.js").Data;
+  policy(plan: Pick<Plan, "schemaVersion" | "strategy">): import("../schemas/registry.js").Data;
   parse?(text: string): ParseResult;
   format: FormatOptions; branch?: string; stage?: string; local?: object;
-  portable?: { profile: { id: string }; delivery?: string; policy(plan: Plan): import("../schemas/registry.js").Data; parse(text: string): ParseResult };
+  portable?: { profile: { id: string }; policy(plan: Plan): import("../schemas/registry.js").Data; parse(text: string): ParseResult };
 };
 export function allowed(from: string, to: string) {
   switch (from) {
@@ -25,14 +25,12 @@ export function allowed(from: string, to: string) {
   }
 }
 
-export function delivered(status: string, delivery?: string) {
-  // До alpha.24 ручная приёмка записывалась как Merged. Вид свидетельства определяет delivery.
-  if (delivery === "manual" && status === "Accepted") return true;
-  return ["Group", "Retired", delivery === "commit" ? "Committed" : "Merged"].includes(status);
+const finalStatus = {commit:"Committed", manual:"Accepted", mr:"Merged", pr:"Merged"};
+export function delivered(status: string, delivery: Plan["strategy"]["delivery"]) {
+  return ["Group", "Retired", finalStatus[delivery]].includes(status);
 }
 
-export function finalIssues({ plan }: ParseResult, delivery?: string) {
-  delivery = plan?.strategy?.delivery ?? delivery;
+export function finalIssues({ plan }: ParseResult) {
   const pending: Diagnostic[] = [], errors: Diagnostic[] = [];
   if (!plan) return { pending, errors };
   const block = markdown(plan.sections.checks ?? "").map(s => s.body).join("\n");
@@ -43,7 +41,7 @@ export function finalIssues({ plan }: ParseResult, delivery?: string) {
   for (const { id } of unconfirmed)
     pending.push({ code: "INVALID_STATUS", entityId: id, message: "Нет подтверждения " + id });
   for (const stage of plan.stages)
-    if (!delivered(stage.status, delivery))
+    if (!delivered(stage.status, plan.strategy.delivery))
       errors.push({ code: "INVALID_STATUS", entityId: stage.id, message: "Не завершён " + stage.id });
   return { pending, errors };
 }
@@ -72,7 +70,7 @@ export function changeStatus(project: Project, record: ReturnType<typeof planRec
   if (portable) {
     if (action === "complete") {
       const result = portable.parse(text);
-      const { pending, errors } = finalIssues(result, portable.delivery);
+      const { pending, errors } = finalIssues(result);
       const issue = result.diagnostics[0] ?? pending[0] ?? errors[0];
       if (issue) throw Error(issue.message);
     }

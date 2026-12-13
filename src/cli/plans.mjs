@@ -3,7 +3,7 @@ import { createGitlabProvider, createPlanStage } from "../index.js";
 
 const commands = {
   list: "[--scope NAME] [--status active|blocked|verifying|completed|cancelled] [--type feature|legacy] [--search TEXT]",
-  create: "--name TITLE --slug SLUG --issue TEXT [--delivery commit|mr [--target BRANCH] [--epic BRANCH [--epic-merge none|git|mr]]] [--base REF] [--scope NAME] [--dry-run]",
+  create: "--name TITLE --slug SLUG --issue TEXT [--delivery commit|mr|pr|manual [--target BRANCH] [--epic BRANCH [--epic-merge none|git|mr]]] [--base REF] [--scope NAME] [--dry-run]",
   status: "ID [--stage ST]",
   next: "[ID] [--verified [--file FILE] [--project HTTPS_URL]]",
   why: "ID ST [--file FILE] [--project HTTPS_URL]",

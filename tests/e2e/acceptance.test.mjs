@@ -134,8 +134,9 @@ test("Отказ по документу не теряет UNKNOWN обязат�
 test("Снимок допуска устаревает при изменении плана после подтверждения поставки",async t => {
   const { root,api,id,path,put,body,evidence } = fixture(t);
   const { deliverySnapshot } = await import("../../dist/application/evidence.js");
-  const storage = { root, portable:{ profile:api.profile, parse:api.parse } };
-  const snapshot = await deliverySnapshot(storage,pkg.resolveConfig(root),undefined,api.locate(id),evidence);
+  const config = pkg.resolveConfig(root);
+  const storage = { root, format:config, policy:()=>config, portable:{ profile:api.profile, parse:api.parse } };
+  const snapshot = await deliverySnapshot(storage,config,undefined,api.locate(id),evidence);
   put(path,body+"\n");
   assert.throws(snapshot.guard);
 });
@@ -179,4 +180,32 @@ test("Приёмка различает ошибки отдельных CHECK о
   }
   const both = await api.acceptance(id, { records:[{ ...second, result:"failed" }] });
   assert.deepEqual(both.checkIssues.map(i => i.code), ["MISSING_EVIDENCE","FAILED_EVIDENCE"]);
+});
+
+for (const [type,delivery] of Object.entries({local:"commit", manual:"manual", github:"pr", gitlab:"mr"})) {
+  test("Стратегия прямой поставки и статус этапа для " + type, async t => {
+    const {api,id,body,path,put,evidence,options} = fixture(t,type);
+    const strategy = {delivery,target:"main"};
+    const report = await api.acceptance(id,evidence);
+    assert.deepEqual(report.strategy,strategy);
+    assert.equal(report.status,"READY");
+    const preview = await api.complete(id,options);
+    assert.deepEqual(preview.acceptance.strategy,strategy);
+    const text = body.replace(/\| (Committed|Accepted|Merged) \|/, delivery === "manual" ? "| Merged |" : "| Accepted |");
+    put(path,text);
+    const revision = pkg.revision(text);
+    Object.assign(evidence.records[0], {revision,...(delivery === "manual" && {input:revision})});
+    assert.equal((await api.delivery(id,evidence)).status,"BLOCKED");
+    assert.equal((await api.acceptance(id,evidence)).status,"BLOCKED");
+    assert.ok(api.validate(id,{mode:"final"}).errors.length);
+    put(path,body);
+    await api.complete(id,{...options,dryRun:false,previewDigest:preview.previewDigest});
+    assert.deepEqual(api.receipt(id).receipt.strategy,strategy);
+  });
+}
+
+test("Неполная история не подтверждает прямой коммит", async t => {
+  const {api,id,put,record,evidence} = fixture(t);
+  put(".git/shallow", record.input + "\n");
+  assert.equal((await api.delivery(id,evidence)).status,"UNKNOWN");
 });

@@ -148,9 +148,9 @@ export function workspace(storage: Storage, { base }: { base?: string } = {},
     }
     result.errors = result.errors.filter(issue => {
       const key = JSON.stringify(issue), count = keys.get(key);
-      if (!count || issue.code === "DUPLICATE_ID" || (storage.format.version === 2 &&
+      if (!count || issue.code === "DUPLICATE_ID" ||
           ["MIGRATION_REQUIRED","INVALID_STRATEGY","INVALID_METADATA","UNSUPPORTED_SCHEMA",
-           "UNSUPPORTED_SCHEMA_VERSION","UNREADABLE_FILE","UNREADABLE_DIRECTORY"].includes(issue.code))) return true;
+           "UNSUPPORTED_SCHEMA_VERSION","UNREADABLE_FILE","UNREADABLE_DIRECTORY"].includes(issue.code)) return true;
       keys.set(key, count - 1);
       legacy.push(issue);
       return false;

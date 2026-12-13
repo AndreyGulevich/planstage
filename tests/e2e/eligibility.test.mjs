@@ -7,7 +7,7 @@ test("Ромб сохраняет один путь к неподтверждё�
   assert.equal(typeof evaluateEligibility,"function");
   const vertex = (id, dependencies = [], status = "Committed") => ({id, dependencies, status});
   const stages = [vertex("D",["B","C"],"Pending"),vertex("C",["A"]),vertex("A"),vertex("B",["A"])];
-  const plan = {id:"P",status:"active",stages};
+  const plan = {id:"P",status:"active",strategy:{delivery:"commit",target:"main"},stages};
   const report = {id:"P",revision:"r",steps:stages.map(({id})=>({id,status:id==="A"?"UNKNOWN":"READY"}))};
   const result = () => evaluateEligibility(plan,"r",report);
   const d = result().get("D");
@@ -16,6 +16,9 @@ test("Ромб сохраняет один путь к неподтверждё�
   assert.deepEqual(new Set(d.dependencies),new Set(["A","B","C"]));
   report.steps[2].status="READY";
   assert.equal(result().get("D").status,"READY");
+  plan.strategy.delivery="manual";
+  assert.equal(result().get("D").status,"BLOCKED");
+  plan.strategy.delivery="commit";
   stages[0].status="In progress";
   assert.equal(result().get("D").action,"continue");
   report.revision="old";

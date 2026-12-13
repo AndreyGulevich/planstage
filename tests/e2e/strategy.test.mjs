@@ -7,7 +7,7 @@ import { emptyProject } from "../helpers/packed.mjs";
 
 const allowed = ["direct-commit", "epic-commit", "epic-mr"];
 const planDelivery = { allowed, epicMerge: ["none", "git", "mr"] };
-const config = {schema:"standard", git:{target:"refs/heads/main"}, planDelivery,
+const config = {version:2,schema:"standard", git:{target:"refs/heads/main"}, planDelivery,
   workflow:{delivery:"commit", requireFinalAcceptance:true}, provider:{type:"local"}};
 const direct = {delivery:"commit",target:"main"};
 const team = {delivery:"mr",target:"main",epic:"epic/team",epicMerge:"mr"};
@@ -33,12 +33,14 @@ test("Настройки этапов изолированы, цель и огр
     assert.equal(effective.workflow.requireFinalAcceptance,true);
   }
   assert.deepEqual(config,original);
-  for(const input of [{},{target:"main"},{delivery:"mr"},{...direct,epicMerge:"none"},
+  assert.deepEqual(resolveStrategy(config,{},{}),direct);
+  assert.deepEqual(resolveStrategy({...config,planDelivery:undefined},{},{}),direct);
+  for(const input of [{target:"main"},{delivery:"mr"},{...direct,epicMerge:"none"},
     {...direct,target:"other"},{...team,extra:true}, ...["x..y","main","HEAD","refs/heads/x","origin/x",
       "-test","x.lock","x/.b","abc^","a".repeat(40),"b".repeat(64),"",null].map(epic=>({...team,epic}))])
     assert.throws(()=>resolveStrategy(config,{},input),/strategy/);
-  for(const patch of [{planDelivery:undefined},{schema:"vinteo-v1"},{schemaVersion:1},
-    {workflow:{requireSuccessfulCI:true}},{workflow:{requireStageMerge:true}},{workflow:{requirePlanApproval:true}}])
+  for(const patch of [{planDelivery:{allowed:["epic-mr"],epicMerge:["mr"]}},{version:1},{schema:"vinteo-v1"},{schemaVersion:1},
+    {workflow:{requireSuccessfulCI:true}},{workflow:{requireStageMerge:true}}])
     assert.throws(()=>resolveStrategy({...config,...patch},{},direct));
   for(const trusted of [{workflow:{delivery:"mr"}},{provider:{type:"local"}},{planDelivery:{epicMerge:["git"]}}])
     assert.throws(()=>resolveStrategy(config,trusted,{...solo,epicMerge:"mr"}));
@@ -82,7 +84,7 @@ test("Стратегия Vinteo разделяет MR плана, доказат
     {...direct,epic:undefined},{...team,target:"next"},{...direct,other:1}])
     assert.throws(()=>resolveStrategy(settings,{},item),/strategy/);
   assert.throws(()=>policyFor(settings,{},{schemaVersion:1}));
-  assert.throws(()=>resolveConfig(cwd,{...config,planDelivery:vinteo.planDelivery}));
+  assert.deepEqual(resolveConfig(cwd,{...config,planDelivery:vinteo.planDelivery}).planDelivery,vinteo.planDelivery);
   assert.throws(()=>resolveStrategy(config,{},{delivery:"mr",target:"main"}));
 });
 
@@ -128,5 +130,25 @@ test("Унаследованная политика сужает разреше�
   for(const [allowed,merges] of [[["direct-commit"],[]],[["epic-mr"],["git"]],[["direct-mr"],["mr"]],[["epic-mr"],["none"]]]){
     writeFileSync(join(cwd,child.path),policy("parent",allowed,merges));
     assert.throws(()=>resolveConfig(cwd,settings),/planDelivery/);
+  }
+});
+
+test("Доверенные ограничения только сужают неявный набор способов проекта",()=>{
+  const {cwd:root}=emptyProject();
+  const {planDelivery,...base}=config;
+  const open=allowed=>createPlanStage({root,config:base,trusted:{planDelivery:{allowed}}});
+  assert.throws(()=>open(["direct-manual"]),/planDelivery/);
+  assert.throws(()=>createPlanStage({root,config:base,trusted:{planDelivery:{allowed:["direct-manual"],epicMerge:[]}}}),/planDelivery/);
+  const api=open(["direct-commit","direct-manual"]);
+  assert.deepEqual(api.planDelivery,{allowed:["direct-commit"],epicMerge:[]});
+  assert.throws(()=>api.render({id:"PLAN-20261213-TEST",title:"Test",strategy:{...direct,delivery:"manual"}}));
+});
+
+test("Настройки и init отклоняют цель, недопустимую в заголовке плана",async()=>{
+  const {cwd:root}=emptyProject();
+  const {initProject}=await import("../../dist/index.js");
+  for (const branch of ["origin/team","refs/heads/team","HEAD","a".repeat(40)]) {
+    assert.throws(()=>initProject(root,{branch,dryRun:true}),/ветки/);
+    assert.throws(()=>resolveConfig(root,{...config,git:{target:"refs/heads/"+branch}}),/git.target/);
   }
 });

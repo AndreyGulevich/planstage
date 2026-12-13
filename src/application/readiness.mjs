@@ -1,3 +1,4 @@
+import { convert as migrateHeader } from './delivery-map.mjs';
 import { currentPlan } from '../markdown/directory.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
@@ -237,9 +238,12 @@ export async function verifyVinteo(storage, plan, info, provider, options) {
           source.target!==target || source.source!==ref.source || source.pipeline?.status!=='success' ||
           source.pipeline.sha!==source.headSha || !source.pipeline.id) throw Error();
       if (saved) historicalApproval(root,plan,historical,dir,snapshot.base);
-      const options=saved ? {branch:storage.branch,stage:storage.stage} : storage;
       let old;
-      try { old=inspectPlan({plan:historical.planText,mode:'draft'},options); }
+      try {
+        // Проверенный снимок до миграции приводим к v2 только в памяти.
+        const text = saved ? migrateHeader(historical.planText,storage.profile.id,strategy) : historical.planText;
+        old=inspectPlan({plan:text,mode:'draft'},storage);
+      }
       catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
       check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
         (saved || equal(old.strategy,strategy)) && equal(stageAgreement(old,id),stageAgreement(info,id)),

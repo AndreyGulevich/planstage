@@ -14,7 +14,7 @@ CLI и библиотека ESM работают с одними файлами.
 [Порядок перехода](https://github.com/Krivega/planstage/blob/main/docs/migration.md) ·
 [Проверенные сочетания и ограничения](https://github.com/Krivega/planstage/blob/main/docs/compatibility.md) · Лицензия MIT.
 
-Здесь описан **кандидат 0.4.2**. [Установите его из локального архива](#сборка-и-установка).
+Здесь описан **кандидат 0.5.1**. [Установите его из локального архива](#сборка-и-установка).
 Ссылки на руководства и примеры ведут в ветку main. Для точного совпадения со сборкой
 открывайте файлы из той же копии исходников.
 
@@ -22,7 +22,9 @@ CLI и библиотека ESM работают с одними файлами.
 
 ## Способ поставки для каждого плана
 
-**[Для vinteo-v1 и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#vinteo-v1)** укажите `--delivery` и `--target` при каждом создании. В стандартной установке GitLab используйте `--delivery mr --target next`. Старые каталоги требуют переноса через `migrate-delivery`. Сохраните прежний пакет и историю для возврата.
+Для всех профилей нужны конфигурация с `version: 2` и планы с `schemaVersion: 2` и `strategy`. Если конфигурация или планы старого формата, сначала проверьте [перенос через migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) на копии. Сохраните прежний пакет и историю для возврата.
+
+**[Для vinteo-v1 и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#vinteo-v1)** укажите `--delivery` и `--target` при каждом создании. В стандартной установке GitLab используйте `--delivery mr --target next`.
 
 ### Переносимые схемы
 
@@ -33,8 +35,9 @@ CLI и библиотека ESM работают с одними файлами.
 
 В одном проекте можно одновременно отправлять небольшие изменения коммитами в main,
 принимать отдельные MR в ветку эпика и собирать в другом эпике серию коммитов.
-Разрешите варианты в `planDelivery`, выбирайте их при создании плана через `--delivery`.
-Флаг `--epic-merge none|git|mr` задаёт условие закрытия эпика. Без новых флагов сохраняется v1.
+По умолчанию `create` записывает в план способ из `workflow.delivery` (commit, mr, pr или manual) и ветку из `git.target`.
+Для выбора через `--delivery` перечислите в `planDelivery.allowed` все разрешённые варианты, включая способ по умолчанию.
+Флаг `--epic-merge none|git|mr` задаёт условие закрытия эпика.
 
 [Настройка способов поставки](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md) · [Три запускаемых примера](https://github.com/Krivega/planstage/blob/main/examples/delivery/README.md)
 
@@ -47,7 +50,7 @@ CLI и библиотека ESM работают с одними файлами.
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.4.2.tgz"
+ARCHIVE="$PWD/planstage-0.5.1.tgz"
 ```
 
 Если архив получен от поставщика, сверьте SHA-256 с его контрольной суммой. Установите инструмент в отдельный
@@ -62,11 +65,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 ```
 
 Для постоянной установки в Node-проекте скопируйте проверенный архив в
-`vendor/planstage-0.4.2.tgz`. Из корня проекта установите его по относительному пути,
+`vendor/planstage-0.5.1.tgz`. Из корня проекта установите его по относительному пути,
 чтобы зависимость работала и в другой копии проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.4.2.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.5.1.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -201,8 +204,7 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
 
 Для manual укажите статус этапа Accepted и источник manual. В поле input повторите
 редакцию документа, добавьте непустые name и reason. Запись учитывается в progress.manual.
-В режиме manual прежний статус Merged читается для совместимости. Ручное свидетельство
-не увеличивает счётчик слияний. Для GitLab и GitHub переносимые схемы используют статус Merged и номер !7 или #7
+Ручное свидетельство не увеличивает счётчик слияний. Для GitLab и GitHub переносимые схемы используют статус Merged и номер !7 или #7
 в седьмом столбце этапа. Передайте доверенный провайдер в createPlanStage и вызовите
 api.delivery. В объект доказательств добавьте mergeRequests для GitLab или pullRequests
 для GitHub. Ключом служит ID этапа, значением служит объект с полями number, target,
@@ -230,8 +232,8 @@ for (const { id } of api.list({ type: "feature" })) {
 }
 ```
 
-Схемы lightweight, standard и strict используют именованные разделы. Для профиля
-vinteo-v1 с 24 разделами требуется конфигурация версии 2. Для него доступны также impact, readiness,
+Схемы lightweight, standard и strict используют именованные разделы. В профиле
+vinteo-v1 с 24 разделами доступны также impact, readiness,
 mr, diff, review и запись карточек. Команда mr формирует описание локально. Для чтения GitLab
 в readiness задайте доверенный адрес проекта через `--project` и настройте glab.
 Проверка удалений контрактов через `--gitlab` остаётся в проектном адаптере.
@@ -240,7 +242,8 @@ mr, diff, review и запись карточек. Команда mr форми�
 ## Обновление и возврат
 
 Сохраните копию исходных планов, конфигурации, манифестов, инструкций и предыдущего архива.
-Установите новую версию отдельно. Для переносимой схемы с манифестом проверьте пути и конфликты
+Установите новую версию отдельно. Перед `update` перенесите старые настройки и планы
+через `migrate-delivery`. Для переносимой схемы с манифестом проверьте пути и конфликты
 в `update --dry-run --json`. Разрешите конфликты и выполните `update --revision SHA256`
 с редакцией последнего просмотра. Для каждого установленного набора навыков с файлом
 `.planstage.json` отдельно выполните просмотр и обновление через `agent update --agents ID`.

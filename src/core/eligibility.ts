@@ -12,8 +12,8 @@ export interface Eligibility {
   revision: string;
 }
 
-export function evaluateEligibility(plan: Pick<Plan,"id"|"status"|"stages">, revision: string,
-                                    report: DeliveryReport, mode?: string) {
+export function evaluateEligibility(plan: Pick<Plan,"id"|"status"|"stages"|"strategy">, revision: string,
+                                    report: DeliveryReport) {
   const vertices = new Map(plan.stages.map(s => [s.id,s]));
   const queue: Stage[] = [];
   const incoming = new Map<string,number>();
@@ -53,7 +53,7 @@ export function evaluateEligibility(plan: Pick<Plan,"id"|"status"|"stages">, rev
     else for (const [ancestor,path] of parents) {
       const state = steps.get(ancestor)?.status ?? "UNKNOWN";
       const declared = vertices.get(ancestor)!.status;
-      if (mode ? !delivered(declared,mode) : !["Committed","Merged","Accepted"].includes(declared))
+      if (!delivered(declared,plan.strategy.delivery))
         reasons.push({code:"DEPENDENCY_OPEN",status:"BLOCKED",path});
       else if (state !== "READY") reasons.push({code:"DEPENDENCY_UNVERIFIED",status:state,path});
     }

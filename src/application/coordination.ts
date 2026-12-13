@@ -68,11 +68,11 @@ function position({ root, configRevision }: Project, ref: string) {
   };
 }
 
-export function coordinate(project: Project, doc: Doc, configured: string | undefined, options: CoordinationOptions) {
+export function coordinate(project: Project, doc: Doc, options: CoordinationOptions) {
   const { plan, info } = graphModel(project, doc);
-  if (plan.strategy) configured = "refs/heads/" + (plan.strategy.epic ?? plan.strategy.target);
+  const configured = "refs/heads/" + (plan.strategy.epic ?? plan.strategy.target);
   const { agent, stage, target = configured, files = [] } = options;
-  if (!target || (configured && target !== configured)) throw Error("Проверьте целевую ветку проекта");
+  if (target !== configured) throw Error("Проверьте целевую ветку проекта");
   const step = plan.stages.find(s => s.id === stage);
   if (!step || ["Retired", "Group", "Merged", "Committed", "Accepted"].includes(step.status) ||
       ["completed", "cancelled"].includes(plan.status)) throw Error("Выберите открытый самостоятельный этап");
@@ -95,7 +95,7 @@ export function coordinate(project: Project, doc: Doc, configured: string | unde
   return { assignment, warnings: conflicts(assignment, others), incompleteFiles };
 }
 
-export function writeAssigned(project: Project, locate: () => Doc, configured: string | undefined,
+export function writeAssigned(project: Project, locate: () => Doc,
   assignment: Assignment, options: AssignedEdit): { id: string; revision: string; changed: boolean; pending: string[] } {
   const a = structuredClone(assignment);
   validate(a);
@@ -112,5 +112,5 @@ export function writeAssigned(project: Project, locate: () => Doc, configured: s
     if (doc.id !== a.plan) throw Error("Перечитайте назначение для этого плана");
     return doc;
   }, { section: options.section, entity: options.entity, id: options.id, input: options.input,
-    revision: a.revision, dryRun: options.dryRun }, check, a.plan, a, configured);
+    revision: a.revision, dryRun: options.dryRun }, check, a.plan, a);
 }

@@ -103,3 +103,26 @@ test("Протокол Vinteo связывает две редакции и до
   after.delete(path);
   assert.throws(verify);
 });
+
+test("По редакции до миграции доступен прежний протокол переносимого плана", async t => {
+  const {api,id,options,put} = fixture(t);
+  const {snapshotDigest:hash} = await import("../../dist/index.js");
+  const {previewDigest} = await api.complete(id,options);
+  await api.complete(id,{...options,dryRun:false,previewDigest});
+  const current = api.receipt(id);
+  const {scope,strategy,checksum,observedAt,previewDigest:currentDigest,...body} = current.receipt;
+  body.version = body.rulesVersion = 1;
+  // До обновления переносимые планы со стратегией также получали протокол 1.
+  const path = current.path;
+  const files = [...body.files,{path,before:null,after:hash(body)}].sort((a,b)=>a.path < b.path ? -1 : 1);
+  const signed = {...body,observedAt,previewDigest:hash({action:"complete",inputDigest:body.inputDigest,
+    reason:body.reason,date:body.date,files})};
+  put(path,JSON.stringify({...signed,checksum:hash(signed)}));
+  assert.equal(api.receipt(id).receipt.version,1);
+  put(api.locate(id).path,api.locate(id).text+"\n");
+  const history = api.receipt(id,{revision:body.resultRevision});
+  assert.equal(history.matchesCurrent,false);
+  assert.equal(history.receipt.version,1);
+  put(path,JSON.stringify({...history.receipt,reason:"changed"}));
+  assert.throws(()=>api.receipt(id,{revision:body.resultRevision}));
+});

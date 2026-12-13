@@ -58,8 +58,9 @@ test("standard/manual, несовместимая пара и коды CLI", asy
   const {createPlanStage} = await installed();
   assert.throws(() => createPlanStage({root:cwd,config:{schema:"vinteo-v1",provider:{type:"github"}}}).validate(id));
   const {root,api,record} = await scenario(1,"lightweight");
-  const mismatched = createPlanStage({root,config:{version:1,provider:{type:"gitlab"}}});
-  assert.equal((await mismatched.delivery("timer",{records:[record]})).status,"UNKNOWN");
+  const mismatched = createPlanStage({root,config:{version:2,provider:{type:"gitlab"}}});
+  assert.throws(()=>createPlanStage({root,config:{version:1}}),/version/);
+  await assert.rejects(async()=>mismatched.delivery("timer",{records:[record]}),/стратег/);
   assert.equal((await api.delivery("timer",{records:[record]})).status,"READY");
 });
 
@@ -81,8 +82,8 @@ test("17 обычных коммитов подтверждают этапы, н
   });
   const result=await api.delivery(id,{records});
   assert.deepEqual(result.progress,{total:17,completed:17,committed:17,manual:0,merged:0,unconfirmed:0});
-  const mr=(await installed()).createPlanStage({root,config:{version:1,provider:{type:"gitlab"},workflow:{delivery:"mr"}}});
-  assert.equal((await mr.delivery(id,{records})).progress.merged,0);
+  const mr=(await installed()).createPlanStage({root,config:{version:2,provider:{type:"gitlab"},workflow:{delivery:"mr"}}});
+  await assert.rejects(async()=>mr.delivery(id,{records}),/стратег/);
   records[0].result="revoked";
   assert.equal((await api.delivery(id,{records})).progress.completed,16);
   assert.deepEqual(readFileSync(file),before);

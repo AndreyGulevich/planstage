@@ -13,7 +13,7 @@ planstage-check:
     - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
     - |
-      test "$(planstage --version)" = "0.4.2"
+      test "$(planstage --version)" = "0.5.1"
       planstage ci --provider gitlab --project "$CI_PROJECT_URL" \
         --number "$PLANSTAGE_MR" --target "$CI_DEFAULT_BRANCH" \
         --base "$PLANSTAGE_BASE" --head "$PLANSTAGE_HEAD" --json

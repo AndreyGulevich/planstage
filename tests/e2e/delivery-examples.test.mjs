@@ -40,6 +40,7 @@ for (const [args, schema, team, solo] of [
   for (const [i, {id, activePath, path, evidence, beforeMerge}] of plans.entries()) {
     const {plan} = api.parse(git("show", base + ":" + activePath));
     assert.equal(plan.status, "active");
+    assert.equal(plan.schemaVersion,2);
     assert.equal(plan.id, id);
     assert.deepEqual(plan.stages.map(s => [s.status,s.dependencies]), [["Pending",[]],["Pending",["ST-01"]]]);
     const {receipt, matchesCurrent} = api.receipt(id);
@@ -78,7 +79,8 @@ test("Сначала ревью и слияние плана, затем два 
   const api = createPlanStage({root});
   assert.deepEqual(review, ["BLOCKED","READY","READY"]);
   const {plan} = api.parse(git("show",planning.merged+":"+path));
-  assert.equal(plan.schemaVersion,1);
+  assert.equal(plan.schemaVersion,2);
+  assert.deepEqual(plan.strategy,{delivery:"mr",target:"main"});
   assert.equal(plan.id,id);
   assert.deepEqual(plan.stages.map(s=>s.status),["Pending","Pending"]);
   assert.ok(git("diff","--name-only",planning.merged+"^",planning.merged)
@@ -93,6 +95,7 @@ test("Сначала ревью и слияние плана, затем два 
   assert.equal(git("rev-parse","main"),closing.merged);
   const {receipt,matchesCurrent} = api.receipt(id);
   assert.ok(matchesCurrent);
+  assert.deepEqual(receipt.facts.find(f=>f.role==="strategy"),{role:"strategy",...plan.strategy});
   assert.deepEqual(receipt.facts.filter(f=>f.stage).map(f=>[f.stage,f.number,f.target]),
     [["ST-01",11,"main"],["ST-02",12,"main"]]);
   assert.equal(api.locate(id).status,"completed");

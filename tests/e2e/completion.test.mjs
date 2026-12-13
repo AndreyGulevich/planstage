@@ -201,7 +201,7 @@ test("Подтверждение агента сохраняется после 
   const {mkdirSync}=await import("node:fs");
   const {git,api,id,path,put,get,root,options,commit}=f;
   put(".gitignore",".cache/\n");
-  put(path,get(path).replace(f.record.input,"-"));
+  put(path,get(path).replace(f.record.input,"-").replace("test | Passed |","test | Passed |\n| CHECK-02 | next | Passed |"));
   git("add",".");
   commit();
   mkdirSync(join(root,".cache/agent-cli"),{recursive:true});
@@ -214,7 +214,15 @@ test("Подтверждение агента сохраняется после 
     evidence:{invalid:0,missing:[],snapshot,runs:[{...data,schema:1,stable:true,code:0,input:snapshot,status:"current",logDigest:revision("ok")}]},
     finish:{handoff:{plan:id,stage:"ST-01",revision:rev,evidence:[data]},git:{head:snapshot.head,changes:[]},
       ci:{status:"PASS"},diff:{worktree:{code:0},index:{code:0}},problems:[],outsideStage:[],remaining:[],missingChecks:[]}}};
-  const preview=await api.complete(id,{...options,evidence,revision:rev});
+  const input={...options,revision:rev};
+  const second={...f.record,check:"CHECK-02",revision:rev,input:snapshot.head};
+  const partial=await api.complete(id,{...input,evidence:{...evidence,records:[second]}});
+  assert.equal(partial.status,"BLOCKED");
+  const extra={...data,id:"additional",check:"CHECK-02",log:".cache/agent-cli/additional.log"};
+  put(extra.log,"ok");
+  evidence.agent.evidence.runs.push({...evidence.agent.evidence.runs[0],...extra});
+  evidence.agent.finish.handoff.evidence.push(extra);
+  const preview=await api.complete(id,{...input,evidence});
   assert.equal(preview.status,"READY");
   const apply={...options,evidence,revision:rev,dryRun:false,previewDigest:preview.previewDigest};
   crash(f,apply,2)();

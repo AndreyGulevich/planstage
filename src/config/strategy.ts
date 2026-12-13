@@ -8,33 +8,40 @@ function reject(field: string): never {
 }
 
 function stageSettings(settings: Data, strategy: PlanStrategy): Data {
-  if (settings.version === 2) return {
+  if (!(settings.workflow as Data)?.delivery) return {
     ...settings,
     workflow: { ...settings.workflow as Data, delivery: strategy.delivery },
     deliveryPolicy: deliveryPolicy(strategy),
   };
   const branch = strategy.epic ?? strategy.target;
   const target = "refs/heads/" + branch;
-  const remote = strategy.delivery === "mr";
+  const remote = strategy.delivery === "mr" || strategy.delivery === "pr";
+  const type = {mr:"gitlab", pr:"github", commit:"local", manual:"manual"}[strategy.delivery];
+  if (!strategy.epic && strategy.delivery === (settings.workflow as Data).delivery)
+    return {...settings, deliveryPolicy:deliveryPolicy(strategy)};
   return {
     ...settings,
     git: { ...settings.git as Data, target, base: remote ? "origin/" + branch : target },
     workflow: { ...settings.workflow as Data, delivery: strategy.delivery },
-    provider: { ...settings.provider as Data, type: remote ? "gitlab" : "local" },
+    provider: { ...settings.provider as Data, type },
+    deliveryPolicy: deliveryPolicy(strategy),
   };
 }
 
 export function resolveStrategy(settings: Data, trusted: Data, input: StrategyInput): PlanStrategy {
-  const vinteo = settings.version === 2;
-  if ((!vinteo && settings.schema === "vinteo-v1") || settings.schemaVersion === 1) reject("schema");
-  if (!input || Object.keys(input).some(k => !strategyKeys.includes(k))) reject("fields");
+  const mode = (settings.workflow as Data)?.delivery;
+  const vinteo = !mode;
+  if ((!vinteo && settings.schema === "vinteo-v1") || settings.version !== 2 || settings.schemaVersion === 1) reject("schema");
+  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(k => !strategyKeys.includes(k))) reject("fields");
   if (vinteo && !validStrategy(input, true)) reject("fields");
+  if (!vinteo && !Object.keys(input).length) input = {delivery:mode as StrategyInput["delivery"]};
   const {delivery, epic} = input;
   const rules = settings.planDelivery as Data;
   const limits = trusted.planDelivery as Data | undefined;
   const kind = deliveryKind(input);
   const permits = (list: unknown, key: string) => Array.isArray(list) && list.includes(key);
-  if (!permits(rules?.allowed, kind) || (limits?.allowed !== undefined && !permits(limits.allowed, kind)))
+  const allowed = rules?.allowed ?? ["direct-" + mode];
+  if (!permits(allowed, kind) || (limits?.allowed !== undefined && !permits(limits.allowed, kind)))
     reject("delivery");
   const ref = (settings.git as Data)?.target;
   if (typeof ref !== "string" || !ref.startsWith("refs/heads/")) reject("target");
@@ -63,12 +70,12 @@ export function resolveStrategy(settings: Data, trusted: Data, input: StrategyIn
   if (required !== undefined && required !== delivery) reject("delivery");
   if (provider !== undefined && (provider !== (effective.provider as Data).type ||
       (result.epicMerge === "mr" && provider !== "gitlab"))) reject("provider");
-  if (startPolicy(effective,true)) reject("workflow");
+  const problem = startPolicy(effective, true);
+  if (problem && problem !== "PLAN_APPROVAL_UNKNOWN") reject("workflow");
   return result;
 }
 
 export function policyFor(settings: Data, trusted: Data, plan: Pick<Plan, "schemaVersion" | "strategy">): Data {
-  if (settings.version !== 2 && plan.schemaVersion === 1 && plan.strategy === undefined) return settings;
-  if (plan.schemaVersion !== 2 || !validStrategy(plan.strategy, settings.version === 2)) reject("schema");
+  if (plan.schemaVersion !== 2 || !validStrategy(plan.strategy, !(settings.workflow as Data)?.delivery)) reject("schema");
   return stageSettings(settings, resolveStrategy(settings, trusted, plan.strategy));
 }

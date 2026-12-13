@@ -12,10 +12,10 @@ export function epic(t, epicMerge="git", delivery="commit") {
   const head=git("rev-parse","HEAD");
   git("switch","-q","main");
   put(".planstage/config.yaml",get(".planstage/config.yaml")+
-    "planDelivery:\n  allowed: [epic-mr, epic-commit]\n  epicMerge: [git, mr, none]\n");
+    "planDelivery:\n  allowed: [direct-commit, epic-mr, epic-commit]\n  epicMerge: [git, mr, none]\n");
   const api=createPlanStage({ root,provider });
   const strategy={delivery,epic:"epic/test",target:"main",epicMerge};
-  const text=body.replace("schemaVersion: 1","schemaVersion: 2\nstrategy: "+JSON.stringify(strategy))
+  const text=body.replace(/^strategy:\n(?:  .*\n)+/m,"strategy: "+JSON.stringify(strategy)+"\n")
     .replace(record.input,delivery==="mr"?"!17":head).replace("Committed",delivery==="mr"?"Merged":"Committed");
   put(path,text);
   Object.assign(record,{revision:revision(text),input:head});

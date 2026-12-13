@@ -132,3 +132,59 @@ for (const repeat of ["MR","SHA"]) test("Перенос отклоняет по�
   map.plans.find(p=>p.scope==="clients").history={plan:head,target:"next",stageTarget:"next",stages};
   assert.throws(()=>migrateDelivery(root,{map}),/повтор/i);
 });
+
+test("Смешанный переносимый профиль сохраняет эпик v2 и переносит составной план v1 в другой области",t=>{
+  const {root,files,config,write,read,save,git}=legacy(t);
+  write(".planstage/schemas/team/schema.yaml","version: 1\nextends: standard\nsections: {}\n");
+  write(config,read(config).replace("vinteo-v1","team").replace("delivery: mr","delivery: commit")
+    .replace("type: gitlab","type: local").replace("origin/next","next")+
+    "planDelivery: {allowed: [direct-commit, epic-commit], epicMerge: [none]}\n");
+  const part=files[1].slice(0,-3)+"/plan.md";
+  const templates=files.map(path=>path.replace(/[^/]+$/,"_feature-template.md"));
+  for (const path of [files[0],part,...templates])
+    write(path,read(path).replace("kind:","schema: team\r\nschemaVersion: 1\r\nkind:"));
+  const epic={delivery:"commit",target:"next",epic:"epic/a",epicMerge:"none"};
+  write(files[0],read(files[0]).replace("schemaVersion: 1","schemaVersion: 2\r\nstrategy: "+JSON.stringify(epic)));
+  write(templates[0],read(templates[0]).replace("schemaVersion: 1","schemaVersion: 2"));
+  save();
+  const report=migrateDelivery(root,{inventory:true});
+  assert.deepEqual(report.blockers,[]);
+  assert.deepEqual(report.plans[0].strategy,epic);
+  assert.deepEqual(report.plans[1].proposal,{delivery:"commit",target:"next"});
+  const map=mapping(report);
+  map.plans[0].strategy=report.plans[1].proposal;
+  map.plans[1].strategy=report.plans[1].proposal;
+  assert.throws(()=>migrateDelivery(root,{map}),/карт/);
+  map.plans[0].strategy=epic;
+  assert.throws(()=>migrateDelivery(root,{map:{...map,plans:[map.plans[0],{...map.plans[1],strategy:{}}]}}),/карт/);
+  assert.throws(()=>migrateDelivery(root,{map,trusted:{planDelivery:{allowed:["direct-commit"]}}}));
+  const {previewDigest,changes}=migrateDelivery(root,{map,dryRun:true});
+  assert.deepEqual(changes.map(c=>c.path).sort(),[config,part,templates[1]].sort());
+  assert.equal(git("status","--short"),"");
+  const original=read(part);
+  const applied=migrateDelivery(root,{map,apply:true,previewDigest});
+  assert.equal(read(part).split("# Test")[1],original.split("# Test")[1]);
+  assert.match(read(part),/schemaVersion: 2\r\n/);
+  assert.match(read(templates[1]),/schemaVersion: 2/);
+  const restore=applied.report;
+  migrateDelivery(root,{restore,previewDigest:migrateDelivery(root,{restore,dryRun:true}).previewDigest});
+  assert.equal(git("status","--short"),"");
+});
+
+test("Переносимый каталог без init и шаблона сохраняет GitHub и целевую ветку",t=>{
+  const {root,files,config,write,read,save,git}=legacy(t);
+  git("rm","-qr","sdk","docs/plans/active/_feature-template.md");
+  write(config,"version: 1\nschema: lightweight\nstorage: {plans: docs/plans}\n"+
+    "git: {base: origin/next, target: refs/heads/next}\nworkflow: {delivery: pr}\nprovider: {type: github}\n");
+  write(files[0],read(files[0]).replace("kind:","schema: lightweight\r\nschemaVersion: 1\r\nkind:"));
+  save();
+  const report=migrateDelivery(root,{inventory:true});
+  assert.deepEqual(report.plans[0].proposal,{delivery:"pr",target:"next"});
+  const map=mapping(report);
+  map.plans[0].strategy=report.plans[0].proposal;
+  const {previewDigest}=migrateDelivery(root,{map,dryRun:true});
+  migrateDelivery(root,{map,apply:true,previewDigest});
+  assert.match(read(files[0]),/delivery: pr/);
+  save();
+  assert.deepEqual(migrateDelivery(root,{inventory:true}).changes,[]);
+});

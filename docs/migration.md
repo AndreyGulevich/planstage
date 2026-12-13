@@ -1,4 +1,4 @@
-# Upgrading to the 0.4.2 candidate
+# Upgrading to the 0.5.1 candidate
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -6,7 +6,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.4.2.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.5.1.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -16,18 +16,18 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.4.2`. In the same shell, run the following commands
+Confirm that the version is `0.5.1`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
-## vinteo-v1
+## Catalog migration
 
-See the [consumer acceptance checklist in Russian](vinteo-transition.ru.md).
-
-Version 0.4.2 requires configuration and documents at version 2 throughout this family.
-An old plan produces `MIGRATION_REQUIRED`. A project update cannot convert a catalog.
-Keep old and new tools separate. Finish pending writes and approve the transition plan
-with the old client. Freeze writers and use a clean, complete Git checkout at the agreed
-commit. Preserve all plans, archives, assets, receipts, dependencies, checks and manifests.
+PlanStage 0.5.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+`strategy` on each plan, including plans in derived profiles. If either the configuration
+or plans use the old format, use `migrate-delivery` before normal commands or managed
+updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
+writes and approve the transition plan with the old client. Freeze writers and use a
+clean, complete Git checkout at the agreed commit. Preserve all plans, archives, assets,
+receipts, dependencies, checks and manifests.
 
 ```sh
 "$PF" migrate-delivery --inventory --json
@@ -37,13 +37,37 @@ Check the returned head and file hashes against the backup. Resolve every blocke
 Save the owner's reviewed JSON map **outside** the checkout. Set MAP to its absolute
 path. Use the proposed `config` after confirming the target and restrictions. For each
 feature in every scope include one object in `plans` with its exact `id`, `scope`,
-`path`, `revision`, a nonempty `reason` and the chosen `strategy`. For example, a draft
+`path`, `revision`, a nonempty `reason` and the chosen `strategy`. Include completed and cancelled plans.
+
+### Portable profiles
+
+Review the proposed configuration. Migration preserves the v1 defaults of GitLab
+and MR delivery when `provider.type` or `workflow.delivery` is absent.
+For each older plan compare any `proposal` with the
+original workflow, branch and evidence. An explicit `planDelivery.allowed` also limits
+the default. If no proposal is available, choose a permitted strategy that matches
+the actual history. Stop if none matches and review the policy with the owner. For example, local commits on main use
+`{"delivery":"commit","target":"main"}`. In a mixed catalog copy each existing
+`strategy` unchanged into the map. Include plans split across multiple files only
+once per ID. Check that manual acceptance uses `Accepted`, commits use `Committed`
+and GitHub PRs and GitLab MRs use `Merged`. Preview checks the recorded status
+and distinguishes GitHub `#123` from GitLab `!123`. An incompatible default
+leaves the proposal empty. Resolve conflicting histories with the
+original tool before migrating. Rebuild evidence for changed revisions. Continue
+with the [preview](#preview-and-rollback).
+
+## vinteo-v1
+
+Follow the [consumer acceptance checklist in Russian](vinteo-transition.ru.md)
+and [inventory steps](#catalog-migration). For example, a draft
 may use `{"delivery":"mr","target":"next"}`. For previously approved work also supply
 `history` with `plan` (the original approval result SHA), short `target`, `stageTarget`,
 and `stages` listing each delivered stage's `id`, full `sha` and MR number as a string
 in `mr` for MR delivery. Verify project, branch, ordering and tip independently.
 If evidence is insufficient, stop and resolve the history under the old rules.
 Never silently omit an ID. Archive exceptions require separate protected approval.
+
+## Preview and rollback
 
 ```sh
 "$PF" migrate-delivery --map "$MAP" --dry-run --json
@@ -77,8 +101,12 @@ Compare the original hashes before restoring the old tool.
 
 Switch adapters, lockfile, CI and package together. Pass validated settings as
 `config`, protected restrictions as `trusted`, executable callbacks under `hooks`
-and a trusted GitLab client as `provider` to `createPlanStage`. Run doctor and check
---all. Require fresh approval in target for every open plan, first approval for a
+and the trusted remote client as `provider` to `createPlanStage` for remote checks.
+Run `doctor` and `check --all`. Verify plan counts, IDs, manual sections, strategies,
+links and evidence against the saved catalog. Follow the [managed installation steps](#managed-installations)
+if applicable.
+
+For Vinteo, require fresh approval in target for every open plan, first approval for a
 draft or amendment for approved work. Preserve blocked states and all historical
 evidence. Leave completed and cancelled plans closed. Verify the approved plan in
 the stage destination and require READY before continuing. Validate real GitLab,
@@ -86,7 +114,8 @@ required CI jobs and both scopes separately before enabling a consumer.
 
 ## Managed installations
 
-For portable schemas, installation and skill manifests from 0.3.2 remain readable.
+Complete [catalog migration](#catalog-migration) before updating older managed installations.
+Installation and skill manifests from 0.3.2 remain readable.
 For an offline upgrade test in the package checkout, set `PLANSTAGE_032_ARCHIVE` and
 `PLANSTAGE_021_ARCHIVE` to the original archives and run
 `PLANSTAGE_ACCEPT_UPGRADE=1 node --test tests/e2e/public-upgrade.test.mjs` after building.
@@ -143,12 +172,10 @@ the original 0.3.0 archive before running `npm test`. Its SHA-256 is
 
 Follow the [managed installation steps](#managed-installations).
 
-Run doctor and check --all, then test all clients and CI before adding
-[planDelivery](plan-delivery.md). Without the new flags, documents stay on v1.
-An explicit project pin to schemaVersion 1 prevents v2. Remove that pin only after
-upgrading all readers. Consumers of the TypeScript Plan interface must now account
-for schemaVersion 1 or 2 and optional strategy. Schema definitions, receipts,
-directory markers and installation manifests keep their own format versions.
+Test all clients and CI before enabling additional [delivery modes](plan-delivery.md).
+The TypeScript Plan interface now requires `schemaVersion: 2` and `strategy`.
+Schema definitions, receipts, directory markers and installation manifests keep
+their own format versions.
 The previous client rejects v2. For rollback, save new plans and evidence separately,
 finish or recover outstanding transactions, then restore the complete previous snapshot
 and original tools. Do not remove strategy metadata to force compatibility.
@@ -162,7 +189,7 @@ absolute path of the original 0.2.1 archive before running `npm test`. Its SHA-2
 Use a separate checkout. Save the original tool, configuration, manifests, instructions, plans and any project-specific adapters together. Finish outstanding writes with the original tool first.
 
 1. Follow the [installation steps](#install-the-candidate) to set `PF` and change imports to `import { createPlanStage } from "planstage"`. The previous factory name `createPlanflow` remains an alias. Update executable paths to `planstage`.
-2. Existing projects keep `.planflow/`, including local schemas. New projects use `.planstage/`. If both directories exist, reconcile them manually before running the tool. A project with configuration but no installation manifest can use the reader directly. Do not initialize over an existing configuration.
+2. Existing projects keep `.planflow/`, including local schemas. New projects use `.planstage/`. If both directories exist, reconcile them manually before running the tool. Follow [catalog migration](#catalog-migration) even for a project without an installation manifest. Do not initialize over an existing configuration.
 3. For a managed installation, run `"$PF" update --dry-run --json`. Inspect the file list and conflicts. Apply with `"$PF" update --revision SHA256` using the preview revision. Keep a backup of old manifests for rollback. The preview tool may reject updated manifests.
 4. Save any local agent skill changes. The new installer writes separate `planstage-*` skills. Review `"$PF" agent install --agents codex --dry-run`, install the selected skills and retire old copies after verifying the new instructions. CI templates use the `PLANSTAGE_` variable prefix. Configure credentials through the trusted runner.
 5. Check `"$PF" doctor`, `"$PF" check --all` and the project's acceptance checks. Restore the original snapshot and tool together if anything fails. Directory format version 1 preserves its existing internal markers and backup names.

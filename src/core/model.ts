@@ -51,8 +51,8 @@ export interface Plan {
   id: string;
   schema: string;
   sections: Record<string, string>;
-  schemaVersion: 1 | 2;
-  strategy?: PlanStrategy;
+  schemaVersion: 2;
+  strategy: PlanStrategy;
   title: string;
   status: (typeof states)[number];
   priority: string;

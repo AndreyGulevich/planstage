@@ -115,3 +115,32 @@ test("Повтор создания привязан к исходному эп�
   assert.deepEqual(readFileSync(index),before);
   assert.deepEqual(api.create(input),preview);
 });
+
+test("Переносимая схема сохраняет прямую стратегию из CLI и запрещает работу с v1",async()=>{
+  const {cwd:root,run,create}=project("standard");
+  const config=join(root,".planstage/config.yaml");
+  appendFileSync(config,"planDelivery: {allowed: [direct-commit, direct-mr, direct-pr, direct-manual], epicMerge: []}\n");
+  const {createPlanStage}=await installed();
+  const api=createPlanStage({root});
+  for (const delivery of ["commit","mr","pr","manual"]) {
+    const command=create.map(item=>item==="timer"?delivery:item);
+    if (delivery!=="commit") command.push("--delivery",delivery);
+    const {id,path,strategy}=run(command);
+    assert.deepEqual(strategy,{delivery,target:"main"});
+    assert.deepEqual(api.model(id).plan.strategy,strategy);
+    const record=api.list().find(row=>row.id===id);
+    assert.equal(record.schemaVersion,2);
+    assert.equal(record.deliveryPolicy.kind,"direct-"+delivery);
+    assert.deepEqual(record.strategy,strategy);
+    if (delivery!=="manual") continue;
+    const file=join(root,path);
+    const old=readFileSync(file,"utf8").replace(/schemaVersion: 2[^]*?---/,"schemaVersion: 1\n---");
+    writeFileSync(file,old);
+    assert.ok(api.doctor().errors.some(e=>e.code==="MIGRATION_REQUIRED" && e.path===path));
+    assert.throws(()=>api.locate(id),/migrate-delivery/);
+    assert.throws(()=>api.write(id,{section:"goal",input:"Правка",revision:"0".repeat(64)}),/migrate-delivery/);
+    assert.equal(readFileSync(file,"utf8"),old);
+  }
+  writeFileSync(config,readFileSync(config,"utf8").replace(/^version: 2/,"version: 1"));
+  assert.throws(()=>createPlanStage({root}),/migrate-delivery/);
+});

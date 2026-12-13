@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPlanStage, createSchema, revision } from "../../dist/index.js";
+import { createPlanStage, createSchema, migrateDelivery, revision } from "../../dist/index.js";
 import { fixture } from "./accept-fixture.mjs";
 import { epic } from "./epic-fixture.mjs";
 
-test("Проверка с базой отличает новый запрет стратегии от прежнего", t => {
+test("Проверка с базой не скрывает запрет стратегии после коммита правил", t => {
   const {root,git,commit,get,put,path}=epic(t);
   const config=".planstage/config.yaml";
   git("add", "docs", ".planstage");
@@ -16,8 +16,8 @@ test("Проверка с базой отличает новый запрет с
   git("add",config);
   commit();
   const result=api.checkAll({base:"HEAD"});
-  assert.ok(invalid(result.legacy));
-  assert.deepEqual(result.errors,[]);
+  assert.ok(invalid(result.errors));
+  assert.ok(!invalid(result.legacy));
 });
 
 test("Базовый документ использует прежние правила наследуемой схемы", t => {
@@ -148,5 +148,69 @@ test("doctor и check видят дубли ключей и неизвестну
     put(path,bad);
     for(const result of [api.doctor(),api.checkAll()])
       assert.ok(result.errors.some(i=>i.path===path));
+  }
+});
+
+const v1 = text => text.replace(/schemaVersion: 2\nstrategy:[\s\S]*?\n---/, "schemaVersion: 1\n---");
+
+function portableMigration(t, provider, settings, pending = false) {
+  const {root, git, commit, body, stage, path, put} = fixture(t, provider);
+  put(".planstage/config.yaml", "version: 1\nschema: lightweight\nstorage: {plans: docs/plans}\n" +
+    "git: {target: refs/heads/main, base: origin/main}\n" + settings);
+  put(path, v1(pending ? body.replace(stage, "| ST-01 | test | Нет | 1 | 0 | 1 | - | Pending |") : body));
+  git("add", ".");
+  commit();
+  const report = migrateDelivery(root, {inventory:true});
+  const map = delivery => ({config:report.config, plans:report.plans.map(({id,scope,path,revision}) =>
+    ({id,scope,path,revision,reason:"Проверено",strategy:{delivery,target:"main"}}))});
+  return {root, git, report, map};
+}
+
+test("Перенос v1 сохраняет прежние умолчания GitLab и MR", t => {
+  for (const settings of ["", "provider: {type: gitlab}\n", "workflow: {delivery: mr}\n"]) {
+    const {root, report, map} = portableMigration(t, "gitlab", settings);
+    assert.deepEqual(report.blockers, []);
+    assert.deepEqual(report.plans[0].proposal, {delivery:"mr",target:"main"});
+    const options = {map:map("mr")};
+    const {previewDigest} = migrateDelivery(root, options);
+    migrateDelivery(root, {...options,apply:true,previewDigest});
+    assert.equal(createPlanStage({root}).status("test").strategy.delivery, "mr");
+  }
+});
+
+const alternatives = "planDelivery: {allowed: [direct-commit, direct-mr, direct-pr, direct-manual], epicMerge: []}\n";
+test("Перенос v1 сверяет статус и номер поставки с выбранной стратегией", t => {
+  for (const [provider, correct, wrong] of [
+    ["local","commit","mr"], ["gitlab","mr","pr"], ["github","pr","mr"], ["manual","manual","commit"]
+  ]) {
+    const {root, git, report, map} = portableMigration(t, provider, alternatives);
+    if (correct !== "mr") assert.equal(report.plans[0].proposal, undefined);
+    assert.throws(() => migrateDelivery(root, {map:map(wrong)}), /ST-01/);
+    assert.ok(migrateDelivery(root, {map:map(correct)}).previewDigest);
+    assert.equal(git("status","--short"), "");
+  }
+});
+
+test("Перенос v1 принимает разрешённый MR при запрете коммита по умолчанию", t => {
+  const {root, report, map} = portableMigration(t, "local", alternatives +
+    "workflow: {delivery: commit, requireSuccessfulCI: true}\nprovider: {type: local}\n", true);
+  assert.deepEqual(report.blockers, []);
+  assert.equal(report.plans[0].proposal, undefined);
+  assert.ok(migrateDelivery(root, {map:map("mr")}).previewDigest);
+  assert.throws(() => migrateDelivery(root, {map:map("commit")}), /strategy.workflow/);
+});
+
+test("Снимок без файла настроек проверяет версию и ограничения API", t => {
+  const {root, git, commit, body, path, put} = fixture(t);
+  const api = createPlanStage({root, config:{schema:"lightweight",storage:{plans:"docs/plans"},
+    planDelivery:{allowed:["direct-commit","direct-mr"],epicMerge:[]}},
+    trusted:{planDelivery:{allowed:["direct-commit"]}}});
+  assert.deepEqual(api.snapshotPlans("HEAD").plans, []);
+  for (const [text, code] of [[v1(body),"MIGRATION_REQUIRED"], [body.replace("delivery: commit","delivery: mr"),"INVALID_STRATEGY"], [body]]) {
+    put(path,text);
+    git("add",path);
+    commit();
+    if (code) assert.throws(() => api.snapshotPlans("HEAD"), {code});
+    else assert.equal(api.snapshotPlans("HEAD").plans[0].text, body);
   }
 });

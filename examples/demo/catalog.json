@@ -3,7 +3,7 @@
     "id": "game",
     "version": "1.0.0",
     "source": ".planstage/schemas/game/schema.yaml",
-    "planstage": "0.4.2",
+    "planstage": "0.5.1",
     "sha256": "c7cbbc0dc3ce52634c3278708a5ac50ae0ee32e9bb96d468fa2c5162e4ef56e2"
   }
 ]

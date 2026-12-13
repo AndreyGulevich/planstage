@@ -12,19 +12,21 @@ The CLI and JavaScript API work with the same files.
 
 [Русская документация](https://github.com/Krivega/planstage/blob/main/README.ru.md) · [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
-This guide covers the **0.4.2 release candidate**. Install it from the local archive below.
+This guide covers the **0.5.1 release candidate**. Install it from the local archive below.
 Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
 
 ## Per-plan delivery
 
-**[Vinteo and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#vinteo-v1)** require `--delivery` and `--target` on every new plan. For the default GitLab setup choose `--delivery mr --target next`. Migrate existing catalogs with `migrate-delivery` before using the new reader. Keep the original package and history for rollback.
+All profiles require `version: 2` in the project configuration and `schemaVersion: 2` with a saved `strategy` in every plan. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
+
+**[Vinteo and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#vinteo-v1)** require `--delivery` and `--target` on every new plan. For the default GitLab setup choose `--delivery mr --target next`.
 
 ### Portable schemas
 
 **[Review the plan first, then merge each stage directly into main](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#review-the-plan-first).**
 For portable schemas, initialize with `--provider gitlab --branch main`. Use plain `create` and start each stage from the updated target after the plan MR has merged. Run `node examples/delivery/reviewed-plan.mjs` after building.
 
-Enable `planDelivery` once. Choose direct commits for small changes, one GitLab MR per stage into an epic for independent reviews, or commits on an epic for a single review. Set `--epic-merge none|git|mr` to decide when the plan can close. The original create command still writes v1.
+By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the branch from `git.target`. Without `planDelivery` only the default is available. If you set `planDelivery.allowed`, list every permitted mode, including the default. Choose direct commits for small changes, one GitLab MR per stage into an epic for independent reviews, or commits on an epic for a single review. Set `--epic-merge none|git|mr` to decide when the plan can close.
 
 [Delivery configuration](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md) · [Runnable delivery examples](https://github.com/Krivega/planstage/tree/main/examples/delivery)
 
@@ -39,19 +41,19 @@ Use Node.js 22.12 or later, Git and npm. In the source checkout build the archiv
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.4.2.tgz"
+ARCHIVE="$PWD/planstage-0.5.1.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit. Substitute your local target branch for `main` if needed.
-Copy the verified archive to `vendor/planstage-0.4.2.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.5.1.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.4.2.tgz
-npx --offline planstage@0.4.2 --version
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.5.1.tgz
+npx --offline planstage@0.5.1 --version
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 
@@ -127,7 +129,7 @@ If a later link update changed the closed plan, use `receipt ID --revision SHA25
 
 ## Profiles and integrations
 
-`init` defaults to the standard profile, Russian headings and Codex instructions. Specify `--agents none` to leave agent instructions alone. The lightweight profile above has four sections. Standard adds requirements, architecture and risks. Strict also requires traceability, evidence and limits. The `vinteo-v1` profile requires version 2 configuration, 24 sections and an explicit strategy. Missing configuration stops the operation.
+`init` defaults to the standard profile, Russian headings and Codex instructions. Specify `--agents none` to leave agent instructions alone. The lightweight profile above has four sections. Standard adds requirements, architecture and risks. Strict also requires traceability, evidence and limits. The `vinteo-v1` profile requires 24 sections and an explicit strategy. Missing configuration stops the operation.
 
 For a local installation, preview optional agent skills with `npx --offline planstage agent install --agents codex --dry-run --json`.
 Review the listed paths and resolve any conflicts. Replace SHA256 with the latest preview’s `revision` and run

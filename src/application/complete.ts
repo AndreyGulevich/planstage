@@ -1,7 +1,6 @@
 import { marker } from "../markdown/render.js";
 import { redirect } from "../storage/links.mjs";
 import { validStrategy, type PlanStrategy } from "../core/strategy.js";
-import { readHeader } from "../core/diagnostics.js";
 import { acceptanceSnapshot, type AcceptanceReport } from "./acceptance.js";
 import { transitionSteps } from "./transition.js";
 import { snapshotDigest, type DeliveryOptions, type Status } from "../core/delivery.js";
@@ -41,8 +40,11 @@ function proof(snapshot: Snapshot) {
       ({ stage, check, source, input, author, digest, limitations, name, reason }))) };
 }
 
-type Body = ReturnType<typeof proof> & {
-  version: 1 | 2; rulesVersion: 1 | 2; scope?: string; strategy?: PlanStrategy; id: string; sourceRevision: string; resultRevision: string;
+type ReceiptFormat =
+  | { version: 1; rulesVersion: 1; scope?: never; strategy?: never }
+  | { version: 2; rulesVersion: 2; scope: string; strategy: PlanStrategy };
+type Body = ReturnType<typeof proof> & ReceiptFormat & {
+  id: string; sourceRevision: string; resultRevision: string;
   date: string; reason: string; files: ReturnType<typeof manifest>;
 };
 export type Receipt = Body & { observedAt: string; previewDigest: string; checksum: string };
@@ -53,12 +55,12 @@ function preview(body: Body, path: string) {
   return hash({ action:"complete", inputDigest:body.inputDigest, reason:body.reason, date:body.date, files });
 }
 
-function parseReceipt(text: string, path: string, id: string, resultRevision: string): Receipt {
+function parseReceipt(text: string, path: string, id: string, resultRevision: string, vinteo: boolean): Receipt {
   const receipt: Receipt = JSON.parse(text);
   const { checksum, ...signed } = receipt;
   const { observedAt, previewDigest, ...body } = signed;
   if ((body.version !== 1 && body.version !== 2) || body.rulesVersion !== body.version ||
-      (body.version === 2 && (!body.scope || !validStrategy(body.strategy,true))) || body.id !== id || body.resultRevision !== resultRevision ||
+      (body.version === 2 && (!body.scope || !validStrategy(body.strategy,vinteo))) || body.id !== id || body.resultRevision !== resultRevision ||
       !valid(body.sourceRevision) || !valid(body.inputDigest) || !body.checks.length ||
       new Date(observedAt).toISOString() !== observedAt || hash(signed) !== checksum || preview(body,path) !== previewDigest)
     throw Error("Проверьте протокол приёмки " + path);
@@ -77,8 +79,9 @@ export function receipt(project: Project, doc: Inputs[3] & { scope:string; statu
   const path = receiptPath(project,scope,id,revision);
   const text = read(project.root,path);
   if (!text) throw Error("Нет протокола приёмки для этой редакции. Укажите SHA-256 закрытия из " + path.slice(0,path.lastIndexOf("/")));
-  const record = parseReceipt(text,path,id,revision);
-  if (project.format.version === 2 && (record.version !== 2 || record.scope !== scope))
+  const record = parseReceipt(text,path,id,revision,!project.portable);
+  // Переносимый план со стратегией мог быть закрыт до обновления конфигурации.
+  if (record.version === 2 ? record.scope !== scope : !project.portable)
     throw Error("Нет протокола приёмки формата 2 для этой области");
   const matchesCurrent = revision === currentRevision;
   return { id, revision, currentRevision, matchesCurrent, path, receipt:record, historical:true,
@@ -132,14 +135,12 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     const { plan, files, dirs } = operation;
     const path = receiptPath(project,doc.scope,key,plan.revision);
     if (view.read(path) !== null) throw Error("Путь протокола уже занят " + path);
-    const prior = saved && parseReceipt(saved.files.at(-1)?.after ?? "",path,key,plan.revision);
+    const prior = saved && parseReceipt(saved.files.at(-1)?.after ?? "",path,key,plan.revision,!project.portable);
     if (prior && (status !== "READY" || prior.inputDigest !== acceptance.inputDigest)) checks.rollback = true;
     const { inputDigest, position, facts, rulesDigest, checks:accepted } =
       checks.rollback && prior ? prior : proof(snapshot);
-    const format = project.format.version === 2
-      ? {version:2, rulesVersion:2, scope:doc.scope, strategy:readHeader(doc.text,project.format).strategy} as const
-      : {version:1, rulesVersion:1} as const;
-    const body: Body = { ...format, id:key, sourceRevision:expected, resultRevision:plan.revision,
+    const body: Body = { version:2, rulesVersion:2, scope:doc.scope, strategy:acceptance.strategy,
+      id:key, sourceRevision:expected, resultRevision:plan.revision,
       inputDigest, position, facts, rulesDigest, checks:accepted, date, reason, files:manifest(files) };
     const digest = preview(body,path);
     if (!dryRun && digest !== previewDigest) throw Error("Изменились входы или previewDigest, повторите просмотр");
@@ -167,7 +168,7 @@ export function verifyClosure(project: Project & {hooks?:import("../index.js").P
   const path = receiptPath(project,scope,id,resultRevision);
   const text = after.get(path);
   if (!text || before.has(path) || !paths.includes(path)) throw Error("Нет нового протокола " + path);
-  const record = parseReceipt(text,path,id,resultRevision);
+  const record = parseReceipt(text,path,id,resultRevision,true);
   const filesToCheck: Change[] = paths.filter(p => p !== path).map(p => ({
     path:p, before:before.get(p) ?? null, after:after.get(p) ?? null,
     binary: !/\.md$/i.test(p) && [old.path,next.path].some(doc => p.startsWith(doc.slice(0,-3)+"/assets/"))

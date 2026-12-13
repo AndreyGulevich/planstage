@@ -2,6 +2,8 @@ import { isDeepStrictEqual as same } from "node:util";
 import { stringify } from "yaml";
 import { roots } from "../config/roots.mjs";
 import { resolveProject } from "../config/resolve.js";
+import { validStrategy } from "../core/strategy.js";
+import { delivered } from "../core/lifecycle.js";
 import { resolveStrategy } from "../config/strategy.js";
 import { readHeader, assertTemplate } from "../core/diagnostics.js";
 import { revision, lines } from "../markdown/entities.mjs";
@@ -10,7 +12,7 @@ import { sectionsOf, planTitles } from "../markdown/sections.mjs";
 import { marker, render } from "../markdown/render.js";
 import { catalog } from "../storage/catalog.js";
 import { profileFiles, settingsDir } from "../storage/profiles.mjs";
-import { resolveSchema, rules, yaml } from "../schemas/registry.js";
+import { ProfileError, record, resolveSchema, rules, yaml } from "../schemas/registry.js";
 import { planLinkIssues } from "../validation/workspace.js";
 import { ownership } from "./update.js";
 import { version } from "../index.mjs";
@@ -25,33 +27,41 @@ export function legacyConfig(root,source) {
   const files=profileFiles(root,source), file=files.config;
   const old=yaml(files.read(file),file);
   const schema=old.schema ?? "vinteo-v1";
-  if (![1,2].includes(old.version) || resolveSchema(root,schema,files).portable)
-    throw Error("Нужна конфигурация семейства vinteo-v1");
+  if (![1,2].includes(old.version)) throw Error("Проверьте версию конфигурации");
+  const {portable}=resolveSchema(root,schema,files);
   const storage=roots(root,old);
-  if (old.version===2) return {old,storage,config:old,files};
-  if (old.schemaVersion!==undefined && old.schemaVersion!==1 || old.planDelivery!==undefined)
+  if (old.version===2) return {old,storage,config:old,files,portable};
+  if (old.schemaVersion!==undefined && old.schemaVersion!==1 || !portable && old.planDelivery!==undefined)
     throw Error("Смешаны форматы конфигурации");
   const {schemaVersion,...common}=old;
+  if (portable) {
+    // В v1 проверка поставки по умолчанию использовала MR в GitLab.
+    const {provider={},workflow={}}=common;
+    if (!record(provider) || !record(workflow)) throw Error("Проверьте provider и workflow");
+    const config={...common,version:2,schema,provider:{type:"gitlab",...provider},workflow:{delivery:"mr",...workflow}};
+    return {old,storage,config,files,portable};
+  }
   const config={...common,version:2,schema,
     provider:{type:"gitlab"},workflow:Object.fromEntries(rules.map(key=>[key,true])),
     planDelivery:{allowed:["direct-mr"],epicMerge:[]}};
-  return {old,storage,config,files};
+  return {old,storage,config,files,portable};
 }
 
-function split(text,schema) {
+function split(text,schema,portable=false) {
   const bom=text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body=text.slice(bom.length);
   const matched=/^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(body);
-  if (!/^---[ \t]*(?:\r?\n|$)/.test(body)) return {bom,body,meta:{kind:"exec-plan"}};
+  if (!portable && !/^---[ \t]*(?:\r?\n|$)/.test(body)) return {bom,body,meta:{kind:"exec-plan"}};
   if (matched?.index!==0) throw Error("Повреждён заголовок");
   const meta=yaml(matched[1],"header");
-  if (meta.schema!==undefined && meta.schema!==schema ||
+  if (portable && meta.schemaVersion===2) return {meta};
+  if ((portable || meta.schema!==undefined) && meta.schema!==schema ||
       meta.schemaVersion!==undefined && meta.schemaVersion!==1 || Object.hasOwn(meta,"strategy"))
     throw Error("Смешаны форматы плана");
   return {bom,body:body.slice(matched[0].length),meta};
 }
 
-function convert(text,schema,strategy) {
+export function convert(text,schema,strategy) {
   const {bom,body,meta}=split(text,schema);
   const header=stringify({...meta,schema,schemaVersion:2,...(strategy && {strategy})});
   return bom+lines(text,"---\n"+header+"---\n")+body;
@@ -154,14 +164,37 @@ function history(root,head,plan,entry) {
   }
 }
 
+function conflictingStage(text,delivery) {
+  for (const {title,body} of markdown(text)) {
+    if (!title.endsWith("{#stages}")) continue;
+    for (const [id,,,,,,result,status] of rows(body)) {
+      if (!/^ST-\d+(?:\.\d+)?$/.test(id) || !["Committed","Merged","Accepted"].includes(status)) continue;
+      if (!delivered(status,delivery) ||
+          (delivery==="mr" && !/^![1-9]\d*$/.test(result)) ||
+          (delivery==="pr" && !/^#[1-9]\d*$/.test(result)) ||
+          (delivery==="commit" && result && result!=="-" && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(result)))
+        return id;
+    }
+  }
+}
+
 export function prepareMap(root,head,source,inventory,map,trusted={}) {
-  const {storage,old,config,files}=legacyConfig(root,source);
+  const {storage,old,config,files,portable}=legacyConfig(root,source);
   const schema=config.schema;
   const issues=[],blockers=[],plans=[],ids=new Set(),changes=new Map();
-  const current=old.version===2;
+  const settings=portable ? resolveProject(root,{},trusted,{
+    ...files,read:path=>path===files.config ? stringify(config) : files.read(path)
+  }).config : {...config,family:"vinteo-v1"};
   const entries=catalog(storage,undefined,undefined,issues,source);
   blockers.push(...issues.map(e=>e.code+" "+e.path));
+  const manifest=settingsDir(root,source.exists)+"/manifest.json";
+  const raw=source.read(manifest);
   const templates=new Set([...storage.owners.values()].map(o=>o.template));
+  // У переносимого профиля без init шаблон по умолчанию может отсутствовать.
+  if (portable && raw===null && !old.storage?.template) {
+    const configured=new Set(Object.values(old.scopes ?? {}).map(scope=>scope.template));
+    for (const path of templates) if (!configured.has(path) && source.read(path)===null) templates.delete(path);
+  }
   const managed=entries.filter(e=>!templates.has(e.record.path));
   for (const {record,fields,validStatus} of managed) {
     const {id,path,scope,status,text,feature}=record;
@@ -173,13 +206,35 @@ export function prepareMap(root,head,source,inventory,map,trusted={}) {
       ids.add(id);
       plan.diagnostics=planLinkIssues(source,path,text,[]);
       if (!feature) continue;
-      if (current) { plan.strategy=readHeader(text,old,schema).strategy; continue; }
+      if (portable ? split(text,schema,true).meta.schemaVersion===2 : old.version===2) {
+        plan.strategy=readHeader(text,settings,schema).strategy;
+        if (portable) resolveStrategy(settings,trusted,plan.strategy);
+        continue;
+      }
+      if (portable) {
+        try {
+          const proposal=resolveStrategy(settings,trusted,{});
+          if (!conflictingStage(text,proposal.delivery)) plan.proposal=proposal;
+        }
+        catch (error) {
+          // Отказ для варианта по умолчанию не исключает явный выбор в карте.
+          if (!(error instanceof ProfileError) || !error.field.startsWith("strategy.")) throw error;
+        }
+        continue;
+      }
       split(text,schema);
       Object.assign(plan,facts(record,storage.owners.get(scope),source,root,head));
       if (plan.approved && plan.mr && plan.stages.every(s=>s.status!=="Committed") && old.git?.target?.startsWith("refs/heads/"))
         plan.proposal={delivery:"mr",target:old.git.target.slice(11)};
     } catch (error) { blockers.push(path+" — "+error.message); }
   }
+  const current=old.version===2 && (!portable || !plans.some(p=>p.feature && !p.strategy) &&
+    [...templates].every(path=>{
+      const text=source.read(path);
+      if (text===null || split(text,schema,true).meta.schemaVersion!==2) return false;
+      assertTemplate(text,schema,true);
+      return true;
+    }));
   const summary={version,head,inventory,plans,config,blockers,changes:[]};
   if (!map && !current) return {summary};
   if (blockers.length) throw Error(blockers.join("\n"));
@@ -197,14 +252,15 @@ export function prepareMap(root,head,source,inventory,map,trusted={}) {
     confirmed.git.target=map.config.git.target;
     confirmed.git.base ??= map.config.git.base;
   }
-  if (!same(fixed(map.config),fixed(confirmed))) invalid("config");
+  if (portable ? !same(map.config,confirmed) : !same(fixed(map.config),fixed(confirmed))) invalid("config");
+  if (portable && map.archives?.length) invalid("archives");
   summary.config=map.config;
   const update=(path,after)=>{
     const before=source.read(path);
     if (before===null) invalid(path);
     if (before!==after) changes.set(path,{path,before,after});
   };
-  update(files.config,lines(source.read(files.config),stringify(map.config)));
+  if (old.version===1) update(files.config,lines(source.read(files.config),stringify(map.config)));
   if (map.archives?.length) {
     const path=settingsDir(root,source.exists)+"/delivery-archives.json";
     if (source.exists(path)) invalid(path);
@@ -218,25 +274,35 @@ export function prepareMap(root,head,source,inventory,map,trusted={}) {
     const {id,scope,path,revision:stamp}=plan;
     const entry=map.plans.find(p=>p?.id===id && p.path===path && p.scope===scope);
     if (entry?.revision!==stamp || typeof entry.reason!=="string" || !entry.reason.trim()) invalid(path);
+    if (!validStrategy(entry.strategy,!portable)) invalid(path);
     const strategy=resolveStrategy(effective,trusted,entry.strategy);
-    history(root,head,plan,entry);
+    if (plan.strategy) {
+      if (!same(entry.strategy,plan.strategy)) invalid(path);
+      plan.nextRevision=stamp;
+      continue;
+    }
     const text=managed.find(e=>e.record.path===path).record.text;
+    if (portable) {
+      const conflict=conflictingStage(text,strategy.delivery);
+      if (conflict) invalid("история "+path+" "+conflict);
+    } else history(root,head,plan,entry);
     const after=convert(text,schema,strategy);
-    readHeader(after,effective,schema);
+    readHeader(after,portable ? effective : {...effective,family:"vinteo-v1"},schema);
     if (source.read(path).startsWith(marker)) for (const [part,content] of render(path,after)) update(part,content);
     else update(path,after);
     Object.assign(plan,{strategy,nextRevision:revision(after)});
   }
-  const manifest=settingsDir(root,source.exists)+"/manifest.json";
-  const raw=source.read(manifest),hashes=ownership(raw,manifest);
+  const hashes=ownership(raw,manifest);
   for (const path of templates) {
     const text=source.read(path);
     if (text===null || raw && hashes[path]!==revision(text)) invalid(path);
-    const errors=[];
-    sectionsOf(markdown(text.replace(/^\uFEFF/,"")),planTitles,errors);
-    if (errors.length) invalid(path);
-    const after=convert(text,schema);
-    assertTemplate(after,schema);
+    if (!portable) {
+      const errors=[];
+      sectionsOf(markdown(text.replace(/^\uFEFF/,"")),planTitles,errors);
+      if (errors.length) invalid(path);
+    }
+    const after=portable && split(text,schema,true).meta.schemaVersion===2 ? text : convert(text,schema);
+    assertTemplate(after,schema,portable);
     update(path,after);
     if (raw) hashes[path]=revision(after);
   }

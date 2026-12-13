@@ -75,15 +75,15 @@ export async function decisionsFor(project: Project, config: Input[1], provider:
   const { report, inputDigest, guard } = await delivery(project, config, provider, doc, options).catch(() => {
     throw Error("Проверьте доказательства и перечитайте редакцию плана");
   });
-  if (plan.strategy) config = project.policy!(plan);
-  const results = evaluateEligibility(plan,doc.revision,report,String(config.workflow?.delivery ?? "mr"));
+  config = project.policy(plan);
+  const results = evaluateEligibility(plan,doc.revision,report);
   const policy = startPolicy(config, !!project.portable);
   const verified = new Map<string,ReturnType<typeof finish>>();
   function finish(stage: string, facts: unknown) {
     const result = results.get(stage)!;
     result.status = decision(result.reasons);
     const data: JsonValue = JSON.parse(JSON.stringify({id:plan.id,inputDigest,result,facts}));
-    return {id:plan.id,...result,...(plan.strategy && {strategy:plan.strategy,deliveryPolicy:deliveryPolicy(plan.strategy)}),eligibilityDigest:snapshotDigest(data)};
+    return {id:plan.id,...result,strategy:plan.strategy,deliveryPolicy:deliveryPolicy(plan.strategy),eligibilityDigest:snapshotDigest(data)};
   }
   for (const [stage, result] of results) {
     if (only && stage !== only) continue;
@@ -127,7 +127,7 @@ export async function graph(project: Project, config: Input[1], provider: Input[
   const unverifiedChecks = checks.filter(c => !c.verified).map(c => c.id);
   const openChecks: string[] = info ? [...new Set<string>(info.openChecks.filter(c => c !== undefined))] : unverifiedChecks;
   return {
-    id, status, revision, ...(plan.strategy && {strategy:plan.strategy,deliveryPolicy:deliveryPolicy(plan.strategy)}), review: review(doc, status), nodes, edges: dependencies(active),
+    id, status, revision, strategy:plan.strategy,deliveryPolicy:deliveryPolicy(plan.strategy), review: review(doc, status), nodes, edges: dependencies(active),
     checks, openChecks, unverifiedChecks, progress: report.progress, delivery: report.status,
     history: {
       retired: stages.filter(s => s.status === "Retired").map(entry),

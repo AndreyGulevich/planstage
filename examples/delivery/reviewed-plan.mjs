@@ -14,9 +14,9 @@ const api = createPlanStage({ root, provider });
 // !10 содержит только план и индекс. В проекте GitLab обычный create наследует MR в main.
 git("switch", "-qc", "plan/labels", "origin/main");
 const name = "Подписи", slug = "labels";
-const { id, path } = api.create({ name, slug, issue:"DEMO-4", base:"origin/main" });
+const { id, path, strategy } = api.create({ name, slug, issue:"DEMO-4", base:"origin/main" });
 const lines = ["Сохранить", "Отменить"], done = [];
-const render = () => document(api, write, { id, path, name, slug, lines, done });
+const render = () => document(api, write, { id, path, name, slug, lines, strategy, done });
 render();
 assert.deepEqual(api.validate(id, { mode:"draft" }).errors, []);
 git("add", "docs/plans");

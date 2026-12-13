@@ -119,12 +119,12 @@ function verifyArchives(root,head,archives,current,dirs) {
 export function preview(root,head,map,trusted) {
   const current=snapshot(root,head);
   const {tree,bytes,source}=current;
-  const {storage,files,old}=legacyConfig(root,source);
+  const {storage,files,old,portable}=legacyConfig(root,source);
   const dirs=[posix.dirname(files.config),storage.integrations,...storage.related];
   for (const {dir,template,assets} of storage.owners.values()) dirs.push(dir,template,assets);
-  const indexes=[...tree.keys()].filter(path=>/(?:^|\/)README\.md$/.test(path) &&
+  const indexes=portable ? [] : [...tree.keys()].filter(path=>/(?:^|\/)README\.md$/.test(path) &&
     source.read(path)?.startsWith("<!-- planstage:archive -->"));
-  if (old.version===1 && map) {
+  if (!portable && old.version===1 && map) {
     for (const index of indexes) if (!map.archives?.some(item=>item.index===index))
       throw Error("Нет записи архива в карте "+index);
     verifyArchives(root,head,map.archives ?? [],current,dirs);
