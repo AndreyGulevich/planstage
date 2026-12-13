@@ -91,3 +91,19 @@ test("Карточка Vinteo сохраняет вычисляемые обла
   assert.equal(actual.entityId,"FR-01");
   assert.match(api.locate(id).text,/Раунд остановлен/);
 });
+
+test("Снимок MR собирает документ из неизменённых и новых частей",async()=>{
+  const {project}=await import("../helpers/packed.mjs");
+  const {installed}=await import("../helpers/scenario.mjs");
+  const {cwd,git,run,create}=project("vinteo-v1");
+  const {id,path}=run(create);
+  const api=(await installed()).createPlanStage({root:cwd});
+  api.migrate(id,{to:"directory",revision:api.migrate(id,{to:"directory",dryRun:true}).revision});
+  git("add",".");
+  git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Split");
+  const before=api.locate(id);
+  api.write(id,{revision:before.revision,section:"3",input:"Ручной текст"});
+  const changes=api.readChanges({base:"HEAD"});
+  assert.equal(api.inventory(changes.before).get(path)?.text,before.text);
+  assert.equal(api.inventory(changes.after).get(path)?.text,api.locate(id).text);
+});

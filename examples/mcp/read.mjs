@@ -23,7 +23,7 @@ function read(name, { id, stage, revision }) {
   if (name === "list") return { plans: api.list() };
   if (name === "status") return api.status(id);
   if (name === "next") return api.next(id);
-  if (api.profile.id === "vinteo-v1") return api.context(id, stage, { revision });
+  if (api.profile.family === "vinteo-v1") return api.context(id, stage, { revision });
   const doc = api.locate(id);
   if (revision && revision !== doc.revision) throw Error();
   const result = api.stage(id, stage);

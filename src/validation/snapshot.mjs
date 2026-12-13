@@ -1,6 +1,13 @@
-import { allowed } from "../core/lifecycle.js";
+import { revision } from "../markdown/entities.mjs";
+import { baseline } from "../storage/source.mjs";
+import { git } from "../git/snapshot.mjs";
+import { assemble, readPlan } from "../markdown/directory.js";
+import { marker, folder } from "../markdown/render.js";
+import { isDeepStrictEqual } from "node:util";
+import { verifyClosure } from "../application/complete.js";
+import { allowed, changeStatus } from "../core/lifecycle.js";
 import { redirect } from "../storage/links.mjs";
-import { planRecord } from "../storage/catalog.js";
+import { describe, planRecord } from "../storage/catalog.js";
 import { posix } from 'node:path';
 import { parseDocument, markdown, passport } from '../markdown/parser.mjs';
 import { ids, inspectPlan } from './plan.mjs';
@@ -77,7 +84,7 @@ function allowedIntegrationDocuments(paths, previous, current, otherModes, rules
 // владельцев. Отсутствие ключа означает, что файла на этой стороне нет.
 export function inventory(files, rules) {
   const plans = new Map();
-  for (const [path, text] of files) {
+  for (const [path, body] of files) {
     const owner = rules.owner(path);
     if (!owner) continue;
     const match =
@@ -85,10 +92,14 @@ export function inventory(files, rules) {
         path.slice(owner.dir.length + 1),
       );
     if (!match) continue;
+    const prefix = folder(path) + "/";
+    const parts = body.startsWith(marker) ? new Map([...files].filter(([name]) =>
+      name === path || name.startsWith(prefix) && !name.startsWith(prefix+"assets/"))) : undefined;
+    const text = parts ? assemble(path,parts) : body;
     const plan = planRecord(path, text, owner.dir, match[1]);
     if (plan.feature)
       plans.set(path, {
-        id: plan.id,
+        parts, id: plan.id,
         slug: plan.slug,
         owner,
         status: match[1],
@@ -194,7 +205,7 @@ function checkStep(old, info, fields, revision, errors) {
       body
         ?.replace(/^(Ветка `[^`\n]+`, ).*$/gm, '$1')
         .replace(/^(- (?:Слияние|Проверенная редакция) — ).*$/gm, '$1');
-    if (info.steps.get(id)?.status !== 'Merged' || normalize(card) !== normalize(before.get(id)))
+    if (!['Merged','Committed'].includes(info.steps.get(id)?.status) || normalize(card) !== normalize(before.get(id)))
       errors.push('Раздел 18 — изменены факты другого шага ' + id);
   }
 }
@@ -243,6 +254,12 @@ function checkTransition(info, basePlan, fields, errors) {
 // достоверность MR подтверждает поставщик данных о проекте.
 function checkHistory(old, info, storage, stepId, errors) {
   const prior = inspectPlan({ plan: old.text, mode: 'draft' }, storage);
+  if (prior.strategy && !isDeepStrictEqual(prior.strategy, info.strategy)) {
+    const started = [...prior.steps.values()].some(s => !['Pending','Group'].includes(s.status) || /!\d+|[a-f0-9]{40}/.test(s.mr));
+    if (started || stepId || storage.hooks?.unstarted?.({
+      id:old.id, path:old.path, strategy:prior.strategy, planning:prior.planning,
+    }) !== true) errors.push('Смена стратегии требует подтверждения отсутствия начатых этапов в обеих ветках и открытых MR');
+  }
   const card = (plan, id) =>
     plan.sections
       .find((s) => s.title.startsWith('18. '))
@@ -253,14 +270,14 @@ function checkHistory(old, info, storage, stepId, errors) {
   for (const prev of prior.steps.values()) {
     const step = info.steps.get(prev.id);
     if (!step) errors.push('Сохраните ID шага ' + prev.id + ' в истории плана');
-    if (!['Merged', 'Retired'].includes(prev.status)) continue;
+    if (!['Merged', 'Committed', 'Retired'].includes(prev.status)) continue;
     if (
       step?.status !== prev.status ||
       step?.mr !== prev.mr ||
       card(prior, prev.id) !== card(info, prev.id)
     )
       errors.push(
-        (prev.status === 'Merged'
+        (prev.status !== 'Retired'
           ? 'Изменена карточка слитого шага '
           : 'Изменена история снятого шага ') + prev.id,
       );
@@ -278,6 +295,56 @@ function checkHistory(old, info, storage, stepId, errors) {
     errors.push('Шаг недоступен ' + stepId);
 }
 
+// Проверенный перенос фиксирует исходную редакцию. Если до согласования
+// статус менялся, воспроизводим только штатные переходы по первой линии Git.
+export function matchesTransition(storage, entry, base, path, text) {
+  const verifying=path.replace('/active/','/verifying/');
+  if (![path,verifying].includes(entry.path)) return false;
+  if (entry.path===path && entry.revision===revision(text)) return true;
+  const {root}=storage;
+  const paths=[path,verifying,folder(path),folder(verifying)];
+  const commits=git(root,['log','--first-parent','--format=%H',base,'--',
+    ...paths.map(p=>':(literal)'+p)]).toString().trim().split('\n').filter(Boolean);
+  let newer;
+  for (const sha of commits) {
+    const source=baseline(root,sha);
+    const locations=[path,verifying].filter(p=>source.exists(p));
+    if (locations.length!==1) return false;
+    const file=locations[0];
+    const body=readPlan(source,file,source.read(file));
+    const {record,validStatus}=describe(file,body,entry.scope,posix.basename(posix.dirname(file)));
+    if (!validStatus || record.id!==entry.id || !record.feature) return false;
+    if (!newer && (file!==path || body!==text)) return false;
+    if (newer && (newer.text!==body || newer.path!==file)) {
+      const action={active:'resume',blocked:'block',verifying:'verify'}[newer.status];
+      const section=markdown(newer.text).find(s=>s.title.startsWith('23. '));
+      const match=section?.body.trim().match(/^(\d{4}-\d\d-\d\d) · [a-z]+ → [a-z]+ — ([^\r\n]+)/);
+      if (!action || !match || !allowed(record.status,newer.status)) return false;
+      let expected=changeStatus(storage,record,action,match[2],match[1]);
+      if (file!==newer.path)
+        expected=redirect(file,expected,file,newer.path,storage,undefined,source.read(file).startsWith(marker));
+      if (expected!==newer.text) return false;
+    }
+    if (entry.path===file && entry.revision===revision(body)) return true;
+    newer=record;
+  }
+  return false;
+}
+
+export function firstApproval(storage, old, base) {
+  if (!old || !/^[a-f0-9]{40}$/.test(base)) return false;
+  const scope = [...storage.owners].find(([,owner]) => owner === old.owner)?.[0];
+  const {id,path,text} = old;
+  const record = storage.hooks?.transition?.({id,scope,path,base});
+  if (!scope || record?.firstApproval !== true || record.id !== id || record.path !== path ||
+      record.scope !== scope || !/^[a-f0-9]{64}$/.test(record.sourceRevision) ||
+      Object.keys(record.history ?? {}).length || !matchesTransition(storage,record,base,path,text)) return false;
+  const draft = inspectPlan({plan:text,mode:"draft"},storage);
+  return draft.planId === id && !draft.errors.length && draft.status === "active" &&
+    !/!\d+|\b[a-f0-9]{40}\b/.test(draft.planning+" "+draft.parts[18]) &&
+    [...draft.steps.values()].every(s => ["Group","Pending"].includes(s.status));
+}
+
 export function checkSnapshot(
   { changes, description, basePlan, preview },
   info,
@@ -290,7 +357,7 @@ export function checkSnapshot(
   const lifecycle = operation === 'lifecycle';
   if (lifecycle && !basePlan) errors.push('Для lifecycle нужен basePlan из базы сравнения');
   if (!changes) {
-    if (lifecycle || preview) errors.push('Нужен полный снимок изменений');
+    if (lifecycle || preview || operation === 'первое согласование') errors.push('Нужен полный снимок изменений');
     return;
   }
   const { before } = changes;
@@ -334,9 +401,14 @@ export function checkSnapshot(
     errors.push('Паспорт — неверная ссылка на редакцию плана');
   if (
     operation === 'создание' &&
-    (info.status !== 'active' || [...info.steps.values()].some((step) => step.status === 'Merged'))
+    (info.status !== 'active' || [...info.steps.values()].some((step) => ['Merged','Committed'].includes(step.status)))
   )
     errors.push('Нужен активный план без слияний при создании');
+  if (operation === "первое согласование" &&
+      (!firstApproval(storage,old,changes.baseCommit) || old.path !== next?.path ||
+       /!\d+|\b[a-f0-9]{40}\b/.test(info.planning+" "+info.parts[18]) ||
+       [...info.steps.values()].some(s=>!["Pending","Group"].includes(s.status))))
+    errors.push("Не подтверждено первое согласование перенесённого черновика");
   if (old) checkHistory(old, info, storage, fields.get('ID шага'), errors);
   if (!operation && old) checkStep(old, info, fields, revision, errors);
   if ((operation === 'создание') === Boolean(old))
@@ -356,6 +428,15 @@ export function checkSnapshot(
           rules,
         )
       : [];
+  const receiptFiles = paths.filter(path => [...storage.owners.values()].some(o => path.startsWith(o.dir + '/receipts/')));
+  let receipt;
+  if (lifecycle && info.status === 'completed' && old && next) {
+    const scope = [...storage.owners].find(([,owner]) => owner === next.owner)?.[0];
+    try {
+      if (old.owner !== next.owner || receiptFiles.length !== 1) throw Error('Нужен один новый протокол в области плана');
+      receipt = verifyClosure(storage,scope,old,next,info.strategy,before,after,paths.filter(p=>p!==canonical),canonical);
+    } catch (error) { errors.push(error.message); }
+  } else if (receiptFiles.length) errors.push('Протокол допустим только при завершении плана');
   const touched = new Set(integrationDocuments.length ? [info.planId] : []);
   for (const file of paths) {
     const mockup = rules.asset(file)?.match(/^([^/]+)\/mockups\//);
@@ -365,6 +446,7 @@ export function checkSnapshot(
     ]) {
       if (!files.has(file)) continue;
       if (plans.has(file)) touched.add(plans.get(file).id);
+      for (const p of plans.values()) if (p.parts?.has(file)) touched.add(p.id);
       if (mockup) {
         const owners = [...plans.values()].filter(
           (p) => p.slug === mockup[1] && file.startsWith(p.owner.assets + '/'),
@@ -375,6 +457,11 @@ export function checkSnapshot(
     }
     if (mockup && (!operation || lifecycle))
       errors.push('Нельзя менять макет ' + file + ' без корректировки плана');
+    // complete создаёт первый указатель completed. Его точные байты уже связаны
+    // с предварительным просмотром и полным перечнем изменений в verifyClosure.
+    if (receipt && !before.has(file) && file === posix.dirname(next.path) + '/README.md') continue;
+    if (receipt && [old,next].some(p=>p.parts && file.startsWith(folder(p.path)+'/assets/'))) continue;
+    if (file === receipt || old?.parts?.has(file) || next?.parts?.has(file)) continue;
     if (!operation || isDescription(file) || file === old?.path || file === next?.path) continue;
     if (allowedIndex(file, before.get(file), after.get(file), old?.path, next?.path)) continue;
     if (integrationDocuments.includes(file)) continue;

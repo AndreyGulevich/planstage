@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync,readFileSync } from "node:fs";
+import { appendFileSync,readFileSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installed } from "../helpers/scenario.mjs";
 import { project } from "../helpers/packed.mjs";
@@ -41,12 +41,51 @@ test("Создание выбирает допустимое условие сл
   assert.equal(git("branch","--format=%(refname:short)"),"main");
 });
 
-test("Старый профиль отклоняет новые параметры CLI и API",async()=>{
+test("Vinteo требует явную стратегию, сохраняет ограничения и проверяет настройки при повторе",async()=>{
   const {cwd:root,run,create}=project("vinteo-v1");
-  const api=(await installed()).createPlanStage({root});
-  assert.throws(()=>api.create({...input,base:"main"}));
-  run([...create,"--delivery","commit"],2);
+  const {createPlanStage}=await installed();
+  const api=createPlanStage({root});
+  const direct={name:"Test",slug:"test",issue:"DEMO-1",delivery:"mr",target:"next"};
+  assert.throws(()=>createPlanStage({root,config:{size:{classify:()=>null}}}));
+  assert.deepEqual(api.planDelivery,{allowed:["direct-mr"],epicMerge:[]});
+  for(const patch of [{delivery:undefined},{target:undefined},{base:"main"},{delivery:"commit"},{epic:"feat",epicMerge:"mr"}])
+    assert.throws(()=>api.create({...direct,...patch}));
+  run(create.slice(0,7),2);
   assert.deepEqual(api.list(),[]);
+  const path=join(root,".planstage/config.yaml");
+  const before=readFileSync(path,"utf8");
+  const preview=api.create({...direct,dryRun:true});
+  assert.deepEqual(api.create(direct),preview);
+  const reopened=createPlanStage({root});
+  for(const record of [api.list()[0],reopened.status("test"),run(["list"]).plans[0]]) {
+    assert.equal(record.schemaVersion,2);
+    assert.deepEqual(record.strategy,{delivery:"mr",target:"next"});
+    assert.equal(record.deliveryPolicy.kind,"direct-mr");
+    assert.equal(record.deliveryPolicy.stageTarget,"next");
+  }
+  assert.equal(readFileSync(path,"utf8"),before);
+  writeFileSync(path,before+"\n# drift");
+  assert.throws(()=>api.status("test"),/конфигурац/);
+});
+
+test("Vinteo чередует четыре стратегии без сети",async()=>{
+  const {cwd:root}=project("vinteo-v1");
+  const path=join(root,".planstage/config.yaml");
+  const {parse,stringify}=await import("yaml");
+  const config=parse(readFileSync(path,"utf8"));
+  delete config.workflow.requireSuccessfulCI;
+  delete config.workflow.requireStageMerge;
+  config.planDelivery={allowed:[...allowed,"direct-mr"],epicMerge:["mr","git"]};
+  writeFileSync(path,stringify(config));
+  const api=(await installed()).createPlanStage({root});
+  for(const slug of config.planDelivery.allowed) {
+    const [mode,delivery]=slug.split("-");
+    const options={...input,slug,delivery,target:"next",epic:undefined};
+    if(mode==="epic") Object.assign(options,{epic:"feature/"+slug,epicMerge:"mr"});
+    api.create(options);
+    assert.equal(api.status(slug).deliveryPolicy.kind,slug);
+  }
+  assert.equal(api.list().length,4);
 });
 
 test("Повтор создания привязан к исходному эпику и байтам индекса",async()=>{

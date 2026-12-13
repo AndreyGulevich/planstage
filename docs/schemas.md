@@ -4,7 +4,7 @@
 
 A schema defines section headings and which sections a plan must contain. Choose one schema for
 the whole project. Create a local schema to customize sections. To change only how stages ship,
-configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.
+for portable profiles configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.
 
 ## Choose a base
 
@@ -13,11 +13,12 @@ configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the 
 | [lightweight](../schemas/lightweight/schema.yaml) | Small task | `goal`, `scope`, `stages`, `checks` |
 | [standard](../schemas/standard/schema.yaml) | Everyday development, the `init` default | All of `lightweight` plus `architecture`, `risks`, `requirements` |
 | [strict](../schemas/strict/schema.yaml) | Linking requirements to checks | All of `standard` plus `traceability`, `evidence`, `limits` |
-| [vinteo-v1](../schemas/vinteo-v1/schema.yaml) | Legacy plans | 24 numbered sections. Initialization requires Russian and GitLab |
+| [vinteo-v1](../schemas/vinteo-v1/schema.yaml) | GitLab with mandatory plan approval | 24 numbered sections. Initialization requires Russian and GitLab |
 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
-to `traceability` using real IDs from the plan. Without a configuration file or a `schema` field,
-PlanStage reads plans as `vinteo-v1`. That schema and its descendants do not support `planDelivery`.
+to `traceability` using real IDs from the plan.
+
+For [vinteo-v1 and its descendants](plan-delivery.md#vinteo-v1), both configuration and plan use version 2. Keep the schema definition at version 1. Inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`. Without configuration the old reader is unavailable.
 
 Run these commands from the Git project root. For a local installation, replace `planstage`
 with `./node_modules/.bin/planstage`.

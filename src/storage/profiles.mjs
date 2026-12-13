@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { safe, stat } from "../config/roots.mjs";
@@ -51,3 +52,5 @@ export function saveSchema(root, file, text, dryRun) {
   }
   return { path: file, changed: true, dryRun };
 }
+
+export const profileRevision = text => createHash("sha256").update(text).digest("hex");

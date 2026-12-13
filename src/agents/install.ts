@@ -15,7 +15,7 @@ export interface AgentOptions {
 }
 
 export function listAgents(root: string) {
-  const configured = selectAgents((resolveConfig(root).agents ?? []) as string[]);
+  const configured = selectAgents(read(root,configPath(root)) === null ? [] : (resolveConfig(root).agents ?? []) as string[]);
   return {
     version,
     skills: [...skills],

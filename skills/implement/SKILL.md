@@ -29,3 +29,5 @@ planstage context ID ST --revision REV --eligibility-digest DIGEST --file proof.
 Use the selected ID, stage, revision and eligibilityDigest from the first response. Require exit code 0 and READY in both responses. Explain a refusal with `planstage why ID ST --file proof.json --json` using the same inputs. On mismatch repeat the selection. Resolve missing links in the original document. Stop on BLOCKED, UNKNOWN or a partial catalog. A selection does not assign work.
 
 Preserve unrelated changes. Reproduce the expected behavior with a failing test, implement only the agreed stage and rerun the test. Follow the project’s impact analysis and verification rules. Run `planstage check --all --json` after edits. Record what ran, what failed and what remains unverified. Report the stage and changed paths without advancing another stage.
+
+For vinteo-v1 check the approved plan MR in target even for commit delivery. Require READY for this stage against deliveryPolicy.stageTarget and the current revision. Never infer approval from a local catalog.

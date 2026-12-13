@@ -278,9 +278,10 @@ export function readChanges({ cwd, base, head }, config = {}) {
           path.slice(dir.length + 1),
         ),
     );
+  const baseCommit = base;
   base = tree(cwd, base);
   head = tree(cwd, head);
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const read = (...args) => decoder.decode(git(cwd, args));
   const names = read(
     'diff-tree',
@@ -307,7 +308,9 @@ export function readChanges({ cwd, base, head }, config = {}) {
       const split = entry.indexOf('\t');
       const path = entry.slice(split + 1);
       const [mode, , oid] = entry.slice(0, split).split(' ');
-      if (!changed.has(path) && !plan(path)) {
+      const part = folders.some(({dir}) => path.startsWith(dir + '/') &&
+        /^(active|verifying|completed|cancelled)\/[^/]+\/(?:stages\/)?[^/]+\.md$/.test(path.slice(dir.length+1)));
+      if (!changed.has(path) && !plan(path) && !part) {
         if (integrationDesigns.has(path) && mode === '100644') {
           const bytes = git(cwd, ['cat-file', 'blob', oid]);
           try {
@@ -320,10 +323,17 @@ export function readChanges({ cwd, base, head }, config = {}) {
       }
       // В проекте есть обычные README с 100755. Сохраняем их режим и объект
       // как для остальных ресурсов. Документы процесса читаем только как 100644.
-      const markdown = path.endsWith('.md');
+      const markdown = path.endsWith('.md') || folders.some(({dir}) => path.startsWith(dir+'/receipts/') && path.endsWith('.json'));
       const protectedPath = folders.some(
         ({ dir, assets }) => path.startsWith(dir + '/') || path.startsWith(assets + '/'),
       );
+      const material = folders.some(({dir}) => path.startsWith(dir + '/') &&
+        /^(active|verifying|completed|cancelled)\/[^/]+\/assets\//.test(path.slice(dir.length+1)));
+      if (material && !/\.md$/i.test(path)) {
+        if (mode !== '100644') throw Error('Недопустимый тип материала ' + path);
+        files.set(path, git(cwd,['cat-file','blob',oid]).toString('base64'));
+        continue;
+      }
       if (markdown && mode !== '100644' && (protectedPath || mode !== '100755'))
         throw new Error('Недопустимый тип Markdown — ' + path);
       if (mode !== '100644' && integration(path)) integrationModes?.add(path);
@@ -336,7 +346,7 @@ export function readChanges({ cwd, base, head }, config = {}) {
   }
   const integrationDocumentsWithOtherModes = new Set();
   return {
-    before: side(base),
+    baseCommit, before: side(base),
     after: side(head, integrationDocumentsWithOtherModes),
     integrationDocumentsWithOtherModes,
   };

@@ -70,3 +70,36 @@ test("История доступна по редакции закрытия п�
   put(history.path, original.replace(previewDigest, "0".repeat(64)));
   assert.throws(() => api.receipt(id, { revision:closed.revision }));
 });
+
+test("Протокол Vinteo связывает две редакции и доверенный просмотр с составом MR",async()=>{
+  const {verifyClosure}=await import("../../dist/application/complete.js");
+  const {snapshotDigest:hash}=await import("../../dist/index.js");
+  const id="PLAN-20261213-CLOSE",scope="sdk",strategy={delivery:"mr",target:"next"};
+  const old={id,text:"before",path:"a"},next={id,text:"after",path:"b"};
+  const before=new Map([["a",old.text]]),after=new Map([["b",next.text]]);
+  const path="docs/receipts/"+id+"/"+revision(next.text)+".json";
+  const project={owners:new Map([[scope,{dir:"docs"}]])};
+  const files=[{path:"a",before:revision(old.text),after:null},{path:"b",before:null,after:revision(next.text)}];
+  const body={version:2,rulesVersion:2,id,scope,strategy,sourceRevision:revision(old.text),resultRevision:revision(next.text),
+    inputDigest:"a".repeat(64),checks:[{stage:"ST-01"}],facts:[{approval:true}],date:"2026-12-13",reason:"test",files};
+  function sign() {
+    const previewDigest=hash({action:"complete",inputDigest:body.inputDigest,reason:body.reason,date:body.date,
+      files:[...files,{path,before:null,after:hash(body)}]});
+    const signed={...body,previewDigest,observedAt:"2026-12-13T00:00:00.000Z"};
+    after.set(path,JSON.stringify({...signed,checksum:hash(signed)}));
+    return previewDigest;
+  }
+  const digest=sign();
+  const verify=()=>verifyClosure(project,scope,old,next,strategy,before,after,["a","b",path]);
+  assert.throws(verify);
+  project.hooks={closure:()=>digest};
+  assert.equal(verify(),path);
+  after.set("b","changed");
+  assert.throws(verify);
+  after.set("b",next.text);
+  body.facts[0].approval=false;
+  sign();
+  assert.throws(verify);
+  after.delete(path);
+  assert.throws(verify);
+});

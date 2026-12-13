@@ -14,7 +14,7 @@ const commands = {
   stage: "ID ST",
   validate: "ID --mode draft|review|stage|final [--stage ST] [--base REF]",
   impact: "ID [--stage ST]",
-  readiness: "ID --stage ST [--base REF] [--target-branch NAME] [--project HTTPS_URL]",
+  readiness: "ID --stage ST [--file FILE] [--base REF] [--target-branch NAME] [--project HTTPS_URL]",
   mr: "ID --type plan|--stage ST [--ref SHA] [--base REF] [--out PATH] [--dry-run]",
   diff: "ID --from REF --to REF",
   review: "ID --stage ST [--base REF] [--head REF]",
@@ -23,6 +23,7 @@ const legacy = new Set(["impact", "readiness", "mr", "diff", "review"]);
 const usage = (op) => "planstage " + op + " " + commands[op] + " [--json]";
 export const planHelp = [
   ...Object.keys(commands).map(usage),
+  "  Для vinteo-v1 обязательны --delivery и --target, с --epic укажите --epic-merge git|mr.",
   "  impact, readiness, mr, diff, review и запись карточек требуют профиля vinteo-v1.",
   "  Код 1 — ошибки документа или блокировка. Код 2 — аргументы, конфликт или UNKNOWN.",
 ];
@@ -52,13 +53,15 @@ export async function runPlan(root, op, args) {
     throw Error(usage(op));
   const provider = values.project && createGitlabProvider({ project: values.project });
   const api = createPlanStage({ root, provider });
-  if (api.profile.id !== "vinteo-v1" && legacy.has(op))
+  if (api.profile.family !== "vinteo-v1" && legacy.has(op))
     throw Error(op + " требует профиля vinteo-v1. Для переносимых схем используйте graph и delivery.");
   switch (op) {
     case "next":
       if (values.verified) return api.verifiedNext(key,values.file);
       if (values.file || values.project) throw Error(usage(op));
       return api.next(key);
+    case "readiness":
+      return api.readiness(key,{...values,evidence:values.file});
     case "why":
       return api.eligibility(key,section,values.file);
     case "context":

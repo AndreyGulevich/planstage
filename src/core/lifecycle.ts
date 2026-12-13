@@ -10,6 +10,9 @@ export const destinations = { block: "blocked", resume: "active", verify: "verif
 export type Action = keyof typeof destinations;
 export type Options = { reason: string; revision: string; to?: string; dryRun?: boolean };
 export type Project = Storage & {
+  profile?: { id: string; family?: string };
+  policy?(plan: Pick<Plan, "schemaVersion" | "strategy">): import("../schemas/registry.js").Data;
+  parse?(text: string): ParseResult;
   format: FormatOptions; branch?: string; stage?: string; local?: object;
   portable?: { profile: { id: string }; delivery?: string; policy(plan: Plan): import("../schemas/registry.js").Data; parse(text: string): ParseResult };
 };

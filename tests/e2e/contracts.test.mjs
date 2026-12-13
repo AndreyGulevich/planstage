@@ -136,3 +136,17 @@ for (const service of ["github","gitlab"]) test("Проверка "+service+" с
     assert.equal(result.verified,expected==="READY");
   }
 });
+
+test("Коммит вместо MR этапа требует полный SHA и сохраняет согласование плана", async () => {
+  const {cwd:root,run,create}=project("vinteo-v1");
+  const {id,path}=run(create);
+  const api=await installed();
+  const plan=readFileSync(join(root,path),"utf8").replace("delivery: mr","delivery: commit");
+  const inspect=text=>api.inspectPlan({plan:text,mode:"stage",stageId:"ST-01"},{format:{version:2,schema:"vinteo-v1"}});
+  const result=inspect(plan);
+  assert.equal(result.strategy.delivery,"commit");
+  assert.ok(result.errors.some(e=>e.includes("MR и SHA слияния плана")));
+  assert.throws(()=>inspect(plan.replace("target: next","target: HEAD")));
+  const input={title:"Test",files:[{path:"file",added:1,deleted:0}],status:"Committed",mr:"abc",chains:[]};
+  assert.throws(()=>api.edit({id,text:plan,slug:"timer"},"ST",undefined,input,undefined,true),/SHA/);
+});

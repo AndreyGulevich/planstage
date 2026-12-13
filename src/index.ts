@@ -1,3 +1,5 @@
+import { assertNoDeliveryMigration } from "./storage/transactions.mjs";
+export * from "./application/migrate-delivery.js";
 export { listAgents, agentSkills, type AgentOptions } from "./agents/install.js";
 export { initProject, updateProject } from "./application/update.js";
 export type { InitOptions } from "./application/init.js";
@@ -18,6 +20,7 @@ import type { StrategyInput, PlanStrategy } from "./core/strategy.js";
 import { parsePlan as parse, type Plan } from "./core/model.js";
 import { readHeader, type FormatOptions } from "./core/diagnostics.js";
 import type { Source } from "./storage/catalog.js";
+import { roots } from "./config/roots.mjs";
 import { profileFiles } from "./storage/profiles.mjs";
 import { resolveConfig, resolveProject } from "./config/resolve.js";
 import { loadSchema, type Language, type Data } from "./schemas/registry.js";
@@ -44,6 +47,14 @@ export type PlanflowOptions = PlanStageOptions;
 export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
   { mode: "stage"; stage: string } | { mode: "draft" | "review" | "final"; stage?: never }
 );
+export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").planRecord>,"text"|"title"> & {
+  schema?: string;
+  schemaVersion?: 1 | 2;
+  strategy?: PlanStrategy;
+  deliveryPolicy?: ReturnType<typeof import("./core/strategy.js").deliveryPolicy>;
+  planDelivery?: import("./core/strategy.js").DeliveryLimits;
+  diagnostics?: {message:string}[];
+};
 export interface CreateOptions extends StrategyInput {
   name: string; slug: string; issue: string; base?: string; scope?: string; dryRun?: boolean;
 }
@@ -56,20 +67,28 @@ export interface PlanStageOptions {
   config?: FormatOptions & Data;
   trusted?: Data;
   provider?: unknown;
+  hooks?: {
+    closure?: (input: {id:string; scope:string; sourceRevision:string; resultRevision:string}) => string | undefined;
+    unstarted?: (input: {id:string; path:string; strategy:PlanStrategy; planning:string}) => boolean;
+    classify?: (path: string) => string | null;
+    transition?: (input: {id:string; scope:string; path:string; base:string}) =>
+      {id:string; scope:string; path:string; revision:string; sourceRevision:string; firstApproval:boolean; history?: Record<string,{iid:number;sha:string;stageSha:string;dependencies:string[]}>} | undefined;
+  };
 }
 
 import { legacyProfile as legacy } from "./markdown/sections.mjs";
 export const parsePlan = (source: string, config: FormatOptions = {}) => parse(source, config, legacy);
 export type PlanStage = ReturnType<typeof createPlanStage>;
 
-export function createPlanStage({ root, config, provider, trusted }: PlanStageOptions) {
-  // Прежние адаптеры передают полный объект с функциями. Не смешиваем его с данными рабочей ветки.
-  const adapter = config && ("provider" in config || "schemaVersion" in config || typeof (config.size as Data)?.classify === "function");
-  const { config: settings, profile, configRevision } = adapter && !("planDelivery" in config) && !("version" in config) && !("schema" in config) && !trusted
-    ? { config, profile: legacy, configRevision: undefined } : resolveProject(root, config, trusted);
+export function createPlanStage({ root, config, provider, trusted, hooks = {} }: PlanStageOptions) {
+  assertNoDeliveryMigration(root);
+  const { config: settings, profile, configRevision, portable } = resolveProject(root, config, trusted);
+  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure"].includes(name) || typeof fn !== "function"))
+    throw Error("Проверьте hooks");
+  const check = () => checkStrategyRules(root,profile,configRevision);
   const language = (settings.project as Data)?.language as Language | undefined;
   const limits = structuredClone(trusted ?? {});
-  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy">) => policyFor(settings, limits, plan);
+  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy">) => { if (plan.strategy || !portable) check(); return policyFor(settings, limits, plan); };
   const verifyStrategy = (strategy: PlanStrategy) => policy({schemaVersion:2, strategy});
   const resolve = (input: StrategyInput) => resolveStrategy(settings, limits, input);
   const render = (input: PlanInput, lang = language) => {
@@ -78,19 +97,25 @@ export function createPlanStage({ root, config, provider, trusted }: PlanStageOp
   };
   const format = { ...settings as FormatOptions, verifyStrategy };
   const parseText = (text: string) => parse(text, format, profile, (settings.size as Data)?.limit as number | undefined);
-  const portable = profile.id !== "vinteo-v1";
-  const overrides = portable ? structuredClone(config) : undefined;
+  const overrides = structuredClone(config);
   function baselineHeader(source: Source) {
-    const prior = resolveProject(root, overrides, limits, profileFiles(root, source));
-    if (prior.profile.id === "vinteo-v1") return;
+    const files = profileFiles(root, source);
+    if (portable && files.read(files.config) === undefined) return;
+    const prior = resolveProject(root, overrides, limits, files);
+
     const verifyStrategy = (strategy: PlanStrategy) => resolveStrategy(prior.config, limits, strategy);
     const format = { ...prior.config as FormatOptions, verifyStrategy };
-    return (text: string) => readHeader(text, format, prior.profile.id);
+    if (portable !== prior.portable) throw Error("Смена формата требует verify-delivery-boundary");
+    return Object.assign((text: string) => readHeader(text, format, prior.profile.id),
+      { owners: roots(root,prior.config).owners, config:prior.config });
   }
-  const api = open({ root, config: settings, configRevision, provider, portable: portable ?
-    { render, parse: parseText, profile, policy, verifyStrategy, resolve, baselineHeader } : undefined });
-  const change = (action: ChangeAction, request: ChangeRequest) =>
-    inspectChange(provider as DeliveryProvider, action, request, { root, config: settings });
+  const api = open({ root, config: settings, configRevision, provider, hooks: {...hooks}, portable,
+    document: { render, parse: parseText, profile, policy, verifyStrategy, resolve, baselineHeader } });
+  const change = (action: ChangeAction, request: ChangeRequest) => {
+    if (!portable) check();
+    const effective = { ...settings, size: {...settings.size as Data, classify:hooks.classify} };
+    return inspectChange(provider as DeliveryProvider, action, request, { root, config: effective, vinteo: !portable });
+  };
   return {
     migrate: (key: string, options: MigrationOptions) => migrate(root, settings, key, options, text => {
       const result = parseText(text);
@@ -98,6 +123,7 @@ export function createPlanStage({ root, config, provider, trusted }: PlanStageOp
       return result;
     }),
     ...api, change, ci: (request: ChangeRequest) => change("ci", request),
+    planDelivery: structuredClone(settings.planDelivery) as {allowed:string[]; epicMerge:string[]} | undefined,
     profile: structuredClone(profile), render, parse: parseText,
     model: (key: string) => parseText(api.locate(key).text ?? "")
   };

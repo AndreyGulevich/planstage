@@ -2,7 +2,7 @@
 
 [English](plan-delivery.md) · [Примеры с двумя этапами](../examples/delivery/README.md) · [Приёмка и восстановление](acceptance.md)
 
-В PlanStage 0.3.2 можно сочетать четыре процесса. Задайте для v1 поставку через GitLab MR в main и разрешите три явных варианта v2 в `planDelivery`.
+В переносимых схемах PlanStage 0.4.2 можно сочетать четыре процесса. Задайте для v1 поставку через GitLab MR в main и разрешите три явных варианта v2 в `planDelivery`.
 
 После сборки запустите из корня репозитория один из двух примеров. Каждый создаёт временный Git-проект и имитирует ответы GitLab.
 
@@ -26,7 +26,7 @@
 | standard | Обычная разработка. Добавьте архитектуру, риски и требования |
 | strict | Формальная приёмка. Обязательны трассировка, подтверждения и лимиты. Допускаются все четыре сценария |
 | Наследник переносимой схемы | Проверьте обязательные правила команды. requireStageMerge или requireSuccessfulCI исключают коммиты |
-| vinteo-v1 и его наследники | Сохраняйте принятый процесс GitLab. Выбор стратегии через create недоступен |
+| vinteo-v1 и его наследники | [Явный выбор при создании](#vinteo-v1) и обязательный MR плана в GitLab |
 
 ## Включите выбор в проекте
 
@@ -136,3 +136,31 @@ BLOCKED означает подтверждённое препятствие и�
 ## Доверенные ограничения
 
 План не может отменять обязательные правила. Явное `trusted.provider.type: local` запрещает и финальный MR. Обычный проектный local допускает сочетание коммитов и проверки MR, если оно разрешено и передан клиент. Защитите настройки и проверяйте изменение версии и стратегии относительно согласованной редакции по ID. В доверенном CI вызовите [checkStrategies(root, approved, trusted)](../examples/delivery/check-strategy.mjs), где approved — словарь `{[id]: {schemaVersion, strategy}}` для всех согласованных планов функций. Используйте доверенные копии скрипта, пакета и списка. Для v1 пропустите strategy. Новые ID и смена стратегии требуют повторного согласования. `planstage ci` проверяет отдельный MR.
+
+## vinteo-v1
+
+В новом Git-проекте выполните `planstage init --non-interactive --schema vinteo-v1 --agents none`.
+Получите ветку цели для разрешения `origin/next`. Для существующего проекта сначала проведите [перенос каталога](migration.md#vinteo-v1).
+
+По умолчанию доступна только первая команда ниже. Всегда указывайте короткое имя цели и способ поставки. Для эпика задайте ветку и способ интеграции явно. MR плана в этом примере всегда идёт в next. Цель этапа указана в `deliveryPolicy.stageTarget`. В `status` сверяйте выбор автора `strategy` и действующие разрешения `planDelivery` по отдельности.
+
+Чтобы опробовать четыре варианта во временном проекте, замените два раздела верхнего уровня в созданной конфигурации. В рабочем проекте расширение прав требует отдельного согласования. Коммиты доступны только при отсутствии обоих требований к слиянию этапов и CI. Наследуемые ограничения сохраняются. Оставьте GitLab, одобрение и слияние MR плана и итоговую приёмку обязательными.
+
+```yaml
+workflow:
+  requirePlanApproval: true
+  requirePlanMerge: true
+  requireFinalAcceptance: true
+planDelivery:
+  allowed: [direct-mr, epic-mr, direct-commit, epic-commit]
+  epicMerge: [mr, git]
+```
+
+```sh
+planstage create --name Search --slug search --issue DEMO-1 --delivery mr --target next
+planstage create --name Cards --slug cards --issue DEMO-2 --delivery mr --target next --epic epic/cards --epic-merge mr
+planstage create --name Labels --slug labels --issue DEMO-3 --delivery commit --target next
+planstage create --name Index --slug index --issue DEMO-4 --delivery commit --target next --epic epic/index --epic-merge git
+```
+
+Каждый этап наследует стратегию. Для Merged укажите номер MR и SHA слияния, для Committed — полный SHA обычного коммита. Проверьте согласование и порядок зависимостей до начала этапа. Каталог читается локально. Начинайте только после READY от доверенной проверки readiness. UNKNOWN останавливает работу. Сохраните эпик до подтверждения его текущей вершины по истории Git или слитому итоговому MR. При squash используйте MR. Значение `none` запрещено.

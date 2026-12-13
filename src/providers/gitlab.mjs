@@ -73,11 +73,48 @@ export function createGitlabProvider({
       known(branch?.name === name && sha(branch.commit?.id));
       return branch.commit.id;
     },
-    inspect: (request, verify) => inspectChange(project, get, request, verify),
+    inspect: (request, verify, strictApproval = false) => inspectChange(project, get, request, verify, strictApproval),
     capture: (request) => capture({ project, get }, request) };
 }
 
-async function capture({ project, get }, { target, refs, planPath, removals }) {
+// В штатном GET /approvals нет SHA. Сверяем версию diff и учитываем
+// только независимые одобрения, полученные строго после её создания.
+async function currentApprovers(get, mr, approval) {
+  same(approval.iid, mr.iid, 'Одобрение другого MR.');
+  same(approval.project_id, mr.project_id, 'Одобрение другого проекта.');
+  known(id(mr.author?.id) && approval.approved_by.every(row => id(row?.user?.id)));
+  let rows = approval.approved_by;
+  if (approval.sha !== undefined) {
+    same(approval.sha, mr.sha, 'Одобрена другая редакция.');
+  } else {
+    let latest;
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      known(page <= 100);
+      const versions = await get('/merge_requests/' + mr.iid + '/versions', { per_page: 100, page });
+      known(Array.isArray(versions) && versions.length <= 100);
+      for (const version of versions) {
+        known(id(version?.id) && !seen.has(version.id));
+        seen.add(version.id);
+        if (!latest || version.id > latest.id) latest = version;
+      }
+      if (versions.length < 100) break;
+    }
+    known(latest && sha(latest.head_commit_sha) && sha(latest.start_commit_sha) && sha(latest.base_commit_sha));
+    for (const key of ['head', 'start', 'base'])
+      same(latest[key + '_commit_sha'], mr.diff_refs[key + '_sha'], 'Другая версия изменений MR.');
+    const time = value => {
+      known(typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value)));
+      return Date.parse(value);
+    };
+    const created = time(latest.created_at);
+    rows = rows.filter(row => time(row.approved_at) > created);
+  }
+  requireEvidence(rows.some(row => row.user.id !== mr.author.id), 'Нет независимого одобрения текущей версии MR.');
+  return rows.map(row => row.user.id).sort((a,b) => a-b);
+}
+
+async function capture({ project, get }, { target, refs, planPath, removals, strategy, final }) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -85,6 +122,15 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
   const branch = await get('/repository/branches/' + encodeURIComponent(target));
   known(branch?.name === target && sha(branch.commit?.id));
   const targetSha = branch.commit.id;
+  let planTargetSha = targetSha;
+  if (strategy) {
+    same(strategy.epic ?? strategy.target, target, 'Другая ветка этапов.');
+    if (strategy.epic) {
+      const planBranch = await get('/repository/branches/' + encodeURIComponent(strategy.target));
+      known(planBranch?.name === strategy.target && sha(planBranch.commit?.id));
+      planTargetSha = planBranch.commit.id;
+    }
+  }
   async function merged(iid) {
     known(id(iid));
     const mr = await get('/merge_requests/' + iid);
@@ -104,7 +150,8 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
     known(sha(base_sha) && head_sha === mr.sha);
     const { merge_commit_sha: merge, squash_commit_sha: squash } = mr;
     known([merge, squash].every((value) => value === null || sha(value)));
-    const mergedSha = squash ?? merge ?? mr.sha;
+    const mergedSha = strategy ? merge ?? squash ?? mr.sha : squash ?? merge ?? mr.sha;
+    if (strategy) known(sha(mr.diff_refs.start_sha));
     return {
       mr,
       record: {
@@ -112,6 +159,7 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
         headSha: mr.sha,
         baseSha: base_sha,
         mergedSha,
+        ...(strategy && { start:mr.diff_refs.start_sha }),
         merge,
         squash,
         target: mr.target_branch,
@@ -125,7 +173,9 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
     const { mr, record } = await merged(iid);
     same(record.source, source, 'Другая исходная ветка MR.');
     same(record.mergedSha, ref, 'SHA слияния расходится с планом.');
-    if (record.target !== target) {
+    if (strategy)
+      same(record.target, stage === 'plan' ? strategy.target : target, 'Другая цель MR.');
+    if (record.target !== target && (!strategy || (strategy.epicMerge === 'mr' && !final))) {
       requireEvidence(stage === 'plan', 'Другая цель зависимости.');
       const parents = await get('/merge_requests', {
         state: 'opened',
@@ -137,6 +187,7 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
       const parent = parents.find(
         (p) =>
           p.state === 'opened' &&
+          (!strategy || p.project_id === projectId) &&
           p.source_project_id === projectId &&
           p.target_project_id === projectId &&
           p.source_branch === target &&
@@ -148,7 +199,7 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
       known(id(parent.iid));
       record.parent = parent.iid;
     }
-    const common = await get('/repository/merge_base', { 'refs[]': [ref, targetSha] });
+    const common = await get('/repository/merge_base', { 'refs[]': [ref, stage === 'plan' ? planTargetSha : targetSha] });
     known(sha(common?.id));
     same(common.id, ref, 'Слияние отсутствует в истории цели.');
     if (stage === 'plan') {
@@ -169,6 +220,10 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
       );
       known(approval.approved_by.every((row) => id(row.user?.id)));
       record.approvers = approval.approved_by.map((row) => row.user.id).sort();
+      if (strategy) {
+        record.approvers = await currentApprovers(get, mr, approval);
+        record.author = mr.author.id;
+      }
     }
     const pipeline = mr.head_pipeline;
     known(id(pipeline?.id) && [ref, mr.sha].includes(pipeline.sha));
@@ -177,7 +232,15 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
     same(ci.project_id, projectId, 'CI другого проекта.');
     for (const status of [ci.status, pipeline.status ?? ci.status])
       same(status, 'success', 'CI не завершён успешно.');
-    sources.push({ ...record, stage, pipeline: { id: ci.id, sha: ci.sha, status: ci.status } });
+    if (strategy) {
+      same(ci.sha, mr.sha, 'CI другой редакции.');
+      same(ci.source, 'merge_request_event', 'Другой источник CI.');
+      same(ci.ref, 'refs/merge-requests/' + iid + '/head', 'CI другого MR.');
+      if (pipeline.ref !== undefined) same(pipeline.ref, ci.ref, 'Другая ветка CI.');
+      same(pipeline.status, 'success', 'Нет успешного CI.');
+    }
+    sources.push({ ...record, stage, pipeline: { id: ci.id, sha: ci.sha, status: ci.status,
+      ...(strategy && {source:ci.source,ref:ci.ref}) } });
   }
   const deletions = [];
   for (const iid of removals) {
@@ -185,11 +248,11 @@ async function capture({ project, get }, { target, refs, planPath, removals }) {
     same(record.target, target, 'Другая цель MR удаления.');
     deletions.push({ iid, ...record });
   }
-  return { projectId, targetSha, sources, planText, deletions };
+  return { projectId, targetSha, sources, planText, deletions, ...(strategy && {planTargetSha}) };
 }
 
 // Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Vinteo.
-async function inspectChange(project, get, { number, target, base, head, merged }, verify) {
+async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -210,7 +273,7 @@ async function inspectChange(project, get, { number, target, base, head, merged 
   known(mr.source_branch && typeof mr.title === 'string');
   if (merged) {
     known([mr.merge_commit_sha, mr.squash_commit_sha].every(v => v === null || sha(v)));
-    match(mr.squash_commit_sha ?? mr.merge_commit_sha ?? head, merged);
+    match((strictApproval ? mr.merge_commit_sha ?? mr.squash_commit_sha : mr.squash_commit_sha ?? mr.merge_commit_sha) ?? head, merged);
     match((await get('/repository/merge_base', { 'refs[]': [merged, base] })).id, merged);
   } else match(mr.diff_refs.start_sha, base);
   known(sha(mr.diff_refs.start_sha) && sha(mr.diff_refs.base_sha));
@@ -221,10 +284,12 @@ async function inspectChange(project, get, { number, target, base, head, merged 
     const approval = await get(path + '/approvals');
     match(approval.iid, number);
     match(approval.project_id, projectId);
-    if (approval.sha !== undefined) match(approval.sha, head);
+    if (!strictApproval && approval.sha !== undefined) match(approval.sha, head);
     known(typeof approval.approved === 'boolean' && Array.isArray(approval.approved_by));
     requireEvidence(approval.approved && approval.approved_by.length && !(approval.approvals_left > 0), 'Нет одобрения MR.');
-    const approver = approval.approved_by[0].user.id;
+    const approver = strictApproval
+      ? (await currentApprovers(get, mr, approval)).find(user => user !== mr.author.id)
+      : approval.approved_by[0]?.user?.id;
     const run = mr.head_pipeline;
     known(id(approver) && id(run?.id));
     match(run.sha, head);

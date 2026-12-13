@@ -66,5 +66,9 @@ export function project(schema = "standard", provider) {
   assert.ok(!existsSync(join(cwd, ".planstage")));
   run([...init, "--revision", preview.revision]);
   const create = ["create", "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"];
+  if (schema === "vinteo-v1") {
+    git("update-ref","refs/remotes/origin/next","HEAD");
+    create.splice(-2,2,"--delivery","mr","--target","next");
+  }
   return { cwd, git, run, create };
 }

@@ -19,3 +19,5 @@ Before writing, repeat doctor. If the revision changed, reread and reconcile fir
 Run `planstage contracts ID --from HEAD --json` for a tracked plan and `planstage check --all --json`. Review the diff for unexpected changes and invalidated checks. Report any required reapproval before implementation.
 
 Preserve the strategy header and shared configuration. Reconfirm a change of strategy against the approved plan ID. Refresh evidence and assignments after the revision changes.
+
+For vinteo-v1 require a new plan MR before starting after a strategy change. Once work begins, preserve the original strategy and use a separate plan for a different process.

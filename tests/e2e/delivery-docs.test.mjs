@@ -16,7 +16,7 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
   const config=readFileSync(path,"utf8")+text.match(/```yaml\n(planDelivery:[\s\S]*?)```/)[1];
   writeFileSync(path,config);
   const api=(await installed()).createPlanStage({root:cwd});
-  const commands=text.match(/^planstage create .*$/gm);
+  const commands=text.split("## vinteo-v1")[0].match(/^planstage create .*$/gm);
   const expected=[
     {delivery:"commit",target:"main"},
     {delivery:"mr",target:"main",epic:"epic/team",epicMerge:"mr"},
@@ -67,7 +67,7 @@ test("Команды руководства сочетают MR в main с тр�
   const {plan} = api.model(id);
   assert.equal(plan.schemaVersion,1);
   assert.equal(plan.strategy,undefined);
-  for (const command of options.match(/^planstage create .*$/gm))
+  for (const command of options.split("## vinteo-v1")[0].match(/^planstage create .*$/gm))
     assert.ok(run(command.slice(10).split(" ")).strategy);
   assert.equal(api.list().length,4);
   assert.equal(readFileSync(file,"utf8"),config);
@@ -173,4 +173,62 @@ test("Примеры coordinate используют цель, заданную 
   assert.equal(report.assignment.target.ref, "refs/heads/main");
   writeFileSync(join(cwd, "alice.json"), JSON.stringify(report));
   assert.ok(run(bob).warnings.some(w => w.kind === "dependency"));
+});
+
+for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("Четыре явных стратегии Vinteo по "+guide,async()=>{
+  const text=readFileSync(guide,"utf8").split("## vinteo-v1")[1];
+  assert.ok(text);
+  const {cwd,run}=project("vinteo-v1");
+  const file=join(cwd,".planstage/config.yaml");
+  const {parse,stringify}=await import("yaml");
+  const settings=parse(readFileSync(file,"utf8"));
+  const lines=text.match(/^planstage create .*$/gm);
+  assert.equal(lines.length,4);
+  const commands=lines.map(line=>line.slice(10).split(" "));
+  run([...commands[0],"--dry-run"]);
+  for(const command of commands.slice(1)) run([...command,"--dry-run"],2);
+  const expanded=parse(text.match(/```yaml\n([\s\S]*?)```/)[1]);
+  const config=stringify({...settings,...expanded});
+  writeFileSync(file,config);
+  const api=(await installed()).createPlanStage({root:cwd});
+  for(const [index,args] of commands.entries()){
+    const {id,strategy}=run(args);
+    const card=api.status(id);
+    assert.deepEqual(card.strategy,strategy);
+    assert.equal(card.deliveryPolicy.kind,["direct-mr","epic-mr","direct-commit","epic-commit"][index]);
+    assert.equal(card.deliveryPolicy.stageTarget,strategy.epic??"next");
+  }
+  assert.equal(readFileSync(file,"utf8"),config);
+});
+
+test("Защищённые задания CI проверяют закреплённую версию CLI",async()=>{
+  const {parse}=await import("yaml");
+  for(const path of ["integrations/github-actions/check.yml","integrations/gitlab-ci/check.yml"]){
+    const text=readFileSync(join(temp,"node_modules/planstage",path),"utf8");
+    assert.ok(parse(text));
+    assert.ok(text.includes('test "$(planstage --version)" = "'+manifest.version+'"'));
+  }
+});
+
+test("Команды переноса и возврата из migration.md работают на двух областях",async t=>{
+  const {legacy,mapping}=await import("../helpers/legacy-delivery.mjs");
+  const {root,git}=legacy(t);
+  const guide=readFileSync("docs/migration.md","utf8");
+  const values={MAP:join(temp,"migration.json")};
+  const run=mode=>{
+    const command=guide.split("\n").find(s=>s.startsWith('"$PF" migrate-delivery ') && s.includes(mode));
+    assert.ok(command,mode);
+    const args=command.split(" ").slice(1).map(word=>word.replace(/^"\$(\w+)"$/,(_,key)=>values[key]));
+    return JSON.parse(execFileSync(process.execPath,[join(temp,"node_modules/planstage/bin/planstage.mjs"),...args],{cwd:root,encoding:"utf8"}));
+  };
+  writeFileSync(values.MAP,JSON.stringify(mapping(run("--inventory"))));
+  const preview=run('--map "$MAP" --dry-run');
+  assert.equal(git("status","--short"),"");
+  values.DIGEST=preview.previewDigest;
+  values.REPORT=run("--apply").report;
+  assert.equal(values.REPORT,preview.report);
+  assert.ok(git("status","--short"));
+  values.RESTORE=run('--restore "$REPORT" --dry-run').previewDigest;
+  assert.equal(run('--restore "$REPORT" --preview-digest').restored,true);
+  assert.equal(git("status","--short"),"");
 });

@@ -4,7 +4,7 @@ import { catalog, type Issue, type Source, type Storage as CatalogStorage } from
 import { baseline, linkTarget, live } from "../storage/source.mjs";
 import { parseDocument } from "../markdown/parser.mjs";
 
-type Storage = CatalogStorage & Pick<import("../core/lifecycle.js").Project, "portable" | "format">;
+type Storage = CatalogStorage & Pick<import("../core/lifecycle.js").Project, "portable" | "format" | "profile">;
 export function validDate(value: string) {
   const ms = Date.parse(value);
   return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
@@ -57,7 +57,7 @@ export function planLinkIssues(source: LinkSource, path: string, text: string, m
   return issues;
 }
 
-type HeaderCheck = (text: string) => void;
+type HeaderCheck = ((text: string) => void) & { owners?:Storage["owners"] };
 function audit(storage: Storage, source: Source, today: string, checkHeader?: HeaderCheck) {
   const errors: Issue[] = [], warnings: Issue[] = [];
   const found = new Set<string>();
@@ -134,7 +134,7 @@ export function workspace(storage: Storage, { base }: { base?: string } = {},
                           baselineHeader?: (source: Source) => HeaderCheck | undefined) {
   const today = new Date().toISOString().slice(0, 10);
   const prior = base === undefined ? undefined : baseline(storage.root, base);
-  const profile = storage.portable?.profile;
+  const profile = storage.profile ?? storage.portable?.profile;
   const current = profile && ((text: string) => readHeader(text, storage.format, profile.id));
   const result = audit(storage, live(storage.root), today, current);
   const legacy: Issue[] = [];
@@ -142,13 +142,15 @@ export function workspace(storage: Storage, { base }: { base?: string } = {},
     const keys = new Map<string, number>();
     // Новые правила проекта нельзя применять задним числом при поиске прежних ошибок.
     const previous = baselineHeader?.(prior);
-    for (const issue of audit(storage, prior, today, previous).errors) {
+    for (const issue of audit(previous?.owners ? {...storage,owners:previous.owners} : storage, prior, today, previous).errors) {
       const key = JSON.stringify(issue);
       keys.set(key, 1 + (keys.get(key) ?? 0));
     }
     result.errors = result.errors.filter(issue => {
       const key = JSON.stringify(issue), count = keys.get(key);
-      if (!count || issue.code === "DUPLICATE_ID") return true;
+      if (!count || issue.code === "DUPLICATE_ID" || (storage.format.version === 2 &&
+          ["MIGRATION_REQUIRED","INVALID_STRATEGY","INVALID_METADATA","UNSUPPORTED_SCHEMA",
+           "UNSUPPORTED_SCHEMA_VERSION","UNREADABLE_FILE","UNREADABLE_DIRECTORY"].includes(issue.code))) return true;
       keys.set(key, count - 1);
       legacy.push(issue);
       return false;

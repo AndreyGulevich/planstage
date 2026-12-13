@@ -1,4 +1,4 @@
-# Upgrading to the 0.3.2 candidate
+# Upgrading to the 0.4.2 candidate
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -6,7 +6,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.3.2.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.4.2.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -16,10 +16,82 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.3.2`. In the same shell, run the following commands
+Confirm that the version is `0.4.2`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
+## vinteo-v1
+
+See the [consumer acceptance checklist in Russian](vinteo-transition.ru.md).
+
+Version 0.4.2 requires configuration and documents at version 2 throughout this family.
+An old plan produces `MIGRATION_REQUIRED`. A project update cannot convert a catalog.
+Keep old and new tools separate. Finish pending writes and approve the transition plan
+with the old client. Freeze writers and use a clean, complete Git checkout at the agreed
+commit. Preserve all plans, archives, assets, receipts, dependencies, checks and manifests.
+
+```sh
+"$PF" migrate-delivery --inventory --json
+```
+
+Check the returned head and file hashes against the backup. Resolve every blocker.
+Save the owner's reviewed JSON map **outside** the checkout. Set MAP to its absolute
+path. Use the proposed `config` after confirming the target and restrictions. For each
+feature in every scope include one object in `plans` with its exact `id`, `scope`,
+`path`, `revision`, a nonempty `reason` and the chosen `strategy`. For example, a draft
+may use `{"delivery":"mr","target":"next"}`. For previously approved work also supply
+`history` with `plan` (the original approval result SHA), short `target`, `stageTarget`,
+and `stages` listing each delivered stage's `id`, full `sha` and MR number as a string
+in `mr` for MR delivery. Verify project, branch, ordering and tip independently.
+If evidence is insufficient, stop and resolve the history under the old rules.
+Never silently omit an ID. Archive exceptions require separate protected approval.
+
+```sh
+"$PF" migrate-delivery --map "$MAP" --dry-run --json
+```
+
+Review all path pairs, hashes and scope totals. Save `report` as REPORT and
+`previewDigest` as DIGEST. Only apply the owner-approved preview.
+
+```sh
+"$PF" migrate-delivery --map "$MAP" --apply --preview-digest "$DIGEST" --json
+```
+
+Keep the journal and backup private. If interrupted, exclude concurrent access and
+check the lock owner before resuming the exact operation on the same HEAD.
+
+```sh
+"$PF" migrate-delivery --resume "$REPORT" --json
+```
+
+To undo the local conversion before staging or committing, preview the reverse changes.
+Use the reverse preview's `previewDigest` as RESTORE after reviewing them.
+
+```sh
+"$PF" migrate-delivery --restore "$REPORT" --dry-run --json
+"$PF" migrate-delivery --restore "$REPORT" --preview-digest "$RESTORE" --json
+```
+
+After merge use a separate reviewed reverse MR for the complete transition.
+Preserve later work and stop if any delivery cannot be represented by the old client.
+Compare the original hashes before restoring the old tool.
+
+Switch adapters, lockfile, CI and package together. Pass validated settings as
+`config`, protected restrictions as `trusted`, executable callbacks under `hooks`
+and a trusted GitLab client as `provider` to `createPlanStage`. Run doctor and check
+--all. Require fresh approval in target for every open plan, first approval for a
+draft or amendment for approved work. Preserve blocked states and all historical
+evidence. Leave completed and cancelled plans closed. Verify the approved plan in
+the stage destination and require READY before continuing. Validate real GitLab,
+required CI jobs and both scopes separately before enabling a consumer.
+
 ## Managed installations
+
+For portable schemas, installation and skill manifests from 0.3.2 remain readable.
+For an offline upgrade test in the package checkout, set `PLANSTAGE_032_ARCHIVE` and
+`PLANSTAGE_021_ARCHIVE` to the original archives and run
+`PLANSTAGE_ACCEPT_UPGRADE=1 node --test tests/e2e/public-upgrade.test.mjs` after building.
+The original 0.3.2 SHA-256 is `3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b`.
+
 
 1. If a project manifest exists, run `"$PF" update --dry-run --json`.
    Review `dirs`, `files` and `conflicts`. The preview lists paths. Only project

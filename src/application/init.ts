@@ -2,7 +2,7 @@ import { configPath } from "../storage/profiles.mjs";
 import { selectAgents } from "../agents/adapters.js";
 import { stringify } from "yaml";
 import { resolveProject } from "../config/resolve.js";
-import { renderPlan } from "../schemas/document.js";
+import { renderPlan, renderTemplate } from "../schemas/document.js";
 import { rules, type Data, type Language } from "../schemas/registry.js";
 
 export interface InitOptions {
@@ -36,7 +36,8 @@ function initial(options: InitOptions) {
     throw Error("Проверьте провайдера и имя целевой ветки");
   const remote = provider === "gitlab" || provider === "github";
   return {
-    version: 1,
+    version: strict ? 2 : 1,
+    ...(strict && { planDelivery: { allowed: ["direct-mr"], epicMerge: [] } }),
     project: { type, language },
     schema,
     storage: strict
@@ -45,7 +46,7 @@ function initial(options: InitOptions) {
     git: { base: (remote ? "origin/" : "") + branch, target: "refs/heads/" + branch },
     provider: { type: provider },
     workflow: {
-      delivery: delivery.get(provider),
+      ...(!strict && { delivery: delivery.get(provider) }),
       requireFinalAcceptance: true,
       ...(strict && Object.fromEntries(rules.map((key) => [key, true]))),
     },
@@ -63,14 +64,14 @@ export function blueprint(root: string, options: InitOptions, installed: boolean
     en = language === "en";
   const agents = config.agents as string[],
     provider = (config.provider as Data)?.type as string;
-  const strict = profile.id === legacy;
+  const strict = profile.family === legacy;
   selectAgents(agents);
   if (
     !delivery.has(provider) ||
-    delivery.get(provider) !== (config.workflow as Data).delivery
+    (!strict && delivery.get(provider) !== (config.workflow as Data).delivery)
   )
     throw Error("Проверьте agents, provider и workflow.delivery");
-  if (strict && (en || provider !== "gitlab" || !rules.every((key) => (config.workflow as Data)[key])))
+  if (strict && (en || provider !== "gitlab"))
     throw Error("Для vinteo-v1 нужны ru, GitLab и строгая политика поставки");
   const plans = strict ? "docs/exec-plans" : "docs/plans",
     assets = strict ? "docs/feature-assets" : "docs/plan-assets";
@@ -91,7 +92,7 @@ export function blueprint(root: string, options: InitOptions, installed: boolean
     )
   )
     throw Error("Параметры отличаются. Измените " + configPath(root) + " и выполните update --dry-run");
-  const template = renderPlan(
+  const template = strict ? renderTemplate(profile, language) : renderPlan(
     profile,
     { id: "PLAN-20000101-EXAMPLE", title: en ? "Plan title" : "Название плана" },
     language

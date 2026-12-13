@@ -22,6 +22,12 @@ const draft = api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:true });
   execFileSync(process.execPath, ["client.mjs"], { cwd });
   writeFileSync(join(cwd, "client.mts"), client + `
 import type { PlanGraph, CatalogEvidence, PlanStrategy, DeliveryOptions, EpicResult } from "planstage";
+import {migrateDelivery,verifyDeliveryBoundary,type CatalogPlan,type MigrationReport} from "planstage";
+const direct: PlanStrategy={delivery:"mr",target:"next"};
+const catalog: CatalogPlan[]=api.list();
+const destination:string|undefined=catalog[0].deliveryPolicy?.stageTarget;
+const inspectMigration=(root:string):MigrationReport=>migrateDelivery(root,{inventory:true});
+const withHooks=createPlanStage({root:".",hooks:{classify:path=>path.endsWith(".md")?"docs":null}});
 const policy: PlanStrategy = {delivery:"commit",target:"main",epic:"epic/test",epicMerge:"mr"};
 const strategy: PlanStrategy | undefined = api.create({ name:"Demo",slug:"demo",issue:"T",...policy }).strategy;
 const proof: DeliveryOptions = {epicRequest:{number:1,head:"a",base:"b",merged:"c",target:"main"}};

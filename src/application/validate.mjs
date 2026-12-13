@@ -15,7 +15,7 @@ export function diagnostic(message) {
     fix: 'Проверьте исходные поля и повторите validate.',
   };
 }
-export function validate(config, plan, options = {}) {
+export function validate(config, plan, options = {}, verifiedRemovals = new Set()) {
   const { root } = config;
   const { mode, stage: stageId, base = config.base } = options;
   if (
@@ -32,7 +32,7 @@ export function validate(config, plan, options = {}) {
         verifyRemoval: options.verifyRemoval,
         ref: base,
       });
-  errors.push(...contracts.filter((row) => row.status !== 'verified').map(contractProblem));
+  errors.push(...contracts.filter((row) => row.status !== 'verified' && !(row.iid && verifiedRemovals.has(row.iid))).map(contractProblem));
   if (/<!-- (?:source|plan):/.test(plan.text)) {
     try {
       if (rebuild(plan.text, false, config) !== plan.text)

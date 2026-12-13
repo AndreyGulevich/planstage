@@ -3,7 +3,7 @@ import { parseDocument } from "../markdown/parser.mjs";
 import { changeStatus, destinations, type Action, type Options, type Project } from "../core/lifecycle.js";
 import { catalog, type Source } from "../storage/catalog.js";
 import { transfer, type Change } from "../storage/journal.js";
-import { documents, redirect } from "../storage/links.mjs";
+import { documents, redirect, protectedArchive } from "../storage/links.mjs";
 import { revision } from "../markdown/entities.mjs";
 
 import { assemble, assets, members } from "../markdown/directory.js";
@@ -16,7 +16,7 @@ function assertLinks(source: Pick<Source, "read" | "exists">, path: string, text
   if (issue) throw Error("Проверьте ссылку в " + issue.path + " — " + (issue.detail ?? issue.code));
 }
 
-function pointer(text: string, file: string) {
+export function pointer(text: string, file: string) {
   const pattern = "](" + file + ")";
   const lines = text.split(/(?<=\n)/);
   const hits = lines.filter(line => line.includes(pattern));
@@ -50,13 +50,14 @@ export function transition(project: Project, key: string, action: Action, option
   return transfer(project.root, { action, key, reason, revision, to: to ?? null }, dryRun, (view, date) => prepare(view, date), verify);
 }
 
-export function transitionSteps(project: Project, key: string, action: Action, options: Options) {
+export function transitionSteps(project: Project, key: string, action: Action, options: Options, verifiedRemovals = new Set<number>()) {
   const { root } = project;
   const { reason, revision: expected, to } = options;
   if (!key || !Object.hasOwn(destinations, action) || (action === "verify" ? to !== "verifying" : to !== undefined))
     throw Error("Проверьте команду и укажите для verify --to verifying");
   const status = destinations[action];
   function prepare(source: Source, date: string, rollback = false) {
+    const archive = project.portable ? new Set<string>() : protectedArchive(root);
     const all = catalog(project, undefined, undefined, undefined, source);
     const matches = all.filter(({ record: r }) => r.id === key || r.slug === key);
     const found = matches[0];
@@ -79,8 +80,8 @@ export function transitionSteps(project: Project, key: string, action: Action, o
     const reroute = (name:string,body:string) => redirect(name,body,from,path,project,undefined,split);
     let text = changeStatus(project, record, action, reason, date);
     if (move) text = reroute(from,text);
-    if (!project.portable && action === "complete") {
-      const report = validate(project, { ...record, path, text }, { mode: "final", preview: true });
+    if (!project.portable && action === "complete" && !rollback) {
+      const report = validate(project, { ...record, path, text }, { mode: "final", preview: true }, verifiedRemovals);
       if (report.errors.length) throw Error(report.errors.map(e => e.message).join("\n"));
     }
     const afterParts = split ? render(path,text) : new Map([[path,text]]);
@@ -126,6 +127,7 @@ export function transitionSteps(project: Project, key: string, action: Action, o
       pointer(after, file);
       files.push({ path: nextIndex, before: current, after });
       for (const name of documents(root)) {
+        if (archive.has(name)) continue;
         if ([from, path, oldIndex, nextIndex].includes(name)) continue;
         if (split && [from,path].some(p=>name.startsWith(directory(p)+"/"))) continue;
         const body = source.read(name);
@@ -147,6 +149,7 @@ export function transitionSteps(project: Project, key: string, action: Action, o
       };
       assertLinks(projected, path, text, materials);
     }
+    for (const file of files) if (archive.has(file.path)) throw Error("Запись в архив запрещена " + file.path);
     const plan = { id: id!, path, status, revision: revision(text), files: files.filter(f=>f.before!==f.after).map(f => f.path) };
     return { plan, dirs: [...dirs], files };
   }

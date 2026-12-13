@@ -11,6 +11,7 @@ export async function setupCommand(root: string, command: "init" | "update", fla
     options.type ??= (await ask("Проект generic/node/game [generic]")) || undefined;
     options.schema ??= (await ask("Схема [standard]")) || undefined;
     options.language ??= (await ask("Язык ru/en [ru]")) || undefined;
+    if (options.schema === "vinteo-v1") options.branch ??= (await ask("Целевая ветка [next]")) || "next";
     options.provider ??= (await ask("Провайдер local/github/gitlab/manual")) || undefined;
     list ??= (await ask("Агенты codex,claude,cursor,copilot или none [codex]")) || undefined;
   }

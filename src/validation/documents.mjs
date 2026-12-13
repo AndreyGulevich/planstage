@@ -161,7 +161,7 @@ export function validateDocuments(input, storage) {
   if (
     implementation
       ? operation || !stepId
-      : stepId || !['создание', 'корректировка', 'lifecycle'].includes(operation)
+      : stepId || !['создание', 'корректировка', 'первое согласование', 'lifecycle'].includes(operation)
   )
     errors.push('Паспорт — проверьте операцию и ID шага');
   const path =
@@ -177,11 +177,14 @@ export function validateDocuments(input, storage) {
     errors.push('Паспорт — Файл описания должен быть ' + canonical);
   const revision = fields.get('Редакция плана') ?? '';
   const mr = fields.get('MR плана') ?? '';
+  if (operation === 'первое согласование' && mr !== 'Ожидается после открытия')
+    errors.push('Для первого согласования ещё нет MR плана');
+  if (implementation && info.strategy?.delivery === 'commit') errors.push('Этап поставляется коммитом');
   const sha = (implementation ? revision : mr).match(/\b[a-f0-9]{40}\b/)?.[0];
   if (!revision.includes('/' + info.slug + '.md)') && !revision.includes('-' + info.slug + '.md)'))
     errors.push('Паспорт — ссылка на редакцию плана');
   if (
-    operation !== 'создание' &&
+    !['создание','первое согласование'].includes(operation) &&
     (!sha || !/\[!(\d+)\]\(https?:\/\/[^)]+\/merge_requests\/\1\)/.test(mr))
   )
     errors.push('Паспорт — нужна ссылка на слитый MR плана и SHA');
@@ -193,7 +196,7 @@ export function validateDocuments(input, storage) {
   )
     errors.push('Паспорт — сверьте MR и SHA слияния плана');
   // Совпадения пути и SHA недостаточно, ссылки должны вести в исходный проект.
-  if (input.project && operation !== 'создание') {
+  if (input.project && !['создание','первое согласование'].includes(operation)) {
     const project = input.project;
     const number = info.planning.match(/!(\d+)\b/)?.[1];
     const accepted = info.planning.match(/\b[a-f0-9]{40}\b/)?.[0];

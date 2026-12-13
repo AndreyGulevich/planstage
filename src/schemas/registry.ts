@@ -1,12 +1,13 @@
+import { hasLimits, type DeliveryLimits } from "../core/strategy.js";
 import { isAlias, isPair, isScalar, parseDocument, visit } from "yaml";
-import { settingsDir, bundled, localIds, profileFiles, saveSchema, schemaPath } from "../storage/profiles.mjs";
+import { profileRevision, settingsDir, bundled, localIds, profileFiles, saveSchema, schemaPath } from "../storage/profiles.mjs";
 
 import { ProfileError } from "../core/diagnostics.js";
 export { ProfileError };
 export type Data = Record<string, unknown>;
 export type Language = "ru" | "en";
 export interface Section { id: string; required: boolean; ru: string; en: string }
-export interface Profile { id: string; sections: Section[]; workflow: Data }
+export interface Profile { planDelivery?: DeliveryLimits; family?: "vinteo-v1"; revisions?: Record<string, string>; id: string; sections: Section[]; workflow: Data }
 export const record = (v: unknown): v is Data => !!v && typeof v === "object" && !Array.isArray(v);
 export const validId = (v: unknown): v is string =>
   typeof v === "string" && /^[a-z][a-z0-9-]{0,62}$/.test(v) && !(v in Object.prototype);
@@ -32,6 +33,8 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
   const seen = new Set<string>();
   const sections = new Map<string, Section>();
   const workflow: Data = {};
+  let limits: DeliveryLimits | undefined;
+  const revisions: Record<string,string> = {};
   function inherit(name: unknown, from: string, field: string) {
     if (!validId(name) || seen.has(name) || seen.size >= 24) throw new ProfileError(field, from, "Недопустимое имя, цикл или глубина схемы");
     seen.add(name);
@@ -40,10 +43,24 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
     const raw = builtin ? bundled(name) : files.read(file);
     if (raw === undefined) throw new ProfileError(field, from, "Схема не найдена");
     const data = yaml(raw, file);
-    for (const key of Object.keys(data)) if (!["version", "extends", "sections", "workflow"].includes(key)) throw new ProfileError(key, file);
+    revisions[file] = profileRevision(raw);
+    for (const key of Object.keys(data)) if (!["version", "extends", "sections", "workflow", "planDelivery"].includes(key)) throw new ProfileError(key, file);
     if (data.version !== 1) throw new ProfileError("version", file);
     if (!builtin || "extends" in data) inherit(data.extends, file, "extends");
+    if ("planDelivery" in data) {
+      const current = data.planDelivery;
+      if (!seen.has("vinteo-v1") || !hasLimits(current)) throw new ProfileError("planDelivery", file);
+      if (limits) {
+        const allowed = limits.allowed.filter(key => current.allowed.includes(key));
+        const epicMerge = allowed.some(key => key.startsWith("epic-"))
+          ? limits.epicMerge.filter(key => current.epicMerge.includes(key)) : [];
+        limits = {allowed, epicMerge};
+        if (!hasLimits(limits)) throw new ProfileError("planDelivery", file);
+      } else limits = current;
+    }
     if (!record(data.sections)) throw new ProfileError("sections", file);
+    if (!builtin && seen.has("vinteo-v1") && Object.keys(data.sections).length)
+      throw new ProfileError("sections", file, "Структура 24 разделов vinteo-v1 фиксирована");
     for (const [key, value] of Object.entries(data.sections)) {
       const prefix = "sections." + key;
       if (!validId(key) || !record(value)) throw new ProfileError(prefix, file);
@@ -63,7 +80,11 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
     }
   }
   inherit(id, files.config, "schema");
-  return { profile: { id, sections: [...sections.values()], workflow }, portable: !seen.has("vinteo-v1") };
+  const portable = !seen.has("vinteo-v1");
+  const profile: Profile = { id, sections: [...sections.values()], workflow, revisions };
+  if (limits) profile.planDelivery = limits;
+  if (!portable) profile.family = "vinteo-v1";
+  return { profile, portable };
 }
 export const rules = ["requirePlanApproval", "requirePlanMerge", "requireStageMerge", "requireSuccessfulCI", "requireFinalAcceptance"];
 export function listSchemas(root: string): string[] {

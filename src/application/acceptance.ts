@@ -19,6 +19,7 @@ export interface AcceptanceReport {
   checkIssues: Awaited<ReturnType<typeof deliverySnapshot>>["checkIssues"];
   inputDigest: string;
   epic?: import("./epic.js").EpicResult;
+  strategy?: import("../core/strategy.js").PlanStrategy;
   progress: DeliveryReport["progress"];
 }
 
@@ -31,6 +32,18 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   const { validStatus, record } = describe(doc.path, doc.text, "", state);
   const reasons = new Set<string>();
   const open = new Set<string>();
+  const snapshot = await deliverySnapshot(project,config,provider,doc,evidence,current,true,operation);
+  // verifyVinteo уже сверил удаления с Git и обеими выдачами GitLab.
+  // Передаём дальше только номера из общего успешного снимка этой редакции.
+  const verifiedRemovals = new Set<number>();
+  if (!portable && snapshot.report.status === "READY") {
+    for (const fact of snapshot.facts) {
+      if (!fact || typeof fact !== "object" || Array.isArray(fact) || !Array.isArray(fact.deletions)) continue;
+      for (const row of fact.deletions)
+        if (row && typeof row === "object" && !Array.isArray(row) && typeof row.iid === "number")
+          verifiedRemovals.add(row.iid);
+    }
+  }
   if (!validStatus || !allowed(record.status, "completed")) reasons.add("INVALID_STATUS");
   if (portable) {
     const result = portable.parse(doc.text);
@@ -40,13 +53,12 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
       if (diagnostic.entityId?.startsWith("CHECK-")) open.add(diagnostic.entityId);
     }
   } else {
-    const { errors, pending } = validate(project, doc, { mode:"final", preview:true });
+    const { errors, pending } = validate(project, doc, { mode:"final", preview:true },verifiedRemovals);
     for (const issue of [...errors, ...pending]) {
       reasons.add("FINAL_VALIDATION");
       if (issue.id?.startsWith("CHECK-")) open.add(issue.id);
     }
   }
-  const snapshot = await deliverySnapshot(project,config,provider,doc,evidence,current,true,operation);
   if (portable) {
     const materials = source.read(doc.path)?.startsWith(marker) ? assets(project.root, source, doc.path) : [];
     for (const issue of planLinkIssues(source, doc.path, doc.text, materials)) reasons.add(issue.code);
@@ -69,7 +81,8 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
     }
   }
   const requiredChecks = [...new Set([...steps.flatMap(s => s.checks),...unassigned])];
-  const acceptance: AcceptanceReport = { id, revision, inputDigest, progress, checkIssues,
+  const strategy = !portable ? project.parse?.(doc.text).plan?.strategy : undefined;
+  const acceptance: AcceptanceReport = { ...(strategy && {strategy}), id, revision, inputDigest, progress, checkIssues,
     ...(epic && {epic}), status:blocked ? "BLOCKED" : epic?.status ?? report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
-  return { ...snapshot, acceptance };
+  return { ...snapshot, acceptance, verifiedRemovals };
 }

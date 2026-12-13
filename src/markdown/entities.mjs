@@ -158,7 +158,7 @@ const subtitles = [
   'Критерии завершения этапа',
 ];
 const subkeys = ['', 'scope', '', 'solution', 'implementation', 'tests', '', 'completion'];
-function render(id, v, branch) {
+function render(id, v, branch, commit) {
   const kind = id.split('-')[0],
     [, required, header] = schema[kind];
   if (header)
@@ -171,7 +171,7 @@ function render(id, v, branch) {
     ]);
   const title = (kind === 'CHECK' ? '#### ' : '### ') + id + ' — ' + cell(v.title);
   const lines = [title];
-  if (kind === 'ST') v = { merge: 'Ожидается после слияния', ...v };
+  if (kind === 'ST' && !commit) v = { merge: 'Ожидается после слияния', ...v };
   if (kind === 'CHECK') v = { evidence: 'Ожидается после проверки', ...v };
   const fields = Object.entries(labels)
     .filter(
@@ -192,8 +192,8 @@ function render(id, v, branch) {
         String.fromCharCode(96) +
         ', ' +
         v.status +
-        '. MR ' +
-        (v.mr ?? 'ожидается после открытия') +
+        (commit ? '. Коммит ' : '. MR ') +
+        (v.mr ?? (commit ? 'ожидается после поставки' : 'ожидается после открытия')) +
         '.',
       'Оценка ' +
         amount(sum) +
@@ -278,9 +278,9 @@ function parse(id, body) {
     const [, parent, deps] = fields[1].match(/Родитель — (.+?)\. Зависимости — (.*)\./);
     if (parent !== 'нет') value.parent = parent;
     value.dependencies = split(deps);
-    const [, status, mr] = fields[1].match(/Ветка .*?, (.+?)\. MR (.*)\./);
+    const [, status, mr] = fields[1].match(/Ветка .*?, (.+?)\. (?:MR|Коммит) (.*)\./);
     value.status = status;
-    if (mr !== 'ожидается после открытия') value.mr = mr;
+    if (!['ожидается после открытия','ожидается после поставки'].includes(mr)) value.mr = mr;
     const fact = fields[1].match(/Факт \+(\d+)\/−(\d+)/);
     if (fact) value.fact = { added: +fact[1], deleted: +fact[2] };
     value.chains = rows(fields[1]).slice(1);
@@ -375,6 +375,11 @@ export function edit(plan, kind, key, input, stage = 'codex/stage-{slug}-{stage}
     value = { ...old, ...input };
   if (kind === 'ST') {
     value.status ??= 'Pending';
+    if (value.status === 'Committed' && (!local || !/^[a-f0-9]{40}$/.test(value.mr)))
+      throw Error('Для Committed нужен полный SHA коммита');
+    if (local && value.status === 'Merged') throw Error('Для коммита нужен статус Committed');
+    if (['Committed','Merged'].includes(old?.status) && Object.keys(input).some(k => JSON.stringify(old[k]) !== JSON.stringify(input[k])))
+      throw Error('Сохраните историю поставленного шага');
     value.dependencies ??= [];
     if (
       !(local && value.status === 'Committed') &&
@@ -439,20 +444,20 @@ export function edit(plan, kind, key, input, stage = 'codex/stage-{slug}-{stage}
   const id =
     key ?? prefix + String(Math.max(0, ...numbers) + 1).padStart(prefix.endsWith('.') ? 1 : 2, '0');
   const branch = stage.replaceAll('{slug}', plan.slug).replaceAll('{stage}', id);
-  const content = render(id, value, branch);
+  const content = render(id, value, branch, local);
   if (!key)
     for (const [k, v] of records)
-      if (k.startsWith(prefix) && v.parent === value.parent && render(id, v, branch) === content)
+      if (k.startsWith(prefix) && v.parent === value.parent && render(id, v, branch, local) === content)
         return { text, entityId: k };
   const block = '<!-- source:' + id + ' -->\n' + content + '\n<!-- /source -->';
   const at = blocks(text).get(id);
-  if (at && render(id, old, branch) !== at.content)
+  if (at && render(id, old, branch, local) !== at.content)
     throw Error('Ручные изменения карточки ' + id + '. Сверьте формат перед записью.');
   const next = at
     ? text.slice(0, at.from) + lines(text, block) + text.slice(at.to)
     : insert(text, kind === 'ST' && value.status === 'Group' ? 17 : n, block);
   const parsed = sources(next).get(id);
-  if (!parsed || render(id, parsed, branch) !== content)
+  if (!parsed || render(id, parsed, branch, local) !== content)
     throw Error('Неоднозначная разметка ' + id);
   const size = kind === 'ST' ? cost(value) : null;
   return {

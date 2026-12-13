@@ -6,6 +6,7 @@ import { describe } from "../storage/catalog.js";
 import { ids, inspectPlan } from "../validation/plan.mjs";
 import { validDate } from "../validation/workspace.js";
 import { deliverySnapshot as delivery } from "./evidence.js";
+import { deliveryPolicy } from "../core/strategy.js";
 import { decision, evaluateEligibility } from "../core/eligibility.js";
 import { snapshotDigest, type JsonValue } from "../core/delivery.js";
 import { startPolicy } from "../config/resolve.js";
@@ -54,7 +55,7 @@ export function review(doc: Input[3], status: string) {
 
 export function graphModel(project: Project, doc: Input[3]) {
   const { text } = doc;
-  const { plan, diagnostics } = project.portable?.parse(text) ?? parsePlan(text, project.format, legacyProfile);
+  const { plan, diagnostics } = project.parse?.(text) ?? project.portable?.parse(text) ?? parsePlan(text, project.format, legacyProfile);
   if (!plan || plan.id !== doc.id || diagnostics.length || !plan.stages.length)
     throw Error("Проверьте структуру плана и зависимости этапов");
   const { id, status, stages } = plan;
@@ -74,7 +75,7 @@ export async function decisionsFor(project: Project, config: Input[1], provider:
   const { report, inputDigest, guard } = await delivery(project, config, provider, doc, options).catch(() => {
     throw Error("Проверьте доказательства и перечитайте редакцию плана");
   });
-  if (plan.strategy) config = project.portable!.policy(plan);
+  if (plan.strategy) config = project.policy!(plan);
   const results = evaluateEligibility(plan,doc.revision,report,String(config.workflow?.delivery ?? "mr"));
   const policy = startPolicy(config, !!project.portable);
   const verified = new Map<string,ReturnType<typeof finish>>();
@@ -82,15 +83,15 @@ export async function decisionsFor(project: Project, config: Input[1], provider:
     const result = results.get(stage)!;
     result.status = decision(result.reasons);
     const data: JsonValue = JSON.parse(JSON.stringify({id:plan.id,inputDigest,result,facts}));
-    return {id:plan.id,...result,...(plan.strategy && {strategy:plan.strategy}),eligibilityDigest:snapshotDigest(data)};
+    return {id:plan.id,...result,...(plan.strategy && {strategy:plan.strategy,deliveryPolicy:deliveryPolicy(plan.strategy)}),eligibilityDigest:snapshotDigest(data)};
   }
   for (const [stage, result] of results) {
     if (only && stage !== only) continue;
     let facts;
     if (policy) result.reasons.push({code:policy,status:"UNKNOWN",path:[stage]});
-    if (info && !project.local && result.action !== "closed") {
+    if (info && result.action !== "closed") {
       const response =
-        await readiness(project,doc,{stage},provider);
+        await readiness(project,doc,{stage,evidence:options},provider);
       facts = response;
       if (response.readiness !== "READY")
         result.reasons.push({code:"READINESS",status:response.readiness==="BLOCKED"?"BLOCKED":"UNKNOWN",path:[stage]});
@@ -126,7 +127,7 @@ export async function graph(project: Project, config: Input[1], provider: Input[
   const unverifiedChecks = checks.filter(c => !c.verified).map(c => c.id);
   const openChecks: string[] = info ? [...new Set<string>(info.openChecks.filter(c => c !== undefined))] : unverifiedChecks;
   return {
-    id, status, revision, ...(plan.strategy && {strategy:plan.strategy}), review: review(doc, status), nodes, edges: dependencies(active),
+    id, status, revision, ...(plan.strategy && {strategy:plan.strategy,deliveryPolicy:deliveryPolicy(plan.strategy)}), review: review(doc, status), nodes, edges: dependencies(active),
     checks, openChecks, unverifiedChecks, progress: report.progress, delivery: report.status,
     history: {
       retired: stages.filter(s => s.status === "Retired").map(entry),

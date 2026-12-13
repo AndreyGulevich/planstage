@@ -1,3 +1,6 @@
+import { settingsDir } from "./profiles.mjs";
+import { safe, stat } from "../config/roots.mjs";
+import { read, fingerprint } from "./transactions.mjs";
 import { blocks } from "../markdown/entities.mjs";
 import { rebuild } from "../markdown/derived.mjs";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -55,4 +58,30 @@ export function redirect(path, text, from, to, config = undefined, mapUrl = unde
     text = rebuild(text, false, config);
   }
   return text;
+}
+
+// Реестр создаётся только утверждённым переходом. Исходные относительные
+// ссылки архива разрешаются в дереве на прежнем SHA, их нельзя переписывать.
+export function protectedArchive(root) {
+  const protectedPaths=new Set();
+  const file=settingsDir(root)+"/delivery-archives.json";
+  const info=stat(safe(root,file));
+  const tracked=git(root,["ls-tree","-z","HEAD","--",":(literal)"+file]);
+  if (!tracked.length && !info) return protectedPaths;
+  if (!info?.isFile() || info.size>1024*1024) throw Error("Проверьте реестр архивов "+file);
+  const raw=read(root,file);
+  if (tracked.length && git(root,["cat-file","blob","HEAD:"+file]).toString()!==raw)
+    throw Error("Изменился реестр архивов "+file);
+  const data=JSON.parse(raw);
+  if (data.format!==1 || !Array.isArray(data.archives)) throw Error("Проверьте реестр архивов "+file);
+  for (const archive of data.archives) {
+    const files=[...archive.files,{to:archive.index,sha256:archive.indexDigest}];
+    for (const {to,sha256} of files) {
+      const info=stat(safe(root,to));
+      if (!info?.isFile() || info.size>16*1024*1024 || !/^[a-f0-9]{64}$/.test(sha256) || fingerprint(root,to)!==sha256)
+        throw Error("Изменился архив "+to);
+      protectedPaths.add(to);
+    }
+  }
+  return protectedPaths;
 }

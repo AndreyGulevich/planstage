@@ -336,3 +336,11 @@ test("Установленный CLI перепроверяет MR через я
   const context=invoke("context",id,choice.next,"--revision",choice.revision,"--eligibility-digest",choice.eligibilityDigest);
   assert.equal(context.status,"READY");
 });
+
+test("Установленный архив ведёт четыре плана Vinteo через один API до протокола",async()=>{
+  const {demonstrate}=await import("../../examples/delivery/vinteo.mjs");
+  const {installed}=await import("../helpers/scenario.mjs");
+  const {cwd:root,git}=project("vinteo-v1");
+  const completed=await demonstrate({root,git,library:await installed()});
+  assert.equal(completed.length,4);
+});

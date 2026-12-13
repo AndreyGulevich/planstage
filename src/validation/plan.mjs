@@ -1,3 +1,4 @@
+import { readHeader } from "../core/diagnostics.js";
 import { empty, markdown, parseDocument, passport } from '../markdown/parser.mjs';
 import { planTitles, rows, sectionsOf } from '../markdown/sections.mjs';
 import { passed } from '../markdown/entities.mjs';
@@ -14,7 +15,7 @@ export function evidence(text, checks) {
   );
 }
 export function isSdk(text) {
-  const header = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? '';
+  const header = text.replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? '';
   return /^scope: execution-plans$/m.test(header);
 }
 
@@ -133,12 +134,12 @@ function sum(steps) {
   );
 }
 
-function checkTotals(body, totals, missing) {
+function checkTotals(body, totals, missing, commit) {
   const table = new Map(rows(body).map(([key, value]) => [key, value]));
   const labels = [
     'Этапы верхнего уровня',
     'Подэтапы',
-    'MR реализации',
+    commit ? 'Коммиты реализации' : 'MR реализации',
     'Добавления логики',
     'Удаления логики',
     'Общий объём логики',
@@ -150,8 +151,10 @@ function checkTotals(body, totals, missing) {
         missing.push('Раздел 17 — ' + name + ' должно быть ' + values[i]);
   } else {
     const text = body.replace(/один/gi, '1');
-    const counts = text.match(/(\d+) этап\p{L}*,\s*(\d+) подэтап\p{L}*,\s*(\d+) MR реализации/u);
-    const numbers = [...(counts?.slice(1).map(Number) ?? []), ...(amounts(text)[0] ?? [])];
+    const counts = text.match(/(\d+) этап\p{L}*,\s*(\d+) подэтап\p{L}*,\s*(\d+) (MR|коммит(?:а|ов)?) реализации/u);
+    if (counts && (counts[4] === 'MR') === Boolean(commit))
+      missing.push('Раздел 17 — сверьте способ поставки в итогах');
+    const numbers = [...(counts?.slice(1,4).map(Number) ?? []), ...(amounts(text)[0] ?? [])];
     if (values.some((n, i) => n !== numbers[i]))
       missing.push('Раздел 17 — итоги без групп и снятых шагов должны быть ' + values.join(', '));
   }
@@ -255,7 +258,7 @@ function roadmap(parts, mode, stageId, errors, missing, stageBranch, local) {
     });
   }
   const totals = totalsFor([...steps.values()]);
-  checkTotals(parts[17], totals, missing);
+  checkTotals(parts[17], totals, missing, local);
   if (!totals.mrs) missing.push('Раздел 17 — нужны самостоятельные этапы');
   const mergedMRs = new Set();
   const visited = new Set();
@@ -364,6 +367,10 @@ function roadmap(parts, mode, stageId, errors, missing, stageBranch, local) {
     step.fact = fact;
     const committed = local && status === 'Committed';
     const merged = status === 'Merged';
+    if (committed && (!/^[a-f0-9]{40}$/.test(mr) || !header.includes("Коммит " + mr + ".")))
+      errors.push(prefix + ' — нужен полный SHA коммита в карточке и таблице');
+    if (committed && mergedMRs.has(mr)) errors.push(prefix + ' — повтор SHA');
+    if (committed) mergedMRs.add(mr);
     if (local && merged) errors.push(prefix + ' — нужен локальный коммит');
     if (merged) {
       const number = mr?.match(/!\d+/)?.[0];
@@ -479,7 +486,7 @@ function trace(parts, steps, chains, errors, missing) {
       !ids(registry.get(im)?.at(-1) ?? '').includes(st)
     )
       missing.push(label + ' — проверьте ID и связи');
-    if (step?.status === 'Merged' && mr !== step.mr) missing.push(label + ' — сверьте MR');
+    if (['Merged','Committed'].includes(step?.status) && mr !== step.mr) missing.push(label + ' — сверьте MR или SHA');
     row.slice(0, 6).forEach((key) => covered.add(key));
   }
   for (const id of registry.keys())
@@ -504,17 +511,18 @@ function trace(parts, steps, chains, errors, missing) {
 
 /**
  * @param {{ plan: string, mode?: string, stageId?: string, checkContracts?: boolean }} input
- * @param {{ branch?: string, stage?: string, local?: object }} [options]
+ * @param {{ branch?: string, stage?: string, format?: import("../core/diagnostics.js").FormatOptions, local?: object }} [options]
  */
 export function inspectPlan(
   { plan, mode = 'review', stageId = undefined, checkContracts = false },
-  { branch = 'codex/plan-{slug}', stage = 'codex/stage-{slug}-{stage}', local } = {},
+  { branch = 'codex/plan-{slug}', stage = 'codex/stage-{slug}-{stage}', local, format } = {},
 ) {
   const errors = [],
     pending = [];
   const missing = mode === 'draft' ? pending : errors;
   if (!['draft', 'review', 'stage', 'final'].includes(mode))
     errors.push('Неизвестный режим проверки');
+  const strategy = format?.version === 2 ? readHeader(plan,format).strategy : undefined;
   const sections = markdown(plan);
   const parts = sectionsOf(sections, planTitles, errors, missing);
   const sdk = isSdk(plan);
@@ -553,7 +561,7 @@ export function inspectPlan(
     errors,
     missing,
     stage,
-    local,
+    strategy ? strategy.delivery === "commit" : local,
   );
   const screens = cards(parts[7], 'UI', 7, []);
   for (const step of steps.values()) {
@@ -651,6 +659,7 @@ export function inspectPlan(
     openChecks: criteria.filter((m) => m[1] === ' ').map((m) => m[2]),
     hasUI,
     planning,
+    strategy,
     sdk,
   };
 }
@@ -663,11 +672,11 @@ export function validatePlan(input) {
 export function confirmed(info, id) {
   const step = info.steps.get(id);
   return (
-    step?.status === 'Merged' &&
+    step?.status === (info.strategy?.delivery === 'commit' ? 'Committed' : 'Merged') &&
     step.fact &&
     ![...info.pending, ...info.errors].some(
       (m) =>
-        ids(m, 'ST').includes(id) && /слияния|факт|доказательств|ветку и статус|повтор MR/.test(m),
+        ids(m, 'ST').includes(id) && /слияния|факт|доказательств|ветку и статус|повтор MR|SHA|коммит/.test(m),
     )
   );
 }

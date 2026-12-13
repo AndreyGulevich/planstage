@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
 import { planCommand, planHelp, runPlan } from "../dist/cli/plans.mjs";
 import { setupCommand } from "../dist/cli/setup.js";
@@ -16,6 +18,8 @@ const help = [
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
   "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
   "planstage init | update [--interactive | --non-interactive] [--dry-run] [--revision SHA256] [--json]",
+  "planstage verify-delivery-boundary --project URL --mr NUMBER --base SHA --head SHA --approval FILE --old-package FILE --old-package-digest SHA256 [--json]",
+  "planstage migrate-delivery (--inventory | --map FILE --dry-run | --map FILE --apply --preview-digest SHA256 | --resume REPORT | --restore REPORT (--dry-run | --preview-digest SHA256)) [--json]",
   "planstage migrate ID (--to directory|single | --restore SHA256) [--dry-run] [--revision SHA256] [--json]",
   "planstage agent list [--json]",
   "planstage agent install|update [--agents codex,claude,cursor,copilot] [--client-version VERSION]",
@@ -42,6 +46,8 @@ const help = [
   "      --json     Вывести ответ в формате JSON",
 ].join("\n");
 
+const boundary = command === "verify-delivery-boundary";
+const migration = command === "migrate-delivery";
 const agent = command === "agent";
 const setup = command === "init" || command === "update";
 const history = command === "contracts" || command === "overlaps";
@@ -64,12 +70,12 @@ if (planCommand(command)) {
     else console.error(message);
     process.exitCode = 2;
   }
-} else if (command === "migrate" || agent || setup || history || remote || command === "schema" || command === "config" || audit || move || completion || proof || coordinate) {
+} else if (boundary || migration || command === "migrate" || agent || setup || history || remote || command === "schema" || command === "config" || audit || move || completion || proof || coordinate) {
   try {
     const root = process.cwd();
     const string = { type: "string" };
     const flag = { type: "boolean" };
-    const options = command === "migrate" ? {to:string, restore:string, revision:string, "dry-run":flag} : agent ? {
+    const options = boundary ? {project:string,mr:string,base:string,head:string,approval:string,"old-package":string,"old-package-digest":string} : migration ? {inventory:flag,map:string,apply:flag,"dry-run":flag,"preview-digest":string,resume:string,restore:string} : command === "migrate" ? {to:string, restore:string, revision:string, "dry-run":flag} : agent ? {
       agents:string, "client-version":string, revision:string, "dry-run":flag
     } : setup ? {
       interactive: flag, "non-interactive": flag, "dry-run": flag, revision: string,
@@ -88,7 +94,18 @@ if (planCommand(command)) {
     const proofApi = () => createPlanStage({ root, provider: values.project === undefined ? undefined :
       createGitlabProvider({ project: values.project }) });
     let result;
-    if (command === "migrate" && positionals.length === 1)
+    if (boundary && !positionals.length) {
+      const {project,mr,base,head,approval,"old-package":oldPackage,"old-package-digest":oldPackageDigest} = values;
+      if (!Object.keys(options).every(k=>values[k]) || !/^[1-9]\d*$/.test(mr)) throw Error(help);
+      result = verifyDeliveryBoundary(root,{project,mr:Number(mr),base,head,approval:JSON.parse(readFileSync(approval,"utf8")),oldPackage,oldPackageDigest});
+      if (result.status && result.status !== "READY") process.exitCode = result.status === "BLOCKED" ? 1 : 2;
+    } else if (migration && !positionals.length) {
+      const {inventory, map, apply, resume, restore, "dry-run":dryRun, "preview-digest":previewDigest} = values;
+      if ([inventory,map,resume,restore].filter(Boolean).length !== 1 || (map && !dryRun && !apply) ||
+          (restore && !dryRun && !previewDigest)) throw Error(help);
+      result = migrateDelivery(root,{inventory,map:map && JSON.parse(readFileSync(map,"utf8")),apply,dryRun,previewDigest,resume,restore});
+      if (result.errors?.length || result.blockers?.length) process.exitCode = 1;
+    } else if (command === "migrate" && positionals.length === 1)
       result = createPlanStage({root}).migrate(action, {...values, dryRun:values["dry-run"]});
     else if (agent) {
       if (positionals.length !== 1) throw Error(help);

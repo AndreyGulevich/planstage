@@ -14,10 +14,12 @@ const sections = { 6: 'US', 8: 'FR', 9: 'NFR', 15: 'CHECK', 17: 'ST', 18: 'ST' }
 const ordered = (values) =>
   [...new Set(values)].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 
-export function snapshotPlans(root, ref, config = {}) {
+export function snapshotPlans(root, ref, config = {}, baselineHeader) {
   requireRoot(root);
   const sha = resolveCommit(root, ref);
-  const folders = [...roots(root, config).owners.values()].map(({ dir }) => dir + '/');
+  let source;
+  const check = baselineHeader?.(source = baseline(root,sha));
+  const folders = [...(check?.owners ?? roots(root, config).owners).values()].map(({ dir }) => dir + '/');
   const tree = git(root, [
     'ls-tree',
     '-rz',
@@ -27,7 +29,6 @@ export function snapshotPlans(root, ref, config = {}) {
   ]);
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const plans = [];
-  let source;
   for (const entry of decoder.decode(tree).split('\0')) {
     if (!entry) continue;
     const split = entry.indexOf('\t');
@@ -51,6 +52,7 @@ export function snapshotPlans(root, ref, config = {}) {
       parts[0].body + '\n' + (parts.find((p) => p.title.startsWith('1. '))?.body ?? ''),
     );
     if (fields.get('Вид плана') !== 'feature') continue;
+    check?.(text);
     const state = (fields.get('Статус') ?? fields.get('Состояние работы') ?? match[1])
       .split(/\s+/)[0]
       .replace(/[.,;:]+$/, '');
@@ -295,10 +297,10 @@ export function diffDescription({ changes, stageCompositionChanged, linksChanged
   );
 }
 
-export function planDiff(root, key, { from, to }, config) {
+export function planDiff(root, key, { from, to }, config, baselineHeader) {
   if (!from || !to) throw Error('Нужны --from и --to');
-  const a = snapshotPlans(root, from, config),
-    b = snapshotPlans(root, to, config);
+  const a = snapshotPlans(root, from, config, baselineHeader),
+    b = snapshotPlans(root, to, config, baselineHeader);
   const matches = ordered(
     [...a.plans, ...b.plans].filter((p) => p.id === key || p.slug === key).map((p) => p.id),
   );

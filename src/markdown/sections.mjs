@@ -105,7 +105,7 @@ export function selection(source, key, { links = false } = {}) {
   };
   if (links) {
     const matrix = markdown(source).find(
-      (part) => part.title === planTitles[18],
+      (part) => part.title === planTitles[18] || part.title === translated[18],
     );
     result.links = rows(matrix?.body ?? "").filter((row) =>
       row.some((cell) => ids.includes(cell)),

@@ -21,7 +21,7 @@ export interface DeliveryProvider {
   type: "github" | "gitlab";
   project: string;
   branchHead?(branch: string): Promise<string>;
-  inspect(request: ChangeRequest, verify: boolean): Promise<Change>;
+  inspect(request: ChangeRequest, verify: boolean, strictApproval?: boolean): Promise<Change>;
 }
 export type ChangeResult = {
   status: Status;
@@ -34,6 +34,7 @@ export type ChangeResult = {
 };
 type Workspace = {
   planStrategy?: boolean;
+  vinteo?: boolean;
   root: string;
   config: { git?: Data; workflow?: Data; provider?: Data; size?: Data; schema?: string };
 };
@@ -70,7 +71,7 @@ export async function inspectChange(
         if (ref) check(sha(ref) ? ref === base : branch(ref) === target, "Другая цель проекта");
     }
     const input = Object.freeze({ number, target, head, base, merged });
-    const change = await provider.inspect(input, verify);
+    const change = await provider.inspect(input, verify, workspace?.vinteo);
     const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
     if (
       !id(change.projectId) || !sha(change.start) ||
@@ -107,7 +108,7 @@ export async function inspectChange(
         result.reason = "Превышен размер изменения";
       }
     }
-    const again = await provider.inspect(input, verify);
+    const again = await provider.inspect(input, verify, workspace?.vinteo);
     if (digest(again) !== original)
       return {status:workspace?.planStrategy ? "UNKNOWN" : "BLOCKED", verified:false, reason:"Изменились данные поставки"};
     return result;

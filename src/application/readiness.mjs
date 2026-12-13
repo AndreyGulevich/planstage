@@ -1,10 +1,11 @@
-import { currentPlan, historicalPlan } from '../markdown/directory.js';
+import { currentPlan } from '../markdown/directory.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
-import { git, requireRoot, resolveCommit } from '../git/snapshot.mjs';
-import { fieldsOf } from '../validation/documents.mjs';
-import { amounts, inspectPlan } from '../validation/plan.mjs';
-import { agreement } from '../validation/snapshot.mjs';
+import { git, requireRoot, resolveCommit, resolveBranch } from '../git/snapshot.mjs';
+import { activePath, approvalHistory, commitOrder, historicalApproval, stageHistory } from './vinteo-proof.mjs';
+import { confirmed, inspectPlan } from '../validation/plan.mjs';
+import { measureChanges } from '../git/size.mjs';
+import { witness } from '../providers/manual.js';
 import {
   contractProject,
   inspectContractLinks,
@@ -12,8 +13,9 @@ import {
 } from '../validation/contracts.mjs';
 import { Blocked, requireEvidence as check } from '../providers/gitlab.mjs';
 import { read } from '../storage/transactions.mjs';
-import { markdown } from '../markdown/parser.mjs';
+import { markdown, rows } from '../markdown/parser.mjs';
 import { revision } from '../markdown/entities.mjs';
+import { agreement } from '../validation/snapshot.mjs';
 import { card } from './views.mjs';
 
 export function reference(text, stage, source, project) {
@@ -28,7 +30,8 @@ function dependencies(info, step, found = new Set()) {
   for (const id of step.deps) {
     if (found.has(id)) continue;
     const dep = info.steps.get(id);
-    check(dep?.status === 'Merged', 'Нет записи о слиянии зависимости ' + id + '.');
+    check(dep?.status === (info.strategy.delivery === 'commit' ? 'Committed' : 'Merged'),
+      'Нет записи о поставке зависимости ' + id + '.');
     found.add(id);
     dependencies(info, dep, found);
   }
@@ -48,43 +51,6 @@ function checkout(root, base, path) {
     mergeBase: text(root, 'merge-base', '--all', baseSha, head),
     revision: revision(currentPlan(root, path)),
   };
-}
-function history(root, dir, refs, plan, info, { baseSha, head }) {
-  for (const { stage, sha } of refs) {
-    const file = dir + 'mr/' + stage + '.md';
-    const revisions = text(root, 'log', '--format=%H', baseSha, '--', ':(literal)' + file).split(
-      '\n',
-    );
-    const body = (rev) => git(root, ['cat-file', 'blob', rev + ':' + file]).toString();
-    function metadata(rev) {
-      const errors = [];
-      const header = markdown(body(rev)).find((section) => section.title === 'Паспорт');
-      const fields = fieldsOf(header?.body ?? '', errors);
-      check(!errors.length && fields.get('ID плана') === plan.id, 'Другой план в описании MR.');
-      return fields;
-    }
-    if (stage === 'plan') {
-      const latest = revisions.find((rev) => metadata(rev).get('Операция') !== 'lifecycle');
-      check(
-        latest === sha && ['создание', 'корректировка'].includes(metadata(sha).get('Операция')),
-        'Устаревшая редакция плана.',
-      );
-    } else {
-      const data = metadata(sha);
-      const [, fact] = amounts(data.get('Оценка') ?? '');
-      check(
-        revisions[0] === sha &&
-          data.get('ID шага') === stage &&
-          body(sha) === body(head) &&
-          body(sha) === read(root, file),
-        'Подмена описания зависимости.',
-      );
-      check(
-        fact && equal(fact, info.steps.get(stage).fact),
-        'Размер зависимости не совпадает с MR.',
-      );
-    }
-  }
 }
 function mockups(root, dir, plan, info, stage, ref, { baseSha, head, project }) {
   const prefix = dir + 'mockups/';
@@ -118,121 +84,214 @@ function mockups(root, dir, plan, info, stage, ref, { baseSha, head, project }) 
           'Макет отсутствует в слитом плане.',
         );
   check(
-    !text(root, 'status', '--porcelain', '--untracked-files=all', '--', ':(literal)' + prefix),
+    !text(root, 'status', '--porcelain', '--untracked-files=all', '--', ':(literal)' + prefix.slice(0,-1)),
     'Локальные макеты изменены.',
   );
 }
 
+export function stageHeader(info,id) {
+  return card(info.parts[18],id).split('#### 18.2.')[0].replace(/^- Проверенная редакция — .*$/gm,'');
+}
+function stageReference(info, id, source, project) {
+  const step = info.steps.get(id);
+  const header = stageHeader(info,id);
+  check(confirmed(info,id),'Не подтверждена карточка этапа '+id);
+  if (info.strategy.delivery === 'commit') {
+    const sha = step.mr?.replace(/^`([a-f0-9]+)`$/, '$1');
+    check(/^[a-f0-9]{40}$/.test(sha) && header.includes(sha),'Нет SHA коммита этапа.');
+    return {sha,stage:id};
+  }
+  check(header.match(/\b[a-f0-9]{40}\b/g)?.length === 1,'Неоднозначный SHA слияния.');
+  const item = reference(header,id,source,project);
+  check(step.mr?.match(/!(\d+)/)?.[1] === String(item.iid),'Разные MR зависимости.');
+  return item;
+}
+
+function logs(root, input, plan, step, sha) {
+  const records = (typeof input === 'string' ? JSON.parse(read(root,input)) : input)?.records ?? [];
+  const source = step.status === 'Committed' ? 'commit' : 'gitlab';
+  check(step.checks?.length,'Нет обязательных CHECK этапа.');
+  return step.checks.map(checkId => {
+    const entries = records.filter(r=>r?.plan === plan.id && r.revision === plan.revision &&
+      r.stage === step.id && r.check === checkId && r.source === source);
+    check(entries.length === 1 && entries[0].input === sha && witness(root,entries[0]),
+      'Нет однозначного подтверждения '+checkId);
+    return {stage:step.id,check:checkId,sha,digest:entries[0].digest};
+  });
+}
+
+// Для поставленного этапа восстанавливаем согласование, предшествовавшее
+// поставке. Каждую ссылку берём из слитой корректировки и проверяем отдельно.
+function previousApproval(snapshot, id, ref, project) {
+  const {approvedInfo,operation,link}=snapshot;
+  if (operation!=='корректировка' ||
+      !['Committed','Merged'].includes(approvedInfo.steps.get(id)?.status)) return;
+  const previous=reference(approvedInfo.planning,'plan',ref.source,project);
+  check(link==='[!'+previous.iid+']('+project+'/-/merge_requests/'+previous.iid+'), SHA '+previous.sha,
+    'Другая ссылка на предыдущее согласование.');
+  return previous;
+}
+
+function stageAgreement(info,id) {
+  const step=info.steps.get(id);
+  check(step?.checks?.length,'Нет проверок прежнего этапа.');
+  const section=info.sections.find(s=>s.title.startsWith('18. '));
+  const body=card(agreement([section],true)[0],id);
+  check(body,'Нет согласованной карточки этапа.');
+  const {title,deps,added,deleted,total,checks}=step;
+  const registry=rows(info.parts[15]).filter(([key])=>checks.includes(key)).map(row=>row.slice(0,-1));
+  const criteria=[...info.parts[15].matchAll(/^- \[[ xX]\] (CHECK-\d+):[ \t]*(.*)$/gm)]
+    .filter(([,key])=>checks.includes(key)).map(([,key,value])=>[key,value]);
+  return {title,deps,added,deleted,total,checks,body,registry,criteria};
+}
+
+// Одни и те же ограничения действуют при запуске, зачёте поставки и приёмке.
+export async function verifyVinteo(storage, plan, info, provider, options) {
+  const {root} = storage;
+  const {stage,delivered,final,evidence} = options;
+  const {strategy} = info;
+  const parsed = storage.parse(plan.text);
+  check(parsed.plan?.id === plan.id && !parsed.diagnostics.length,'Нарушена структура плана.');
+  const {deliveryPolicy:{target,stageTarget}} = storage.policy({schemaVersion:2,strategy});
+  const project = contractProject(root);
+  requireRoot(root,true);
+  if (!project || provider?.type !== 'gitlab' || !provider.capture) throw Error();
+  check(project === provider.project,'Другой проект origin.');
+  if (text(root,'rev-parse','--is-shallow-repository') !== 'false') throw Error();
+  const commit = strategy.delivery === 'commit';
+  const base = (commit ? 'refs/heads/' : 'refs/remotes/origin/') + stageTarget;
+  for (const supplied of [options.targetBranch,options['target-branch']])
+    check(supplied === undefined || supplied === stageTarget,'Другая ветка этапов.');
+  if (options.base !== undefined)
+    check(options.base === base || options.base === (commit ? stageTarget : 'origin/'+stageTarget),
+      'Другая база этапа.');
+  const local = () => {
+    const baseSha = resolveBranch(root,base);
+    return delivered ? {baseSha,project:contractProject(root)} : checkout(root,base,plan.path);
+  };
+  const initial = local();
+  const {baseSha,head} = initial;
+  if (!delivered) check(initial.mergeBase === baseSha,'Ветка работы не включает базу этапа.');
+  const name = template => template.replaceAll('{slug}',plan.slug);
+  const ref = reference(info.planning,'plan',name(storage.branch),project);
+  const deps = dependencies(info,info.steps.get(stage));
+  if (delivered) deps.add(stage);
+  const items = new Map();
+  const unique = new Set([ref.sha]);
+  for (const id of deps) {
+    const item = stageReference(info,id,name(storage.stage).replaceAll('{stage}',id),project);
+    check(!unique.has(item.sha),'Повтор свидетельства поставки.');
+    unique.add(item.sha);
+    items.set(id,item);
+  }
+  const refs = [ref,...(commit ? [] : items.values())];
+  check(new Set(refs.map(r=>r.iid)).size === refs.length,'Повтор MR.');
+  const rows = inspectContractLinks(root,info.contracts,{ref:baseSha});
+  const planPath = activePath(plan.path);
+  const capture = (requests=refs) => provider.capture({
+    target:stageTarget, strategy, final, refs:requests, planPath,
+    removals:rows.map(r=>r.iid).filter(Boolean),
+  });
+  const first = await capture();
+  const {targetSha,planTargetSha,projectId,sources} = first;
+  if (!projectId || !sources?.[0]?.approvers?.length || sources.length !== refs.length ||
+      sources.some((s,i)=>s.mergedSha !== refs[i].sha || s.stage !== refs[i].stage ||
+        s.target !== (i ? stageTarget : target) || s.source !== refs[i].source ||
+        s.pipeline?.sha !== s.headSha || s.pipeline?.status !== 'success' || !s.pipeline.id)) throw Error();
+  check(baseSha === targetSha,'База шага расходится с целью GitLab.');
+  const dir = storage.owners.get(plan.scope).assets+'/'+plan.slug+'/';
+  const current=approvalHistory(storage,plan,info,first,dir);
+  const {prior,targetPlan,transition}=current;
+  const verifyTransitions=[current.verifyTransition];
+  check(prior.contracts.every(row=>info.contracts.some(item=>equal(item,row))),
+    'Изменена ссылка на принятый контракт.');
+  if (!delivered) for (const snapshot of [targetPlan,prior]) {
+    const status = snapshot.steps.get(stage)?.status;
+    check(snapshot.status === 'active' && (status === info.steps.get(stage).status || status === 'Pending'),
+      'Шаг недоступен в цели.');
+  }
+  verifyDeliveryContracts(root,rows,baseSha,first.deletions);
+  const history = [], measurements = [];
+  const verifyLogs = () => [...items].flatMap(([id,item])=>logs(root,evidence,plan,info.steps.get(id),item.sha));
+  const checks = verifyLogs();
+  for (const [id,item] of items) {
+    const step = info.steps.get(id);
+    if (['Merged','Committed'].includes(prior.steps.get(id)?.status))
+      check(card(prior.parts[18],id) === card(info.parts[18],id),'Подмена истории зависимости.');
+    let approval = ref;
+    let snapshot=current;
+    const visited=new Set([ref.sha]);
+    while (true) {
+      const saved=snapshot.transition?.history?.[id];
+      if (saved) check(saved.stageSha===item.sha && equal(saved.dependencies,step.deps),'Другая история этапа.');
+      const previous=saved ? {...ref,sha:saved.sha,iid:saved.iid} : previousApproval(snapshot,id,ref,project);
+      if (!previous) break;
+      approval=previous;
+      check(!visited.has(approval.sha),'Повтор согласования плана.');
+      visited.add(approval.sha);
+      const historical = await capture([approval]);
+      check(historical.targetSha === targetSha && historical.projectId === projectId &&
+        historical.planTargetSha === planTargetSha,'Изменилась цель прежней редакции.');
+      const source=historical.sources?.[0];
+      if (!source?.approvers?.length || source.mergedSha!==approval.sha ||
+          source.target!==target || source.source!==ref.source || source.pipeline?.status!=='success' ||
+          source.pipeline.sha!==source.headSha || !source.pipeline.id) throw Error();
+      if (saved) historicalApproval(root,plan,historical,dir,snapshot.base);
+      const options=saved ? {branch:storage.branch,stage:storage.stage} : storage;
+      let old;
+      try { old=inspectPlan({plan:historical.planText,mode:'draft'},options); }
+      catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
+      check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
+        (saved || equal(old.strategy,strategy)) && equal(stageAgreement(old,id),stageAgreement(info,id)),
+        'Не подтверждена прежняя редакция.');
+      if (!equal(historical,await capture([approval]))) throw Error();
+      history.push({id,source:historical.sources[0],revision:revision(historical.planText)});
+      if (saved) break;
+      // До следующей корректировки действовало прежнее согласование.
+      snapshot=approvalHistory(storage,plan,old,historical,dir,snapshot.base);
+      verifyTransitions.push(snapshot.verifyTransition);
+    }
+    const required = [approval.sha,...step.deps.map(dep=>items.get(dep).sha)];
+    const source = sources.find(s=>s.stage === id);
+    const before = commit ? commitOrder(root,item.sha,targetSha,required)
+      : stageHistory(root,plan,step,dir,source,targetSha,head,required,approval,project);
+    const range = commit ? {base:before,head:item.sha} : {base:source.baseSha,head:source.headSha};
+    const measurement = measureChanges({cwd:root,...range},{
+      analyzer:'git',warning:Math.min(storage.size.limit ?? 400,350),...storage.size,
+    });
+    const {added,deleted,total,status} = measurement;
+    check(status !== 'fail' && equal([added,deleted,total],step.fact),
+      'Фактический объём поставки не совпадает с карточкой этапа.');
+    measurements.push({stage:id,...range,added,deleted,total});
+  }
+  mockups(root,dir,plan,info,stage,ref.sha,delivered?{...initial,head:baseSha}:initial);
+  const second = await capture();
+  storage.checkRules();
+  if (!verifyTransitions.every(verify=>verify()) || !equal(first,second) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
+      (!delivered && initial.revision !== plan.revision)) throw Error();
+  return {project,projectId,target,stageTarget,targetSha,planTargetSha,baseSha,sources,
+    approvedRevision:revision(first.planText),deletions:first.deletions,checks,history,measurements,
+    ...(transition && {transitionRevision:transition.revision,sourceRevision:transition.sourceRevision})};
+}
+
 export async function readiness(storage, plan, options, provider) {
-  const { root } = storage;
-  const { stage, base = storage.base ?? 'HEAD' } = options;
+  const {stage} = options;
   if (!stage || !plan.feature) throw Error('Укажите план функции и --stage ST-ID.');
-  const inspect = (body) =>
-    inspectPlan({ plan: body, mode: 'draft', checkContracts: true }, storage);
-  const info = inspect(plan.text);
+  const info = inspectPlan({plan:plan.text,mode:'draft',checkContracts:true},storage);
   const step = info.steps.get(stage);
-  if (!step) throw Error('Неизвестный шаг ' + stage);
-  const result = { plan: plan.id, stage, revision: plan.revision, sources: [], reasons: [] };
+  if (!step) throw Error('Неизвестный шаг '+stage);
+  const result = {plan:plan.id,stage,revision:plan.revision,sources:[],reasons:[]};
   try {
-    check(
-      info.status === 'active' &&
-        ['Pending', 'In progress', 'InProgress', 'Review'].includes(step.status),
-      'План или шаг вне доступного состояния.',
-    );
-    check(!info.errors.length && info.slug === plan.slug, 'Нарушена структура плана.');
-    const deps = dependencies(info, step);
-    const local = checkout(root, base, plan.path);
-    const { baseSha, project } = local;
-    if (!project || !provider) throw Error();
-    check(project === provider.project, 'Другой проект origin.');
-    const fullName =
-      base === 'HEAD'
-        ? ''
-        : text(root, 'rev-parse', '--verify', '--symbolic-full-name', '--end-of-options', base);
-    const branch = fullName.match(/^refs\/(?:heads\/|remotes\/origin\/)(.+)$/)?.[1];
-    const target = options.targetBranch ?? options['target-branch'] ?? branch;
-    if (!target) throw Error();
-    check(!branch || branch === target, 'Целевая ветка расходится с базой.');
-    Object.assign(result, { baseSha, target });
-    const name = (template) => template.replaceAll('{slug}', plan.slug);
-    const ref = reference(info.planning, 'plan', name(storage.branch), project);
-    const refs = [ref];
-    for (const id of deps) {
-      const header = card(info.parts[18], id).split('#### 18.2.')[0];
-      const source = name(storage.stage).replaceAll('{stage}', id);
-      const item = reference(header, id, source, project);
-      check(
-        info.steps.get(id).mr.match(/!(\d+)/)?.[1] === String(item.iid),
-        'Разные MR зависимости.',
-      );
-      refs.push(item);
-    }
-    const rows = inspectContractLinks(root, info.contracts, { ref: baseSha });
-    const capture = () =>
-      provider.capture({
-        target,
-        refs,
-        planPath: plan.path,
-        removals: rows.map((r) => r.iid).filter(Boolean),
-      });
-    const first = await capture();
-    const { targetSha, sources } = first;
-    check(
-      baseSha === targetSha && local.mergeBase === targetSha,
-      'База шага расходится с целью GitLab.',
-    );
-    const agreed = agreement(info.sections, true);
-    const blob = (sha) => historicalPlan(root, plan.path, sha, git(root, ['cat-file', 'blob', sha + ':' + plan.path]).toString());
-    for (const item of refs)
-      check(
-        text(root, 'merge-base', item.sha, baseSha) === item.sha,
-        'Слияние отсутствует в истории.',
-      );
-    check(first.planText === blob(ref.sha), 'Другая редакция слитого плана.');
-    const prior = inspect(blob(baseSha));
-    check(
-      prior.contracts.every((row) => info.contracts.some((item) => equal(item, row))),
-      'Изменена ссылка на принятый контракт.',
-    );
-    for (const id of deps)
-      if (prior.steps.get(id)?.status === 'Merged')
-        check(
-          card(prior.parts[18], id) === card(info.parts[18], id),
-          'Подмена истории зависимости.',
-        );
-    for (const snapshot of [prior, inspect(first.planText)]) {
-      check(
-        snapshot.planId === plan.id &&
-          !snapshot.errors.length &&
-          snapshot.status === 'active' &&
-          equal(agreement(snapshot.sections, true), agreed),
-        'Согласованная часть плана отличается.',
-      );
-    }
-    check(
-      prior.steps.get(stage)?.status === step.status ||
-        prior.steps.get(stage)?.status === 'Pending',
-      'Шаг недоступен в цели.',
-    );
-    verifyDeliveryContracts(root, rows, baseSha, first.deletions);
-    const dir = storage.owners.get(plan.scope).assets + '/' + plan.slug + '/';
-    history(root, dir, refs, plan, info, local);
-    const second = await capture();
-    if (
-      !equal(first, second) ||
-      !equal(local, checkout(root, base, plan.path)) ||
-      local.revision !== plan.revision
-    )
-      throw Error();
-    mockups(root, dir, plan, info, stage, ref.sha, local);
-    return { ...result, readiness: 'READY', targetSha, sources };
+    check(info.status === 'active' && ['Pending','In progress','InProgress','Review'].includes(step.status),
+      'План или шаг вне доступного состояния.');
+    check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
+    const facts = await verifyVinteo(storage,plan,info,provider,{
+      stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,
+      'target-branch':options['target-branch'],
+    });
+    return {...result,...facts,readiness:'READY'};
   } catch (error) {
-    if (error instanceof Blocked)
-      return { ...result, readiness: 'BLOCKED', reasons: [error.message] };
-    return {
-      ...result,
-      readiness: 'UNKNOWN',
-      reasons: ['Полноту и актуальность сведений GitLab и Git подтвердить не удалось.'],
-    };
+    if (error instanceof Blocked) return {...result,readiness:'BLOCKED',reasons:[error.message]};
+    return {...result,readiness:'UNKNOWN',reasons:['Полноту и актуальность сведений GitLab и Git подтвердить не удалось.']};
   }
 }

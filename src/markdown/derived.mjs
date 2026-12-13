@@ -1,10 +1,12 @@
+import { readHeader } from "../core/diagnostics.js";
 import { blocks, cost, flag, insert, lines, revision, sources, table } from './entities.mjs';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { markdown } from './parser.mjs';
 import { confirmed, ids, inspectPlan, isSdk } from '../validation/plan.mjs';
 const links = (v, kind) => ids(v.links?.join(' '), kind).join(', ') || '{{связи}}';
 const deps = (v) => v.dependencies.join(', ') || 'Нет';
-function generated(records, merged) {
+function generated(records, merged, commit) {
+  const column = commit ? 'SHA' : 'MR';
   const of = (kind) =>
     [...records]
       .filter(([id]) => id.startsWith(kind + '-'))
@@ -47,7 +49,7 @@ function generated(records, merged) {
   if (steps.length || of('CHECK').length)
     result.set(
       2,
-      'Подтверждено слияний ' +
+      (commit ? 'Подтверждено коммитов ' : 'Подтверждено слияний ') +
         merged +
         ' из ' +
         leaves.length +
@@ -64,7 +66,7 @@ function generated(records, merged) {
       d = 0;
     for (const [id, v] of steps) {
       const { added, deleted } = cost(v),
-        mr = v.status === 'Group' ? 'Нет' : (v.mr ?? 'Ожидается после открытия');
+        mr = v.status === 'Group' ? 'Нет' : (v.mr ?? (commit ? 'После коммита' : 'Ожидается после открытия'));
       road.push([id, v.title, deps(v), added, deleted, added + deleted, mr, v.status]);
       if (['Group', 'Retired'].includes(v.status)) continue;
       a += added;
@@ -79,6 +81,8 @@ function generated(records, merged) {
     }
     if (files.length) result.set(12, table('Файл|Действие|Этап|+|−', files));
     const children = active.filter(([, v]) => v.parent).length;
+    const form = new Intl.PluralRules('ru').select(leaves.length);
+    const unit = form === 'one' ? 'коммит' : form === 'few' ? 'коммита' : 'коммитов';
     const fence = String.fromCharCode(96).repeat(3);
     result.set(
       17,
@@ -89,25 +93,25 @@ function generated(records, merged) {
           children +
           ' подэтапов, ' +
           leaves.length +
-          ' MR реализации, +' +
+          (commit ? ' ' + unit : ' MR') + ' реализации, +' +
           a +
           '/−' +
           d +
           ' = ' +
           (a + d) +
           ' строк.',
-        table('ID|Результат|Зависимости|+|−|Всего|MR|Статус', road),
+        table('ID|Результат|Зависимости|+|−|Всего|' + column + '|Статус', road),
         [fence + 'mermaid', 'flowchart LR', ...graph, fence].join('\n'),
       ].join('\n\n'),
     );
     if (matrix.length)
-      result.set(19, table('Impact|Сценарий|Требование|Интерфейс|Этап|Тест|MR', matrix));
+      result.set(19, table('Impact|Сценарий|Требование|Интерфейс|Этап|Тест|' + column, matrix));
   }
   return result;
 }
-function build(text, authorEdit, merged) {
+function build(text, authorEdit, merged, commit) {
   const all = blocks(text);
-  const expected = authorEdit ? new Map() : generated(sources(text), merged);
+  const expected = authorEdit ? new Map() : generated(sources(text), merged, commit);
   if (isSdk(text)) {
     const parts = markdown(text);
     const body = (n) => parts.find((p) => p.title.startsWith(n + '. '))?.body ?? '';
@@ -154,9 +158,11 @@ function build(text, authorEdit, merged) {
 
 // Сначала пересобираем карту, затем считаем по ней подтверждённые слияния.
 export function rebuild(text, authorEdit = false, config) {
-  const initial = build(text, authorEdit, 0);
-  if (authorEdit || !initial.includes('Merged')) return initial;
+  const commit = config?.format?.version === 2
+    ? readHeader(text, config.format).strategy.delivery === "commit" : !!config?.local;
+  const initial = build(text, authorEdit, 0, commit);
+  if (authorEdit || !/(?:Merged|Committed)/.test(initial)) return initial;
   const info = inspectPlan({ plan: initial, mode: 'draft' }, config);
   const count = [...info.steps.keys()].filter((id) => confirmed(info, id)).length;
-  return count ? build(initial, false, count) : initial;
+  return count ? build(initial, false, count, commit) : initial;
 }

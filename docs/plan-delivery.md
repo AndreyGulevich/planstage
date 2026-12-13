@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-PlanStage 0.3.2 supports four workflows in one project. Use GitLab MRs into main as the v1 default and enable the three explicit v2 options. The combined demo covers the v2 options. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
+Portable schemas in PlanStage 0.4.2 support four workflows in one project. Use GitLab MRs into main as the v1 default and enable the three explicit v2 options. The combined demo covers the v2 options. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |
@@ -11,14 +11,14 @@ PlanStage 0.3.2 supports four workflows in one project. Use GitLab MRs into main
 | Several developers need review and CI per stage | One MR into epic/team | Also verify the final MR into main. Requires GitLab access |
 | One series of changes needs a single review | One commit on epic/solo | Git verifies ancestry in main. Select mr for squash |
 
-[Choose the document schema](schemas.md) once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. Keep the existing GitLab workflow for vinteo-v1 and its descendants.
+[Choose the document schema](schemas.md) once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. See [vinteo-v1](#vinteo-v1) for the mandatory strategy format.
 
 ## Review the plan first
 
 Run [the standalone example](../examples/delivery/reviewed-plan.mjs) with `node examples/delivery/reviewed-plan.mjs` after building. It uses real local Git branches and simulated GitLab approvals and CI. See the [Russian walkthrough](reviewed-plan.ru.md) for all commands.
 
 1. Initialize a new project with `--schema standard --provider gitlab --branch main`. Keep `git.base: origin/main`, `git.target: refs/heads/main`, `provider.type: gitlab` and `workflow.delivery: mr`. You may add the block below for v2. Changing defaults affects existing v1 plans.
-2. Fetch main, branch from origin/main and run `planstage create --name Labels --slug labels --issue DEMO-4 --base origin/main`. Omit the strategy flags. Version 0.3.2 requires an epic for explicit `--delivery mr`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
+2. Fetch main, branch from origin/main and run `planstage create --name Labels --slug labels --issue DEMO-4 --base origin/main`. Omit the strategy flags. A portable schema requires an epic for explicit `--delivery mr`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
 3. Run `planstage change check` on !10 before merging and again with `--merged` afterwards. Verify the source, the approved document and its presence on main in trusted CI. Require READY. Portable schemas do not bind this MR to `next --verified`. Enabling `requirePlanApproval` or `requirePlanMerge` there leaves approval unknown.
 4. Branch ST-01 from the updated main. Merge !11 into main after review and CI. Record !11 as Merged and verify CHECK-01 against its integration SHA. Require `next --verified` to allow ST-02. Repeat for !12 from fresh main.
 5. Refresh the target SHA for both MRs and regenerate evidence for the final document. Only !11 and !12 belong in `mergeRequests`. Use [acceptance and complete](#resume-and-close) without `epicRequest`. For protected main, submit the receipt and document move in a separate administrative MR !13.
@@ -128,3 +128,31 @@ BLOCKED indicates missing proof or a confirmed mismatch. Check stage statuses, b
 ## Trust boundaries
 
 A plan cannot override mandatory rules. Explicit `trusted.provider.type: local` also forbids remote integration. A project default of local allows a final MR with the permitted strategy and a trusted provider. Protect configuration and compare plan IDs, versions and strategies against approved revisions in trusted CI. Call [checkStrategies(root, approved, trusted)](../examples/delivery/check-strategy.mjs) with `{[id]: {schemaVersion, strategy}}` for all approved feature plans. Omit strategy on v1. Use trusted copies of the package, script and approved list. Approve new IDs and strategy changes separately. `planstage ci` checks an individual MR.
+
+## vinteo-v1
+
+In a new Git project run `planstage init --non-interactive --schema vinteo-v1 --agents none`.
+Fetch the configured target so `origin/next` resolves. For an existing installation follow the [catalog migration](migration.md#vinteo-v1) first.
+
+The default policy allows only the first command below. Always supply the short target and delivery mode. An epic also requires its branch and an explicit integration method. The plan MR always targets next. The stage destination is `deliveryPolicy.stageTarget`. Inspect the saved `strategy` and effective `planDelivery` separately in `status`.
+
+To try all four choices in an isolated project, replace the two top-level sections below in the generated configuration. In a working project, expanding permissions needs separate approval. Commit delivery requires removing both stage merge and CI requirements from the policy. Inherited obligations still apply. Keep GitLab and the plan approval, merge and acceptance requirements.
+
+```yaml
+workflow:
+  requirePlanApproval: true
+  requirePlanMerge: true
+  requireFinalAcceptance: true
+planDelivery:
+  allowed: [direct-mr, epic-mr, direct-commit, epic-commit]
+  epicMerge: [mr, git]
+```
+
+```sh
+planstage create --name Search --slug search --issue DEMO-1 --delivery mr --target next
+planstage create --name Cards --slug cards --issue DEMO-2 --delivery mr --target next --epic epic/cards --epic-merge mr
+planstage create --name Labels --slug labels --issue DEMO-3 --delivery commit --target next
+planstage create --name Index --slug index --issue DEMO-4 --delivery commit --target next --epic epic/index --epic-merge git
+```
+
+Every stage inherits the strategy. For MR delivery record Merged, the MR number and integration SHA. For Committed record a full regular commit SHA. Check approval and dependency order before each stage. The catalog is local. Require READY from a trusted readiness check before work. UNKNOWN stops work. Keep the epic until acceptance confirms its current tip via Git ancestry or the merged integration MR. Use MR for squash. Never use `none`.

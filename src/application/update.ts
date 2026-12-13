@@ -1,6 +1,6 @@
 import { version } from "../index.mjs";
 import { lines, revision } from "../markdown/entities.mjs";
-import { read } from "../storage/transactions.mjs";
+import { withSetupLock, read } from "../storage/transactions.mjs";
 import { apply, missing } from "../storage/setup.mjs";
 import { record } from "../schemas/registry.js";
 import { settingsDir } from "../storage/profiles.mjs";
@@ -15,6 +15,9 @@ export function ownership(raw: string | null, file: string, agent?: string): Rec
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.4.1" &&
+    data?.version !== "0.4.0" &&
+    data?.version !== "0.3.2" &&
     data?.version !== "0.3.1" &&
     data?.version !== "0.3.0" &&
     data?.version !== "0.2.1" &&
@@ -49,6 +52,10 @@ function difference(before: string, after: string) {
 }
 
 function setup(root: string, command: "init" | "update", options: InitOptions, settings: Settings) {
+  return withSetupLock(root, (directory: string) => prepareSetup(directory, command, options, settings));
+}
+
+function prepareSetup(root: string, command: "init" | "update", options: InitOptions, settings: Settings) {
   const inputs = new Map<string, string | null>();
   function load(path: string): string | null {
     const text = read(root, path);

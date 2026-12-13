@@ -163,11 +163,11 @@ function evidenceFile(cwd, head, planPath, url) {
   return { url, path, status: /^100(?:644|755) blob /.test(entry) ? 'present' : 'missing' };
 }
 
-export function planReview(root, plan, options) {
+export function planReview(root, plan, options, storage) {
   const { stage } = options;
   // Парсер Markdown отбрасывает BOM до расчёта позиций. Для revision нужны исходные байты.
   const text = plan.text.replace(/^\uFEFF/, '');
-  const { parts, steps, sections } = inspectPlan({ plan: text, mode: 'draft' });
+  const { parts, steps, sections } = inspectPlan({ plan: text, mode: 'draft' }, storage);
   const step = steps.get(stage);
   if (!step || ['Group', 'Retired'].includes(step.status))
     throw Error('Укажите --stage с ID отдельного действующего шага.');

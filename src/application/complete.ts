@@ -1,3 +1,7 @@
+import { marker } from "../markdown/render.js";
+import { redirect } from "../storage/links.mjs";
+import { validStrategy, type PlanStrategy } from "../core/strategy.js";
+import { readHeader } from "../core/diagnostics.js";
 import { acceptanceSnapshot, type AcceptanceReport } from "./acceptance.js";
 import { transitionSteps } from "./transition.js";
 import { snapshotDigest, type DeliveryOptions, type Status } from "../core/delivery.js";
@@ -38,7 +42,7 @@ function proof(snapshot: Snapshot) {
 }
 
 type Body = ReturnType<typeof proof> & {
-  version: 1; rulesVersion: 1; id: string; sourceRevision: string; resultRevision: string;
+  version: 1 | 2; rulesVersion: 1 | 2; scope?: string; strategy?: PlanStrategy; id: string; sourceRevision: string; resultRevision: string;
   date: string; reason: string; files: ReturnType<typeof manifest>;
 };
 export type Receipt = Body & { observedAt: string; previewDigest: string; checksum: string };
@@ -53,7 +57,8 @@ function parseReceipt(text: string, path: string, id: string, resultRevision: st
   const receipt: Receipt = JSON.parse(text);
   const { checksum, ...signed } = receipt;
   const { observedAt, previewDigest, ...body } = signed;
-  if (body.version !== 1 || body.rulesVersion !== 1 || body.id !== id || body.resultRevision !== resultRevision ||
+  if ((body.version !== 1 && body.version !== 2) || body.rulesVersion !== body.version ||
+      (body.version === 2 && (!body.scope || !validStrategy(body.strategy,true))) || body.id !== id || body.resultRevision !== resultRevision ||
       !valid(body.sourceRevision) || !valid(body.inputDigest) || !body.checks.length ||
       new Date(observedAt).toISOString() !== observedAt || hash(signed) !== checksum || preview(body,path) !== previewDigest)
     throw Error("Проверьте протокол приёмки " + path);
@@ -73,6 +78,8 @@ export function receipt(project: Project, doc: Inputs[3] & { scope:string; statu
   const text = read(project.root,path);
   if (!text) throw Error("Нет протокола приёмки для этой редакции. Укажите SHA-256 закрытия из " + path.slice(0,path.lastIndexOf("/")));
   const record = parseReceipt(text,path,id,revision);
+  if (project.format.version === 2 && (record.version !== 2 || record.scope !== scope))
+    throw Error("Нет протокола приёмки формата 2 для этой области");
   const matchesCurrent = revision === currentRevision;
   return { id, revision, currentRevision, matchesCurrent, path, receipt:record, historical:true,
     limitations:[matchesCurrent ? "Протокол соответствует текущей редакции закрытого плана." :
@@ -114,7 +121,7 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     if (!dryRun) throw Error("Приёмка не подтверждена, повторите просмотр");
     return { id:key, status, acceptance, revision:null, files:[] };
   }
-  const { prepare, verify } = transitionSteps(project, key, "complete", { revision:expected, reason });
+  const { prepare, verify } = transitionSteps(project, key, "complete", { revision:expected, reason }, snapshot.verifiedRemovals);
   let changes: Change[] = [];
   const checks = { saved, rollback:!!saved?.rollback, guard(token?:string) {
     if (token) account(changes,token);
@@ -129,7 +136,10 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     if (prior && (status !== "READY" || prior.inputDigest !== acceptance.inputDigest)) checks.rollback = true;
     const { inputDigest, position, facts, rulesDigest, checks:accepted } =
       checks.rollback && prior ? prior : proof(snapshot);
-    const body: Body = { version:1, rulesVersion:1, id:key, sourceRevision:expected, resultRevision:plan.revision,
+    const format = project.format.version === 2
+      ? {version:2, rulesVersion:2, scope:doc.scope, strategy:readHeader(doc.text,project.format).strategy} as const
+      : {version:1, rulesVersion:1} as const;
+    const body: Body = { ...format, id:key, sourceRevision:expected, resultRevision:plan.revision,
       inputDigest, position, facts, rulesDigest, checks:accepted, date, reason, files:manifest(files) };
     const digest = preview(body,path);
     if (!dryRun && digest !== previewDigest) throw Error("Изменились входы или previewDigest, повторите просмотр");
@@ -145,4 +155,37 @@ export async function complete(project: Project, config: Inputs[1], provider: In
   }
   const plan = transfer(root,params,dryRun,build,verify,checks);
   return { ...plan, status, acceptance };
+}
+
+// Защищённый CI независимо повторяет complete --dry-run на исходной редакции.
+// Значение из ветки MR не может служить подтверждением собственного протокола.
+type ClosureDoc = { id:string; text:string; path:string };
+export function verifyClosure(project: Project & {hooks?:import("../index.js").PlanStageOptions["hooks"]},
+                              scope:string, old:ClosureDoc, next:ClosureDoc, strategy:PlanStrategy,
+                              before:Map<string,string>, after:Map<string,string>, paths:string[], canonical?:string) {
+  const id = next.id, sourceRevision = revision(old.text), resultRevision = revision(next.text);
+  const path = receiptPath(project,scope,id,resultRevision);
+  const text = after.get(path);
+  if (!text || before.has(path) || !paths.includes(path)) throw Error("Нет нового протокола " + path);
+  const record = parseReceipt(text,path,id,resultRevision);
+  const filesToCheck: Change[] = paths.filter(p => p !== path).map(p => ({
+    path:p, before:before.get(p) ?? null, after:after.get(p) ?? null,
+    binary: !/\.md$/i.test(p) && [old.path,next.path].some(doc => p.startsWith(doc.slice(0,-3)+"/assets/"))
+  }));
+  // При переносе complete перенаправляет ссылки. Позже описание заменяется
+  // паспортом lifecycle, который проверяется отдельно по правилам MR.
+  const description = canonical && before.get(canonical);
+  if (canonical && description) {
+    const updated = redirect(canonical,description,old.path,next.path,project,undefined,
+      before.get(old.path)?.startsWith(marker));
+    if (updated !== description) filesToCheck.push({path:canonical,before:description,after:updated});
+  }
+  const files = manifest(filesToCheck);
+  const changed = record.files.filter(f => f.before !== f.after);
+  if (old.id !== id || record.version !== 2 || record.scope !== scope ||
+      record.sourceRevision !== sourceRevision || hash(record.strategy) !== hash(strategy) ||
+      hash(changed) !== hash(files) ||
+      project.hooks?.closure?.({id,scope,sourceRevision,resultRevision}) !== record.previewDigest)
+    throw Error("Не подтверждены состав или факты закрытия " + id);
+  return path;
 }

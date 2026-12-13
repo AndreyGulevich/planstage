@@ -102,7 +102,7 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
 
     if (!entity && typeof input !== 'string') throw Error('Укажите текст раздела');
     const patch = entity
-      ? edit(plan, entity, id, input, storage.stage, storage.local)
+      ? edit(plan, entity, id, input, storage.stage, strategy?.delivery === "commit" || storage.local)
       : { text: section(plan.text, key, input, profile) };
     const text = profile ? patch.text : rebuild(patch.text, !entity, storage);
     assertFormat(text, storage.format, profile?.id);

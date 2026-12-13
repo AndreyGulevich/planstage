@@ -44,3 +44,12 @@ test("Граф API и CLI согласуют параллельные ветки
   for(const {id,card} of graph.nodes) assert.ok(text.slice(card.start,card.end).includes(id));
   assert.doesNotMatch(JSON.stringify(graph),/private\.log|PRIVATE_LOG/);
 });
+
+test("Для коммита Vinteo остаётся необходимым GitLab для MR плана",async()=>{
+  const {startPolicy}=await import("../../dist/config/resolve.js");
+  const config={version:2,provider:{type:"gitlab"},workflow:{delivery:"commit",requirePlanApproval:true,requirePlanMerge:true}};
+  assert.equal(startPolicy(config,false),undefined);
+  assert.equal(startPolicy({...config,provider:{type:"local"}},false),"UNSUPPORTED_DELIVERY");
+  assert.equal(startPolicy({...config,workflow:{...config.workflow,requireSuccessfulCI:true}},false),"UNSUPPORTED_RULE");
+  assert.equal(startPolicy({...config,version:1},true),"UNSUPPORTED_DELIVERY");
+});

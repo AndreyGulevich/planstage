@@ -18,6 +18,11 @@ function hashes(root) {
 const baselines = [
   ["0.1.0", process.env.PLANSTAGE_BASE_ARCHIVE, "c8e18a441d87e181c4f8108995a7d6344a68aa99851244cc90a58ccae80a01f6"],
 ];
+if (process.env.PLANSTAGE_ACCEPT_UPGRADE) {
+  assert.ok(process.env.PLANSTAGE_021_ARCHIVE && process.env.PLANSTAGE_032_ARCHIVE,"Нужны оба исходных архива");
+}
+if (process.env.PLANSTAGE_032_ARCHIVE)
+  baselines.push(["0.3.2", process.env.PLANSTAGE_032_ARCHIVE, "3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b"]);
 if (process.env.PLANSTAGE_031_ARCHIVE)
   baselines.push(["0.3.1", process.env.PLANSTAGE_031_ARCHIVE, "2b9dda777f6d71c9f2e5044bc7ed78527cfb520bb4626a0f005f830f56726868"]);
 if (process.env.PLANSTAGE_030_ARCHIVE)
@@ -39,6 +44,32 @@ test("Откат восстанавливает прежние настройк�
     old=join(dir,"node_modules/planstage/bin/planstage.mjs");
   }
   const candidate=hash(readFileSync(join(temp,manifest.filename)));
+  if (["0.2.1","0.3.2"].includes(version)) {
+    const {cwd,git,run}=emptyProject();
+    const previous=(...args)=>JSON.parse(execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8",stdio:["ignore","pipe","pipe"]}));
+    previous("init","--non-interactive","--schema","vinteo-v1","--agents","none");
+    const {id}=previous("create","--slug","demo","--name","Тест","--issue","TASK","--base","main");
+    git("add",".");
+    git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Legacy");
+    const original=hashes(cwd);
+    run(["update","--dry-run"],2);
+    assert.deepEqual(hashes(cwd),original);
+    const {config,plans}=run(["migrate-delivery","--inventory"]);
+    assert.equal(plans[0].id,id);
+    const map=join(temp,"map-"+version+".json");
+    writeFileSync(map,JSON.stringify({config,plans:plans.map(({scope,id,path,revision})=>({
+      scope,id,path,revision,reason:"Direct",strategy:{delivery:"mr",target:"next"}
+    }))}));
+    const args=["migrate-delivery","--map",map];
+    const {previewDigest}=run([...args,"--dry-run"]);
+    const {report}=run([...args,"--apply","--preview-digest",previewDigest]);
+    assert.equal(run(["list"]).plans[0].deliveryPolicy.kind,"direct-mr");
+    assert.throws(()=>previous("list"));
+    const undo=["migrate-delivery","--restore",report];
+    run([...undo,"--preview-digest",run([...undo,"--dry-run"]).previewDigest]);
+    assert.deepEqual(hashes(cwd),original);
+    assert.equal(previous("list").plans[0].id,id);
+  }
   const previousModule=old?await import(pathToFileURL(resolve(old,"../../dist/index.js"))):await installed();
   for(const schema of old?["standard","lightweight"]:["standard"]) {
     const {cwd,run,git}=emptyProject();

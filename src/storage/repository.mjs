@@ -6,9 +6,10 @@ import { acceptanceSnapshot } from "../application/acceptance.js";
 import { delivery } from "../application/evidence.js";
 import { finalIssues } from "../core/lifecycle.js";
 import { transition } from "../application/transition.js";
-import { assertFormat } from "../core/diagnostics.js";
-import { localPolicy } from "../config/local.mjs";
-import { localReadiness } from "../providers/local.mjs";
+import { stringify } from "yaml";
+import { readHeader, assertTemplate } from "../core/diagnostics.js";
+
+
 import { readiness } from "../application/readiness.mjs";
 import { mr } from "../application/change.mjs";
 import { documentPaths, inventory } from "../validation/snapshot.mjs";
@@ -33,7 +34,7 @@ import { configPath } from "./profiles.mjs";
 import { resolveSchema } from "../schemas/registry.js";
 import { isDeepStrictEqual } from "node:util";
 import { strategyKeys } from "../core/strategy.js";
-import { fingerprint, pendingTransaction, git, read, transaction } from "./transactions.mjs";
+import { assertNoDeliveryMigration, fingerprint, pendingTransaction, git, read, transaction } from "./transactions.mjs";
 
 function scan(storage, scope, status) {
   return catalog(storage, scope, status).map(entry => entry.record);
@@ -47,7 +48,10 @@ function list(storage, { scope, status = "active", type, search = "" } = {}) {
       const haystack = [id, slug, title, path].join(" ").toLowerCase();
       return (!type || feature === (type === "feature")) && terms.every((term) => haystack.includes(term));
     })
-    .map(({ text, title, ...meta }) => meta);
+    .map(({ text, title, ...meta }) => {
+      try { return { ...meta, ...storage.metadata(text) }; }
+      catch (error) { return {...meta, diagnostics:[{message:error.message}]}; }
+    });
 }
 
 function locate(storage, key, previous) {
@@ -61,7 +65,7 @@ function locate(storage, key, previous) {
   return hits[0];
 }
 
-function render({ format, owner, area }, { name, issue, base }, id, date, pos, sha, branch) {
+function render({ format, owner, area }, { name, issue, base, strategy, schema }, id, date, pos, sha, branch) {
   const sdk = format === "sdk";
   const meta = sdk ? "kind: guide\nscope: execution-plans" : "kind: exec-plan\nscope: repository";
   const fields = {
@@ -87,7 +91,7 @@ function render({ format, owner, area }, { name, issue, base }, id, date, pos, s
     "| Планирование | " + branch + " |",
     "| Область | " + area + " |",
   ].join("\n");
-  const prefix = `---\n${meta}\n---\n\n# ${name}\n\n`;
+  const prefix = `---\n${meta}\n${stringify({schema,schemaVersion:2,strategy})}---\n\n# ${name}\n\n`;
   const passport = (sdk ? "" : header) + table + "\n\n";
   const sections = planTitles.map((title, i) => "## " + title + "\n\n" + (i ? "" : passport)).join("");
   return prefix + (sdk ? header : "") + sections + (sdk ? "## Критерии приёмки\n\n" : "");
@@ -97,10 +101,12 @@ function create(storage, options) {
   const { root, owners } = storage;
   const { name, slug, issue, base = storage.base, scope = storage.scope } = options;
   const input = Object.fromEntries(strategyKeys.filter(key => options[key] !== undefined).map(key => [key, options[key]]));
-  if (Object.keys(input).length && (!storage.portable || !input.delivery))
+  if (!storage.portable && (!input.delivery || !input.target || base !== storage.base || options["target-branch"] !== undefined))
+    throw Error("Для vinteo-v1 укажите --delivery и --target из настроек проекта");
+  if (Object.keys(input).length && !input.delivery)
     throw Error("Проверьте --delivery и схему плана");
-  const strategy = input.delivery ? storage.portable.resolve(input) : undefined;
-  const params = { name, slug, issue, base, scope, ...(strategy && { strategy, configRevision: storage.configRevision }) };
+  const strategy = input.delivery ? storage.resolve(input) : undefined;
+  const params = { schema:storage.profile.id, name, slug, issue, base, scope, ...(strategy && { strategy, configRevision: storage.configRevision }) };
   const owner = owners.get(scope);
   if (!owner || typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
     throw Error("Проверьте --scope и --slug");
@@ -127,7 +133,7 @@ function create(storage, options) {
     )
       throw Error("Уже существует " + slug);
     const template = storage.portable ? null : read(root, owner.template);
-    if (!storage.portable) assertFormat(template ?? "", storage.format);
+    if (!storage.portable) assertTemplate(template ?? "", storage.profile.id);
     const headings = template && markdown(template).slice(1);
     if (!storage.portable && (headings?.length !== planTitles.length || headings.some((p, i) => p.title !== planTitles[i])))
       throw Error("Проверьте 24 раздела шаблона " + owner.template);
@@ -156,7 +162,7 @@ function create(storage, options) {
       ],
     };
   }
-  const checks = strategy ? { saved: pendingTransaction(root, params), guard:storage.portable.checkRules, rollback: false } : undefined;
+  const checks = strategy ? { saved: pendingTransaction(root, params), guard:storage.checkRules, rollback: false } : undefined;
   return transaction(root, params, options.dryRun || options["dry-run"], prepare, (plan) => {
     const found = matches(plan);
     if (found.length !== 1 || found[0].id !== plan.id || found[0].path !== plan.path)
@@ -165,29 +171,43 @@ function create(storage, options) {
 }
 
 export function checkStrategyRules(root, profile, configRevision) {
+  assertNoDeliveryMigration(root);
   const current = resolveSchema(root, profile.id);
-  if (!current.portable || !isDeepStrictEqual(current.profile, profile) ||
+  if (!isDeepStrictEqual(current.profile, profile) ||
       fingerprint(root, configPath(root)) !== configRevision)
     throw Error("Изменилась конфигурация или схема. Перечитайте проект через createPlanStage.");
 }
 
-export function createPlanStage({ root, config = {}, configRevision = undefined, provider, portable }) {
-  const storage = roots(root, config);
+export function createPlanStage({ root, config = {}, configRevision = undefined, provider, hooks, portable: isPortable, document }) {
+  const portable = isPortable ? document : undefined;
+  const storage = Object.assign(roots(root, config), document, {hooks, size:{...config.size, classify:hooks.classify}});
   storage.configRevision = configRevision;
-  const checkRules = () => checkStrategyRules(storage.root, portable.profile, configRevision);
-  storage.format = {schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
+  const checkRules = () => checkStrategyRules(storage.root, document.profile, configRevision);
+  storage.checkRules = checkRules;
+  storage.format = {version:config.version, schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
     checkRules();
-    portable.verifyStrategy(strategy);
+    document.verifyStrategy(strategy);
   }};
   storage.portable = portable && { ...portable, checkRules, delivery: config.workflow?.delivery };
-  storage.local = portable ? undefined : localPolicy(config, provider);
+  function metadata(text) {
+    if (portable) return {};
+    checkRules();
+    const { strategy } = readHeader(text,storage.format,document.profile.id);
+    const { deliveryPolicy } = document.policy({schemaVersion:2,strategy});
+    return {schema:document.profile.id,schemaVersion:2,strategy,deliveryPolicy,planDelivery:structuredClone(config.planDelivery)};
+  }
+  storage.metadata = metadata;
+  function card(key, inspect) {
+    const doc = get(key);
+    return {...inspect(doc), ...metadata(doc.text)};
+  }
   const compare = ({ base = storage.base, head }, inspect) =>
     compareSnapshot(storage.root, { base, head }, inspect);
   let previous;
   const get = (key) => {
     previous = locate(storage, key, previous);
     const { title, ...plan } = previous;
-    return { ...plan, revision: revision(plan.text) };
+    return { ...plan, ...metadata(plan.text), revision: revision(plan.text) };
   };
   function overview(key, stage, doc = get(key)) {
     const { plan, diagnostics } = portable.parse(doc.text);
@@ -199,13 +219,13 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     return plan.strategy ? { ...value, strategy: plan.strategy } : value;
   }
   /** @param {{ base?: string }} [options] */
-  const checkAll = (options = {}) => workspace(storage, options, portable?.baselineHeader);
-  const snapshot = (ref) => snapshotPlans(storage.root, ref, config);
+  const checkAll = (options = {}) => workspace(storage, options, document.baselineHeader);
+  const snapshot = (ref) => snapshotPlans(storage.root, ref, config, document.baselineHeader);
   /** @param {string} key @param {import("../application/history.js").HistoryOptions} [options] */
   const contracts = (key, options = {}) =>
     contractHistory(storage.root, key, options, snapshot, () => scan(storage).filter(p => p.feature));
   function review(plan, options) {
-    const report = planReview(storage.root, plan, options);
+    const report = planReview(storage.root, plan, options, storage);
     const history = contractHistory(storage.root, plan.id, {
       from:report.comparison.base, to:options.head, stage:options.stage
     }, snapshot, () => [plan]);
@@ -216,14 +236,14 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     doctor: checkAll,
     checkAll,
     readiness: (key, options = {}) =>
-      storage.local ? localReadiness(storage, get(key), options) : readiness(storage, get(key), options, provider),
+      readiness(storage, get(key), options, provider),
     mr: (key, options) => mr(storage, config, key, options),
     checkMr: (key, options) => mr(storage, config, key, options, true),
     inventory: (files) => inventory(files, documentPaths(storage)),
     validateDocuments: (input) => validateDocuments(input, storage),
     snapshotPlans: snapshot,
     contracts,
-    diff: (key, options = {}) => planDiff(storage.root, key, options, config),
+    diff: (key, options = {}) => planDiff(storage.root, key, options, config, document.baselineHeader),
     /** @param {string} key @param {{base?: string, head?: string, [key: string]: unknown}} [options] */
     review: (key, { base = storage.base, head, ...options } = {}) => {
       if (head === undefined) return review(get(key), { ...options, base });
@@ -241,7 +261,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     compareSnapshot: compare,
     readChanges: (options = {}) => compare(options, (snapshot) => readChanges(snapshot, config)),
     measureChanges: (options = {}) =>
-      compare(options, (snapshot) => measureChanges(snapshot, { ...config.size, ...options })),
+      compare(options, (snapshot) => measureChanges(snapshot, { ...storage.size, ...options })),
     /** @param {string} key @param {import("../index.js").ValidationOptions} [options] */
     validate: (key, options) => {
       const plan = get(key);
@@ -257,7 +277,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     },
     /** @param {string} key @param {{stage?: string}} [options] */
     status: (key, { stage } = {}) =>
-      portable ? overview(key, stage) : stage ? projectStage(get(key), stage, storage) : summary(get(key), false, storage),
+      portable ? overview(key, stage) : card(key, doc => stage ? projectStage(doc, stage, storage) : summary(doc, false, storage)),
     /** @param {string} key @returns {{id: string, revision: string, next: string|null, steps?: {id:string,available:boolean,blocked:string[]}[]}} */
     next: (key) => {
       const doc = get(key);
@@ -269,15 +289,15 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
         : null;
       return { id: doc.id, revision: doc.revision, next: next?.id ?? null };
     },
-    stage: (key, id) => portable ? overview(key, id) : view(get(key), "stage", id, storage),
+    stage: (key, id) => portable ? overview(key, id) : card(key, doc => view(doc, "stage", id, storage)),
     /** @param {string} key @param {{stage?: string}} [options] */
     impact: (key, { stage } = {}) => view(get(key), "impact", stage, storage),
     /** @param {string} key @param {{stage?: string}} [options] */
     roadmap: (key, { stage } = {}) =>
-      portable ? overview(key, stage) : stage ? projectStage(get(key), stage, storage) : view(get(key), "roadmap", undefined, storage),
+      portable ? overview(key, stage) : card(key, doc => stage ? projectStage(doc, stage, storage) : view(doc, "roadmap", undefined, storage)),
     /** @param {string} key @param {string} id @param {{full?:boolean,revision?:string}} [options] */
     context: (key, id, options) => relatedStage(storage, get(key), id, options),
-    /** @param {{scope?: string, status?: string, type?: "feature"|"legacy", search?: string}} [options] */
+    /** @param {{scope?: string, status?: string, type?: "feature"|"legacy", search?: string}} [options] @returns {import("../index.js").CatalogPlan[]} */
     list: (options) => list(storage, options),
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
     delivery: (key, options) => delivery(storage, config, provider, get(key), options),

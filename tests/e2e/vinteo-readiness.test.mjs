@@ -1,0 +1,413 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createGitlabProvider, Blocked } from '../../dist/providers/gitlab.mjs';
+
+const project = 'https://git.example.test/team/project';
+const sha = n => String(n).repeat(40);
+function fixture(state = {}) {
+  const refs = ['plan','ST-01','ST-02'].map((stage,i) => ({ stage, iid:i+1, sha:sha(i+1), source:'work/'+stage }));
+  const strategy = { target:'next', epic:'epic/a', delivery:'mr', epicMerge:'mr' };
+  const args = { target:'epic/a', strategy, refs, removals:[], planPath:'active/test.md' };
+  const provider = createGitlabProvider({ project, async get(path,query) {
+    if (!path) return { id:7, web_url:project, ...state.project };
+    if (path.startsWith('/repository/branches/')) {
+      const name = decodeURIComponent(path.split('/').at(-1));
+      return { name, commit:{ id:name==='next' ? sha(8) : sha(9) } };
+    }
+    if (path === '/repository/merge_base') return { id:query['refs[]'][0] };
+    if (path.endsWith('/raw')) return '# Plan';
+    if (path.endsWith('/versions')) return state.versions;
+    if (path === '/merge_requests') return [{ iid:4, state:'opened',project_id:7,
+      source_project_id:7, target_project_id:7, source_branch:'epic/a',target_branch:'next',sha:sha(9),...state.parent }];
+    if (path.endsWith('/approvals')) return { project_id:7, iid:1, sha:sha(1),approved:true,
+      approved_by:[{ user:{ id:12 } }], ...state.approval };
+    const number = Number(path.split('/').at(-1));
+    const { iid,sha:head,source } = refs[number - 1];
+    if (path.startsWith('/pipelines/')) return { id:iid, sha:head, project_id:7, status:'success',
+      source:'merge_request_event',ref:'refs/merge-requests/'+iid+'/head',...state.ci };
+    return { iid,sha:head,source_branch:source,target_branch:iid === 1 ? 'next':'epic/a',
+      author:{id:5},has_conflicts:false,project_id:7,source_project_id:7,target_project_id:7,
+      web_url:project+'/-/merge_requests/'+iid,state:'merged',diff_refs:{base_sha:sha(7),start_sha:sha(7),head_sha:head},
+      merge_commit_sha:null,squash_commit_sha:null,head_pipeline:{ id:iid,sha:head,status:'success' },...state.mr };
+  }});
+  return { provider, args };
+}
+
+test('Цель плана, вершина эпика и актуальность одобрения с CI подтверждаются отдельно', async () => {
+  const {provider,args} = fixture();
+  const result = await provider.capture(args);
+  assert.equal(result.planTargetSha,sha(8));
+  assert.equal(result.targetSha,sha(9));
+  assert.equal(result.sources[0].start,sha(7));
+  for (const state of [{project:{web_url:project+'2'}},{mr:{project_id:11}},{mr:{target_branch:'epic/a'}},
+    {approval:{sha:sha(6)}},{approval:{approved_by:[{user:{id:5}}]}},{parent:{sha:sha(4)}},
+    {ci:{source:'push'}},{ci:{project_id:9}},{ci:{status:'running'}}]) {
+    const {provider,args} = fixture(state);
+    await assert.rejects(provider.capture(args),Blocked);
+  }
+  for(const state of [{approval:{sha:undefined}},{ci:{source:undefined}}]){
+    const {provider,args} = fixture(state);
+    await assert.rejects(provider.capture(args),error=>!(error instanceof Blocked));
+  }
+  const noParent = fixture({parent:{state:'closed'}});
+  for(const option of [{strategy:{...args.strategy,epicMerge:'git'}},{final:true}])
+    await noParent.provider.capture({...args,...option});
+});
+
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+function repo(t) {
+  const root = mkdtempSync(join(tmpdir(),'vinteo-proof-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+  git('init','-q','-b','main');
+  git('config','user.name','Example');
+  git('config','user.email','test@example.org');
+  const save = path => {
+    writeFileSync(join(root,path),path);
+    git('add',path);
+    git('commit','-qm',path);
+    return git('rev-parse','HEAD');
+  };
+  return {root,git,save};
+}
+
+for (const mode of ['merge','squash','ff']) test('Включение MR и порядок зависимостей — '+mode, async t => {
+  const {root,git,save}=repo(t);
+  const start = save('root');
+  const include = file => {
+    const baseSha=git('rev-parse','HEAD');
+    git('switch','-qc','feature/'+file);
+    const headSha = save(file);
+    git('switch','-q','main');
+    git('merge','-q',mode==='merge'?'--no-ff':mode==='ff'?'--ff-only':'--squash','feature/'+file);
+    if(mode==='squash') git('commit','-qm','squashed');
+    const mergedSha=git('rev-parse','HEAD');
+    return {start:baseSha,baseSha,headSha,mergedSha,merge:mode==='merge'?mergedSha:null,squash:mode==='squash'?mergedSha:null};
+  };
+  const plan=include('plan');
+  const dep=include('dep');
+  const step=include('step');
+  if(mode==='merge') assert.equal(git('log','-1','--format=%H','--','plan'),plan.headSha);
+  const {inclusion}=await import('../../dist/application/vinteo-proof.mjs');
+  const target=step.mergedSha;
+  assert.equal(inclusion(root,plan,target,'plan',[]),start);
+  assert.equal(inclusion(root,dep,target,'dep',[plan.mergedSha]),plan.mergedSha);
+  assert.equal(inclusion(root,step,target,'step',[plan.mergedSha,dep.mergedSha]),dep.mergedSha);
+  assert.throws(()=>inclusion(root,dep,target,'dep',[step.mergedSha]),Blocked);
+  assert.throws(()=>inclusion(root,step,target,'dep',[]),Blocked);
+  if(mode==='ff') {
+    assert.throws(()=>inclusion(root,{...step,start:plan.mergedSha,baseSha:plan.mergedSha},target,'step',[dep.mergedSha]),Blocked);
+    assert.throws(()=>inclusion(root,{...step,start:undefined},target,'step',[]),error=>!(error instanceof Blocked));
+  }
+});
+
+test('Обычный коммит после согласования и зависимостей, обе вершины эпика подтверждены GitLab',async t=>{
+  const {root,git,save}=repo(t);
+  const old=save('old'), plan=save('plan');
+  git('switch','-qc','feature');
+  const dep=save('dep'), step=save('step');
+  const {commitOrder}=await import('../../dist/application/vinteo-proof.mjs');
+  assert.equal(commitOrder(root,step,step,[plan,dep]),dep);
+  assert.throws(()=>commitOrder(root,dep,step,[plan,step]),Blocked);
+  assert.throws(()=>commitOrder(root,old,step,[plan]),Blocked);
+  const {inspectEpic}=await import('../../dist/application/epic.js');
+  const strategy={delivery:'commit',epic:'feature',target:'main',epicMerge:'git'};
+  git('remote','add','origin',project);
+  const heads={feature:step,main:plan};
+  const provider={type:'gitlab',project,branchHead:async branch=>heads[branch]};
+  const inspect=()=>inspectEpic(root,strategy,step,7,provider,undefined,true);
+  assert.equal((await inspect()).status,'BLOCKED');
+  git('branch','-f','main',step);
+  assert.notEqual((await inspect()).status,'READY');
+  heads.main=step;
+  assert.equal((await inspect()).status,'READY');
+  let n=0;
+  provider.branchHead=async branch=>++n > 2 ? dep : heads[branch];
+  assert.equal((await inspect()).status,'UNKNOWN');
+});
+
+import { legacy } from '../helpers/legacy-delivery.mjs';
+import { createPlanStage, revision } from '../../dist/index.js';
+
+for (const mode of ['первое согласование','история','возврат','замена CHECK','замена границ','замена критерия','корректировка v2','commit','mr']) test('Две ветки, отзыв одобрения, подмена содержимого и цели — '+mode,async t=>{
+  const migrated=mode==='первое согласование', mr=mode==='mr';
+  const {root,git,write,read,save,config,files:[path]}=legacy(t);
+  const id='PLAN-20261213-CLIENTS', stage='ST-01';
+  git('remote','add','origin',project);
+  write(config,`version: 2
+schema: vinteo-v1
+git: {base: origin/next, target: refs/heads/next}
+workflow: {requirePlanApproval: true, requirePlanMerge: true, requireFinalAcceptance: true}
+provider: {type: gitlab}
+planDelivery: {allowed: [epic-commit, epic-mr], epicMerge: [git]}
+storage: {plans: docs/plans}
+`);
+  const original=read(path);
+  git('rm','-q',path);
+  const body=original.replaceAll('\r','').replace(/^[\s\S]*?# Test/, `---
+kind: exec-plan
+schema: vinteo-v1
+schemaVersion: 2
+strategy: {target: next, delivery: commit, epic: epic/a, epicMerge: git}
+---
+
+# Test`).replace('## 18.',`| ID | Название | Зависимости | + | - | Всего | MR | Статус |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ST-01 | Первый | Нет | 1 | 0 | 1 | Нет | Pending |
+| ST-02 | Второй | ST-01 | 1 | 0 | 1 | Нет | Pending |
+
+## 18.`).replace('## 19.',`### ST-01 — Первый
+
+#### 18.1. Паспорт этапа
+
+Родитель — нет. Зависимости — нет.
+Ветка \`codex/stage-clients-ST-01\`, Pending. MR ожидается после открытия.
+Оценка +1/−0 = 1. Факт ожидается перед сдачей.
+
+| Impact | Сценарий | Требование | Интерфейс | Тест |
+| --- | --- | --- | --- | --- |
+| IM-01 | US-01 | FR-01 | Нет | CHECK-01 |
+
+#### 18.2. Границы этапа
+
+Новый экран
+
+#### 18.3. Изменения файлов
+
+| Файл | Операция | + | − |
+| --- | --- | --- | --- |
+| client.js | Изменить | 1 | 0 |
+
+#### 18.4. Техническое решение
+
+Добавить проверку
+
+#### 18.5. Пошаговая реализация
+
+Запустить тест
+
+#### 18.6. Проверки этапа
+
+CHECK-01. Протокол ожидается
+
+#### 18.7. Контроль размера
+
+Оценка +1/−0 = 1, остаток 399.
+
+#### 18.8. Критерии завершения этапа
+
+Тест пройден
+
+## 19.`).replace(/^(## .+)$/gm,'$1\n\nРабочий пример').replace('delivery: commit','delivery: '+(mr?'mr':'commit'));
+  if(!migrated && !mr && mode!=='commit') {
+    const report='docs/feature-assets/clients/mr/plan.md';
+    const native=mode==='корректировка v2';
+    let old=native ? body : body.replace(/^---[\s\S]*?---\n/,'');
+    if(mode==='замена критерия') old=old.replace(/^(## 15\..+)$/m,'$1\n\n- [ ] CHECK-01: Другой критерий');
+    if(mode==='замена CHECK') old=old.replaceAll('CHECK-01','CHECK-99');
+    if(mode==='замена границ') old=old.replace('Новый экран','Другая задача');
+    const before=save();
+    write(path,old);
+    write(report,'## Паспорт\n\n- ID плана — '+id+'\n- Операция — создание\n');
+    const first=save();
+    write('client.js','export const x = 1;');
+    const commit=save();
+    let converted=body.replace('codex/plan-clients','codex/plan-clients !1 '+first)
+      .replace('| Нет | Pending |','| '+commit+' | Committed |')
+      .replace(', Pending. MR ожидается после открытия.',', Committed. Коммит '+commit+'.')
+      .replace('Факт ожидается перед сдачей','Факт +1/−0 = 1')
+      .replace('Протокол ожидается','Пройдено, [результат](test.log)');
+    const moved=mode==='возврат';
+    const initial=moved?converted.replace('Статус:** active','Статус:** verifying'):converted;
+    const origin=moved?path.replace('/active/','/verifying/'):path;
+    if(moved) {
+      git('rm',path);
+      write(origin,initial);
+      write('docs/plans/active/README.md','# Active');
+      write('docs/plans/verifying/README.md','[Test](clients.md)\n');
+      save();
+      createPlanStage({root}).transition(id,'resume',{revision:revision(initial),reason:'Повторная проверка'});
+      converted=read(path);
+      write(report,'## Паспорт\n\n- ID плана — '+id+'\n- Операция — lifecycle\n');
+    }
+    write(path,converted);
+    const base=save();
+    write(report,'## Паспорт\n\n- ID плана — '+id+'\n- Операция — корректировка\n- MR плана — [!1]('+project+'/-/merge_requests/1), SHA '+first+'\n');
+    const approval=save();
+    git('switch','-qc','epic/a');
+    const current=converted.replace('!1 '+first,'!2 '+approval);
+    write(path,current);
+    const tip=save();
+    const provider=createGitlabProvider({project,async get(path,query,options){
+      if(path==='/repository/branches/next') return {name:'next',commit:{id:approval}};
+      if(path==='/repository/branches/epic%2Fa') return {name:'epic/a',commit:{id:tip}};
+      if(path.endsWith('/raw')) return query.ref===first ? old : converted;
+      const iid=Number(path.split('/')[2]);
+      const sha=iid===1?first:approval,start=iid===1?before:base;
+      if(path.endsWith('/approvals')) return {iid,project_id:7,sha,approved:true,approved_by:[{user:{id:12}}]};
+      if(path.startsWith('/pipelines/')) return {id:iid,sha,source:'merge_request_event',ref:'refs/merge-requests/'+iid+'/head',status:'success',project_id:7};
+      if(path.startsWith('/merge_requests/')) return {iid,web_url:project+'/-/merge_requests/'+iid,project_id:7,source_project_id:7,target_project_id:7,
+        state:'merged',sha,source_branch:'codex/plan-clients',target_branch:'next',author:{id:5},has_conflicts:false,
+        merge_commit_sha:null,squash_commit_sha:null,diff_refs:{head_sha:sha,start_sha:start,base_sha:start},head_pipeline:{id:iid,sha,status:'success'}};
+      return fixture().provider.get(path,query,options);
+    }});
+    write('test.log','Passed');
+    const evidence={records:[{plan:id,stage,source:'commit',revision:revision(current),check:'CHECK-01',input:commit,
+      log:'test.log',digest:revision('Passed'),author:'Reviewer',limitations:[],result:'passed'}]};
+    const transition={id,scope:'project',path:origin,revision:revision(initial),sourceRevision:revision(old),firstApproval:false,
+      history:{[stage]:{iid:1,sha:first,stageSha:commit,dependencies:[]}}};
+    const checkHistory=hooks=>createPlanStage({root,provider,hooks}).readiness(id,{stage:'ST-02',evidence});
+    if(native) {
+      assert.equal((await checkHistory({})).readiness,'READY');
+      return;
+    }
+    assert.equal((await checkHistory({})).readiness,'BLOCKED');
+    const hooks={transition:req=>req.base===base?transition:undefined};
+    const accepted=await checkHistory(hooks);
+    if(mode.startsWith('замена')) {
+      assert.equal(accepted.readiness,'BLOCKED');
+      const report=await createPlanStage({root,provider,hooks}).delivery(id,evidence);
+      assert.equal(report.steps[0].status,'BLOCKED');
+      return;
+    }
+    assert.equal(accepted.readiness,'READY',JSON.stringify(accepted));
+    transition.revision=revision('another');
+    assert.equal((await checkHistory(hooks)).readiness,'BLOCKED');
+    return;
+  }
+  if(migrated) write(path,body);
+  const start=save();
+  write(path,body);
+  const operation=migrated?'первое согласование':'создание';
+  write('docs/feature-assets/clients/mr/plan.md','## Паспорт\n\n- ID плана — '+id+
+    '\n- Операция — '+operation+'\n- MR плана — Ожидается после открытия\n');
+  const head=save();
+  git('switch','-qc','epic/a',mr?start:head);
+  if(mr) git('merge','--no-ff','-qm','Bring approved plan into epic',head);
+  const current=body.replace('codex/plan-clients','codex/plan-clients !1 '+head);
+  write(path,current);
+  let tip=save();
+  const priorTip=tip;
+  const sync=()=>git('update-ref','refs/remotes/origin/epic/a',tip);
+  if(mr) sync();
+  let calls=0, revoke=false, planTip=head;
+  const provider=createGitlabProvider({project,async get(path,query,options){
+    if (path==='/repository/branches/next') return {name:'next',commit:{id:planTip}};
+    if (path==='/repository/branches/epic%2Fa') return {name:'epic/a',commit:{id:tip}};
+    if(path.endsWith('/raw')) return body;
+    if(path.endsWith('/approvals')) return {iid:1,project_id:7,sha:head,approved:!revoke||++calls===1,approved_by:[{user:{id:12}}]};
+    if(path==='/pipelines/1') return {id:1,sha:head,source:'merge_request_event',ref:'refs/merge-requests/1/head',status:'success',project_id:7};
+    if(path==='/merge_requests/1') return {iid:1,web_url:project+'/-/merge_requests/1',project_id:7,source_project_id:7,target_project_id:7,
+      state:'merged',sha:head,source_branch:'codex/plan-clients',target_branch:'next',author:{id:5},has_conflicts:false,
+      merge_commit_sha:null,squash_commit_sha:null,diff_refs:{head_sha:head,start_sha:start,base_sha:start},head_pipeline:{id:1,sha:head,status:'success'}};
+    if(path==='/pipelines/2') return {id:2,sha:tip,source:'merge_request_event',ref:'refs/merge-requests/2/head',status:'success',project_id:7};
+    if(path==='/merge_requests/2') return {iid:2,web_url:project+'/-/merge_requests/2',project_id:7,source_project_id:7,target_project_id:7,
+      state:'merged',sha:tip,source_branch:'codex/stage-clients-ST-01',target_branch:'epic/a',author:{id:5},has_conflicts:false,
+      merge_commit_sha:null,squash_commit_sha:null,diff_refs:{head_sha:tip,start_sha:priorTip,base_sha:priorTip},head_pipeline:{id:2,sha:tip,status:'success'}};
+    return fixture().provider.get(path,query,options);
+  }});
+  const transition={id,scope:'project',path,revision:revision(body),sourceRevision:revision(original),firstApproval:true};
+  const hooks=migrated?{transition:input=>input.base===start?transition:undefined}:{};
+  hooks.classify=path=>path.startsWith('docs/feature-assets/')?'Описание':null;
+  const api=createPlanStage({root,provider,hooks});
+  const ready=options=>api.readiness(id,{stage,...options});
+  const report=await api.delivery(id);
+  assert.equal(report.steps[0].stageStatus,'Pending');
+  const result=await ready();
+  assert.equal(result.readiness,'READY',JSON.stringify(result));
+  assert.equal(result.stageTarget,'epic/a');
+  if (migrated) {
+    transition.sourceRevision='invalid';
+    assert.equal((await ready()).readiness,'BLOCKED');
+    transition.sourceRevision=revision(original);
+    transition.revision=revision('another');
+    assert.equal((await ready()).readiness,'BLOCKED');
+    assert.notEqual((await createPlanStage({root,provider}).readiness(id,{stage})).readiness,'READY');
+    return;
+  }
+  if (!mr) {
+    git('switch','-q','next');
+    write(path,body.replace('Статус:** active','Статус:** blocked'));
+    write('docs/feature-assets/clients/mr/plan.md','## Паспорт\n\n- ID плана — '+id+'\n- Операция — lifecycle\n');
+    planTip=save();
+    git('switch','-q','epic/a');
+    assert.equal((await ready()).readiness,'BLOCKED');
+    git('switch','-q','next');
+    git('rm','-q',path);
+    write(path.replace('/active/','/verifying/'),body.replace('Статус:** active','Статус:** verifying'));
+    planTip=save();
+    git('switch','-q','epic/a');
+    assert.equal((await ready()).readiness,'BLOCKED');
+    planTip=head;
+  }
+  assert.equal((await ready({stage:'ST-02'})).readiness,'BLOCKED');
+  assert.equal((await ready({base:'next'})).readiness,'BLOCKED');
+  revoke=true;
+  assert.notEqual((await ready()).readiness,'READY');
+  revoke=false;
+  write(path,current.replace('# Test','# Other'));
+  assert.equal((await ready()).readiness,'BLOCKED');
+  write(path,current);
+  write('client.js','export const x = 1;');
+  if(mr) write('docs/feature-assets/clients/mr/ST-01.md', '## Паспорт\n\n- ID плана — '+id+
+    '\n- ID шага — ST-01\n- Оценка — +1/−0 = 1. Факт — +1/−0 = 1\n- MR плана — [!1]('+project+'/-/merge_requests/1), SHA '+head+'\n');
+  tip=save();
+  if(mr) sync();
+  const delivered=current.replace('| Нет | Pending |',mr?'| !2 | Merged |':'| '+tip+' | Committed |')
+    .replace(', Pending. MR ожидается после открытия.',mr?', Merged. MR !2. CI '+tip+'.':', Committed. Коммит '+tip+'.')
+    .replace('Факт ожидается перед сдачей','Факт +1/−0 = 1')
+    .replace('Протокол ожидается','Пройдено, [результат](test.log)');
+  write(path,delivered);
+  write('test.log','Passed');
+  const record={plan:id,stage,source:mr?'gitlab':'commit',revision:revision(delivered),check:'CHECK-01',input:tip,
+    log:'test.log',digest:revision('Passed'),author:'Reviewer',limitations:[],result:'passed'};
+  const evidence={records:[record]};
+  const delivery=await api.delivery(id,evidence);
+  assert.equal(delivery.steps[0].status,'READY',JSON.stringify(delivery));
+  const selection=await api.verifiedNext(id,evidence);
+  assert.equal(selection.next,'ST-02',JSON.stringify(selection));
+  assert.equal(selection.deliveryPolicy.stageTarget,'epic/a');
+  const absent=await createPlanStage({root}).eligibility(id,'ST-02',evidence);
+  assert.equal(absent.status,'UNKNOWN');
+  const next=await ready({stage:'ST-02',evidence});
+  assert.equal(next.readiness,'READY',JSON.stringify(next));
+  assert.equal((await ready({stage:'ST-02',evidence:{records:[record,record]}})).readiness,'BLOCKED');
+  if(!mr) {
+    const wrong=delivered.replace('Факт +1/−0 = 1','Факт +2/−0 = 2');
+    write(path,wrong);
+    const changed={records:[{...record,revision:revision(wrong)}]};
+    assert.equal((await api.delivery(id,changed)).steps[0].status,'BLOCKED');
+  }
+  write(path,current);
+  git('remote','set-url','origin',project+'2');
+  assert.equal((await ready()).readiness,'BLOCKED');
+});
+
+test('GitLab без SHA в approvals подтверждает только актуальную версию',async()=>{
+  const version={id:10,head_commit_sha:sha(1),base_commit_sha:sha(7),start_commit_sha:sha(7),
+    created_at:'2026-12-01T10:00:00Z'};
+  const approval={sha:undefined,approved_by:[{user:{id:12},approved_at:'2026-12-01T10:01:00Z'}]};
+  const capture=versions=>{
+    const {provider,args}=fixture({approval,versions});
+    return provider.capture(args);
+  };
+  assert.deepEqual((await capture([version])).sources[0].approvers,[12]);
+  await assert.rejects(capture([{...version,start_commit_sha:sha(6)}]),Blocked);
+  await assert.rejects(capture([version,{...version,id:11,created_at:'2026-12-01T10:02:00Z'}]),Blocked);
+  await assert.rejects(capture([]),e=>!(e instanceof Blocked));
+});
+
+test('Строгая проверка итогового MR использует версию GitLab и дату одобрения',async()=>{
+  const versions=[{id:2,head_commit_sha:sha(1),base_commit_sha:sha(7),start_commit_sha:sha(7),
+    created_at:'2026-12-01T10:00:00Z'}];
+  const approval={sha:undefined,approved_by:[{user:{id:12},approved_at:'2026-12-01T10:01:00Z'}]};
+  const {provider}=fixture({approval,versions,mr:{title:'Epic',draft:false}});
+  const inspect=()=>provider.inspect({number:1,head:sha(1),merged:sha(1),base:sha(8),target:'next'},true,true);
+  assert.equal((await inspect()).approver,12);
+  approval.approved_by[0].approved_at='2026-12-01T09:00:00Z';
+  await assert.rejects(inspect(),Blocked);
+});

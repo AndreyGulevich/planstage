@@ -104,7 +104,7 @@ export function empty(value = "") {
 // Сырые границы нужны для сравнения редакций. В проверяемом тексте оставляем
 // реальные блоки Markdown без примеров кода, HTML и скрытых комментариев.
 export function markdown(source) {
-  const text = source.replaceAll("\r\n", "\n");
+  const text = source.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
   /** @type {{ title: string, body: string, raw: string, images: string[], definitions: string[] }[]} */
   const sections = [
     { title: "", body: "", raw: "", images: [], definitions: [] },

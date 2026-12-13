@@ -4,7 +4,7 @@ import { posix } from 'node:path';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { compareSnapshot, readChanges, git } from '../git/snapshot.mjs';
 import { measureChanges } from '../git/size.mjs';
-import { inventory, documentPaths } from '../validation/snapshot.mjs';
+import { firstApproval, inventory, documentPaths } from '../validation/snapshot.mjs';
 import { validateDocuments, mrTitles } from '../validation/documents.mjs';
 import { inspectContractLinks, contractProblem } from '../validation/contracts.mjs';
 import { inspectPlan } from '../validation/plan.mjs';
@@ -86,7 +86,7 @@ function contractChanges(text, parts, selected) {
     )
   );
 }
-function describe(plan, info, old, canonical, stage, repo, measurement, storage) {
+function describe(plan, info, old, canonical, stage, repo, measurement, storage, base) {
   const expanded = inlineReferences(plan.text);
   if (expanded !== plan.text)
     info = inspectPlan(
@@ -98,7 +98,8 @@ function describe(plan, info, old, canonical, stage, repo, measurement, storage)
     sha = planning.match(/\b[a-f0-9]{40}\b/)?.[0],
     mr = planning.match(/!\d+/)?.[0];
   const transition = old && old.state !== info.status;
-  const operation = !old ? 'создание' : transition ? 'lifecycle' : 'корректировка';
+  const operation = !old ? 'создание' : transition ? 'lifecycle' :
+    !stage && firstApproval(storage,old,base) ? 'первое согласование' : 'корректировка';
   const fields = passport(info.sdk ? parts[0] || info.sections[0].body : parts[1]);
   const url = (id) => '[' + id + '](' + repo + '/-/merge_requests/' + id?.slice(1) + ')';
   const rel = (path) => posix.relative(posix.dirname(canonical), path);
@@ -124,7 +125,7 @@ function describe(plan, info, old, canonical, stage, repo, measurement, storage)
     '- ID плана — ' + info.planId,
     stage ? '- ID шага — ' + stage : '- Операция — ' + operation,
     '- Редакция плана — [план](' + planLink + ')',
-    '- MR плана — ' + (!old ? 'Ожидается после открытия' : url(mr) + ', SHA ' + (sha ?? '')),
+    '- MR плана — ' + (!old || operation === 'первое согласование' ? 'Ожидается после открытия' : url(mr) + ', SHA ' + (sha ?? '')),
     '- Файл описания — ' + canonical,
   ];
   if (transition) {
@@ -278,7 +279,9 @@ function checked(snapshot, key, options, storage, config, stored) {
   if (hits.length !== 1) throw Error('Проверьте ID плана: ' + hits.map((p) => p.path).join(', '));
   const plan = hits[0],
     old = [...inventory(changes.before, rules).values()].find((p) => p.id === plan.id);
-  if (options.out) assertFormat(plan.text, storage.format);
+  assertFormat(plan.text, storage.format);
+  if (stage && storage.metadata(plan.text).strategy?.delivery === "commit")
+    throw Error("Для этапа с поставкой коммитом MR не создаётся");
   const canonical = plan.owner.assets + '/' + plan.slug + '/mr/' + (stage ?? 'plan') + '.md';
   const info = inspectPlan(
     {
@@ -314,11 +317,11 @@ function checked(snapshot, key, options, storage, config, stored) {
   }
   if (errors.length) return { errors: errors.map(diagnostic) };
   const repo = ref || old ? project(root) : '';
-  const measurement = stage ? measureChanges(snapshot, config.size) : undefined;
+  const measurement = stage ? measureChanges(snapshot, storage.size) : undefined;
   let description =
     stored || ref
       ? changes.after.get(canonical)
-      : describe(plan, info, old, canonical, stage, repo, measurement, storage);
+      : describe(plan, info, old, canonical, stage, repo, measurement, storage, snapshot.base);
   if (!description)
     return { errors: [diagnostic('Нет изменённого описания в снимке ' + canonical)] };
   const report = validateDocuments(

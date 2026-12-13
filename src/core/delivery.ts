@@ -17,7 +17,7 @@ export interface DeliveryOptions {
 }
 export type Status = "READY" | "BLOCKED" | "UNKNOWN";
 export interface DeliveryStep {
-  id: string; checks: string[]; declared?: string;
+  id: string; checks: string[]; declared?: string; stageStatus?: string; mr?: string;
   status: Status; reason?: string; evidence: DeliveryRecord[];
 }
 export interface DeliveryReport {

@@ -20,4 +20,4 @@ Replace ID with the actual plan ID. Check `planstage overlaps ID --json` and `pl
 
 Before opening a second plan, use `planstage next --verified --json` to check active work. A partial catalog or UNKNOWN cannot authorize a start. Keep one ID and one index entry. Declare prerequisite IDs and associate each CHECK with its stage through traceability or an explicit ST reference.
 
-Read planDelivery before choosing --delivery commit|mr. For an epic, agree on --epic and --epic-merge none|git|mr. Keep shared project settings intact. Omit new flags for the existing v1 workflow.
+For vinteo-v1 and descendants, always provide --delivery and --target. For an epic also set --epic and --epic-merge git|mr explicitly. Use only effective planDelivery choices. Plan approval always targets the final branch. Stop on migration errors. Only portable profiles support none or implicit v1 delivery.

@@ -168,21 +168,30 @@ export function transaction(root, params, dry, prepare, verify, checks) {
       if (current !== f.before && (!info || current !== f.after))
         throw Error("Сохраните ручные правки и сверьте " + f.path + " с " + journal);
     }
+    const verifyBackup = () => {
+      if (!op.backup) return;
+      const file = backupPath(plan.backup);
+      const info = stat(file);
+      if (!info?.isFile() || info.size !== Buffer.byteLength(op.backup) ||
+          !readFileSync(file).equals(Buffer.from(op.backup)))
+        throw Error("Проверьте резервную копию " + file);
+    };
     const ensure = () => {
       guard();
       if (!checks) return;
       checks.guard(token);
+      verifyBackup();
       if (!stat(journal)?.isFile() || !same(JSON.parse(readFileSync(journal, "utf8")), expected))
         throw Error("Изменился журнал " + journal);
       for (const f of files)
         if (read(root, f.path, f.binary) !== state.get(f.path)) throw Error("Изменился файл " + f.path);
     };
-    checks?.guard();
+    checks?.guard(saved?.token);
     if (dry) return plan;
     if (op.backup) {
       const file = backupPath(plan.backup);
       if (!stat(file)) atomic(file, op.backup, guard, true, 0o600);
-      if (load(plan.backup) !== op.backup) throw Error("Проверьте копию " + file);
+      verifyBackup();
     }
     if (!info) atomic(journal, JSON.stringify(op), () => { guard(); checks?.guard(); }, true, 0o600);
     if (checks?.rollback && !op.rollback) {
@@ -205,7 +214,9 @@ export function transaction(root, params, dry, prepare, verify, checks) {
         state.set(f.path, f.before);
       }
       ensure();
+      verifyBackup();
       unlinkSync(journal);
+      if (params.operation === "migrate-delivery") return plan;
       throw Error("Приёмка изменилась. Восстановлены исходные файлы, повторите просмотр");
     }
     const written = [];
@@ -224,6 +235,7 @@ export function transaction(root, params, dry, prepare, verify, checks) {
         !same(JSON.parse(readFileSync(journal, "utf8")), expected)
       )
         throw Error("Сверьте файлы с " + journal);
+      verifyBackup();
       unlinkSync(journal);
       return plan;
     } catch (error) {
@@ -243,4 +255,31 @@ export function transaction(root, params, dry, prepare, verify, checks) {
 
 export function binaryDigest(encoded) {
   return createHash("sha256").update(encoded,"base64").digest("hex");
+}
+
+// Открытие рабочего API не должно показывать смешанный каталог между
+// записями миграции. Даже оборванный журнал не является разрешением на чтение.
+export function assertNoDeliveryMigration(root) {
+  if (!stat(join(root,".git"))) return;
+  const dir=realpathSync(git(root,"rev-parse","--absolute-git-dir"));
+  const file=safe(dir,"agent-plan-create.json");
+  const info=stat(file);
+  if (!info) return;
+  if (!info.isFile() || info.size>128*1024*1024) throw Error("Проверьте журнал "+file);
+  const saved=JSON.parse(readFileSync(file,"utf8"));
+  if (saved?.params?.operation==="migrate-delivery")
+    throw Error("Сначала восстановите migrate-delivery --resume "+saved.params.report);
+}
+
+/** @template T
+ * @param {string} root
+ * @param {(directory:string)=>T} prepare
+ * @returns {T} */
+export function withSetupLock(root, prepare) {
+  const directory = realpathSync(root);
+  if (!stat(join(directory, ".git"))) return prepare(directory);
+  return locked(directory, () => {
+    assertNoDeliveryMigration(directory);
+    return prepare(directory);
+  });
 }

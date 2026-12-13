@@ -18,3 +18,5 @@ Replace the uppercase arguments. On first review omit the second diff and the `-
 Treat unknown coverage as missing data. A file hint alone cannot prove conflict. Report findings with severity, path, reproduction and impact. Separate unresolved evidence from defects. Leave publication to the project's authorized process.
 
 Compare schemaVersion and strategy by full plan ID with the approved revision. Flag removed plans, changed targets and weaker integration requirements. Check each delivery reference against its stage branch.
+
+For vinteo-v1 check target for the plan MR and stageTarget for each delivery. Require approval and dependencies before each integration. Reject mixed formats and unapproved migration or archive exceptions.
