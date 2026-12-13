@@ -1,0 +1,101 @@
+{
+  "name": "planstage",
+  "version": "0.1.0",
+  "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "bin": {
+    "planstage": "bin/planstage.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "bin/planstage.mjs",
+    "dist/index.{mjs,d.mts}",
+    "dist/markdown/{parser,sections,entities,derived}.{mjs,d.mts}",
+    "dist/config/{roots,local}.{mjs,d.mts}",
+    "dist/storage/{repository,transactions}.{mjs,d.mts}",
+    "dist/application/{write,views,context,validate,diff,review,overlaps,change,readiness}.{mjs,d.mts}",
+    "dist/validation/{plan,contracts,documents,snapshot}.{mjs,d.mts}",
+    "dist/git/{snapshot,size,typescript}.{mjs,d.mts}",
+    "dist/providers/{local,gitlab}.{mjs,d.mts}",
+    "dist/index.{js,d.ts}",
+    "dist/core/{model,diagnostics}.{js,d.ts}",
+    "dist/config/resolve.{js,d.ts}",
+    "dist/storage/profiles.{mjs,d.mts}",
+    "dist/schemas/{registry,document}.{js,d.ts}",
+    "schemas/{lightweight,standard,strict,vinteo-v1}/schema.yaml",
+    "dist/storage/catalog.{js,d.ts}",
+    "dist/validation/workspace.{js,d.ts}",
+    "dist/storage/source.{mjs,d.mts}",
+    "dist/providers/github.{js,d.ts}",
+    "dist/application/change-provider.{js,d.ts}",
+    "integrations/{github-actions,gitlab-ci}/check.yml",
+    "dist/core/{contracts,conflicts}.{js,d.ts}",
+    "dist/application/{history,overlaps}.{js,d.ts}",
+    "dist/core/delivery.{js,d.ts}",
+    "dist/providers/manual.{js,d.ts}",
+    "dist/application/{evidence,graph,progress,coordination}.{js,d.ts}",
+    "dist/core/lifecycle.{js,d.ts}",
+    "dist/markdown/{directory,render}.{js,d.ts}",
+    "dist/application/migrate.{js,d.ts}",
+    "dist/application/transition.{js,d.ts}",
+    "dist/storage/journal.{js,d.ts}",
+    "dist/application/{init,update}.{js,d.ts}",
+    "dist/cli/setup.{js,d.ts}",
+    "dist/cli/plans.{mjs,d.mts}",
+    "dist/storage/setup.{mjs,d.mts}",
+    "dist/agents/{adapters,install}.{js,d.ts}",
+    "skills/{plan,implement,review,revise,complete}/SKILL.md",
+    "dist/storage/links.{mjs,d.mts}"
+  ],
+  "dependencies": {
+    "mdast-util-from-markdown": "2.1.0",
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "typescript": "^6.0.3"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test tests/e2e/standalone.test.mjs",
+    "test:upgrade": "node --test tests/e2e/upgrade.test.mjs"
+  },
+  "author": "Krivega",
+  "keywords": [
+    "cli",
+    "markdown",
+    "git",
+    "execution-plans",
+    "coding-agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Krivega/planstage.git"
+  },
+  "homepage": "https://github.com/Krivega/planstage#readme",
+  "bugs": {
+    "url": "https://github.com/Krivega/planstage/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

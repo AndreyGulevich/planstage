@@ -1,0 +1,53 @@
+import { revision } from "../markdown/entities.mjs";
+import { configPath, projectText } from "../storage/profiles.mjs";
+import { loadSchema, ProfileError, record, rules, validId, yaml, type Data } from "../schemas/registry.js";
+
+
+const str = (v: unknown) => typeof v === "string" && !!v.trim() && !/[\0\r\n]/.test(v);
+const path = (v: unknown) => str(v) && !(v as string).split("/").some(part => !part || /^(?:\.\.?|\.git)$|[\\:]|[. ]$/i.test(part));
+const array = (test: (v: unknown) => boolean) => (v: unknown) => Array.isArray(v) && v.every(test);
+const one = (...values: unknown[]) => (v: unknown) => values.includes(v);
+const limit = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0 && Number(v) <= 400;
+const shape: Data = {
+  version: one(1), schema: validId, schemaVersion: one(1), agents: array(validId), defaultScope: validId,
+  project: { type: one("generic", "game", "node"), name: str, owner: str, language: one("ru", "en") },
+  storage: { plans: path, assets: path, template: path, integrations: path, related: array(path) },
+  scopes: { "*": { root: (v: unknown) => v === "." || path(v), plans: path, assets: path, template: path, area: str, owner: str, format: one("feature", "sdk") } },
+  git: { base: str, target: str, branches: { plan: str, stage: (v: unknown) => str(v) && String(v).includes("{stage}") && !/[|\s`]/.test(String(v)) } },
+  workflow: { delivery: one("commit", "mr", "pr", "manual"), ...Object.fromEntries(rules.map(key => [key, one(true)])) },
+  provider: { type: one("local", "gitlab", "github", "manual") },
+  size: { limit, warning: limit, analyzer: one("typescript", "git") },
+  contracts: { requireRevision: one(true), requireTraceability: one(true) }
+};
+
+function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "", lock = false): Data {
+  const result = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    const field = prefix + key;
+    const rule = Object.hasOwn(fields, key) ? fields[key] : validId(key) && key !== "*" ? fields["*"] : undefined;
+    const prior = base[key];
+    if (record(rule) && record(value)) result[key] = merge(file, record(prior) ? prior : {}, value, rule, field + ".", lock);
+    else if (typeof rule !== "function" || !rule(value) || (lock && prior !== undefined && JSON.stringify(prior) !== JSON.stringify(value)))
+      throw new ProfileError(field, file);
+    else result[key] = value;
+  }
+  return result;
+}
+
+export const resolveConfig = (root: string, overrides?: Data, trusted?: Data) => resolveProject(root, overrides, trusted).config;
+
+export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}) {
+  const file = configPath(root);
+  const raw = projectText(root, file);
+  const local = raw === undefined ? {} : yaml(raw, file);
+  if (raw !== undefined && local.version !== 1) throw new ProfileError("version", file);
+  const project = merge(file, merge(file, {}, local), overrides);
+  const selected = merge(file, project, trusted, shape, "", true);
+  const schema = String(selected.schema ?? "vinteo-v1");
+  const profile = loadSchema(root, schema);
+  const config = merge(file, { version: 1, schema, project: { language: "ru" }, workflow: profile.workflow }, selected);
+  if (record(config.size) && Number(config.size.warning) > Number(config.size.limit ?? 400)) throw new ProfileError("size.warning", file);
+  const scopes = record(config.scopes) ? config.scopes : { project: {} };
+  if (!Object.hasOwn(scopes, String(config.defaultScope ?? Object.keys(scopes)[0]))) throw new ProfileError("defaultScope", file);
+  return { config, profile, configRevision: raw === undefined ? null : revision(raw) };
+}

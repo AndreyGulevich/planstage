@@ -1,0 +1,9 @@
+node_modules/
+*.tgz
+dist/
+.DS_Store
+.superpowers/
+.env
+.env.*
+*.log
+.npmrc

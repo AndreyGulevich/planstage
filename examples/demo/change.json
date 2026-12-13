@@ -1,0 +1,10 @@
+{
+  "version": "1.2.0",
+  "schema": "spec-driven",
+  "proposal": "## Why\nPlayers need a break.\n\n## What Changes\nAllow pausing a round.\n\n## Capabilities\n### Modified Capabilities\n- timer\n\n## Impact\nTimer controls",
+  "design": "## Context\nOffline play\n\n## Goals / Non-Goals\nPause a round locally.\n\n## Decisions\nKeep the remaining duration.\n\n## Risks / Trade-offs\nAvoid counting twice.",
+  "tasks": "## 1. Timer\n- [x] 1.1 Freeze timer\n- [ ] 1.2 Restore timer",
+  "specs": {
+    "timer": "## ADDED Requirements\n### Requirement: Pause round\nA pause MUST freeze the clock.\n\n#### Scenario: Pause\n- **WHEN** a player pauses\n- **THEN** time stops\n\n## MODIFIED Requirements\n### Requirement: Resume round\nResume MUST keep the remaining time.\n\n#### Scenario: Continue\n- **WHEN** a player resumes\n- **THEN** the clock continues\n\n## REMOVED Requirements\n### Requirement: Automatic restart\n**Reason**: Discards progress\n**Migration**: Resume instead\n\n## RENAMED Requirements\n- FROM: `### Requirement: Seconds`\n- TO: `### Requirement: Seconds remaining`"
+  }
+}

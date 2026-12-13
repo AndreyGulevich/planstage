@@ -1,0 +1,18 @@
+---
+name: planstage-review
+description: Use when reviewing a PlanStage stage, checking a revised proposal or comparing contract evidence across revisions.
+---
+
+# Review immutable snapshots
+
+Keep the review read-only. Run `planstage doctor --json` for local orientation. Resolve the plan ID, stage ST and full commit SHAs for the agreed base, previous review and current head. Keep unrelated worktree edits out of the comparison.
+
+```sh
+git diff BASE...HEAD_SHA
+git diff PRIOR HEAD_SHA
+planstage contracts ID --from BASE --ref PRIOR --to HEAD_SHA --stage ST --json
+```
+
+Replace the uppercase arguments. On first review omit the second diff and the `--ref PRIOR` pair. Read the plan at its path in each snapshot. Compare the last history entry with the previous review and use top-level changes for the overall scope. Check moved requirements on both sides. Inspect each stage, check and evidence binding against the actual code and test results.
+
+Treat unknown coverage as missing data. A file hint alone cannot prove conflict. Report findings with severity, path, reproduction and impact. Separate unresolved evidence from defects. Leave publication to the project's authorized process.

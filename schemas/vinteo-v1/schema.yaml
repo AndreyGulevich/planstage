@@ -1,0 +1,26 @@
+version: 1
+sections:
+  passport: {ru: "Паспорт функциональности", en: Feature passport, required: true}
+  summary: {ru: "Сводка для продолжения работы", en: Summary, required: true}
+  goal: {ru: "Описание функциональности", en: Description, required: true}
+  risks: {ru: "Impact — анализ воздействия", en: Risks, required: true}
+  impacts: {ru: "Impact Mapping — карта воздействия", en: Impact mapping, required: true}
+  scenarios: {ru: "Пользовательские сценарии", en: Scenarios, required: true}
+  screens: {ru: "UI/UX и визуальное проектирование", en: Screens, required: true}
+  requirements: {ru: "Функциональные требования", en: Requirements, required: true}
+  quality: {ru: "Нефункциональные требования", en: Quality requirements, required: true}
+  analysis: {ru: "Анализ существующей реализации", en: Current implementation, required: true}
+  architecture: {ru: "Архитектурное решение", en: Architecture, required: true}
+  files: {ru: "Карта изменений кода", en: Files, required: true}
+  errors: {ru: "Обработка ошибок и пограничные случаи", en: Error handling, required: true}
+  safety: {ru: "Безопасность и совместимость", en: Safety and compatibility, required: true}
+  checks: {ru: "Приёмочные тесты", en: Checks, required: true}
+  testing: {ru: "Стратегия тестирования", en: Testing, required: true}
+  stages: {ru: "Roadmap — дорожная карта реализации", en: Stages, required: true}
+  details: {ru: "Детальный план каждого этапа", en: Stage details, required: true}
+  traceability: {ru: "Матрица прослеживаемости требований", en: Traceability, required: true}
+  release: {ru: "Стратегия выпуска и отката", en: Release and rollback, required: true}
+  questions: {ru: "Открытые вопросы", en: Open questions, required: true}
+  decisions: {ru: "Журнал архитектурных и продуктовых решений", en: Decisions, required: true}
+  acceptance: {ru: "Итоговая приёмка функциональности", en: Final acceptance, required: true}
+  results: {ru: "Итоги реализации", en: Results, required: true}

@@ -1,0 +1,4 @@
+version: 1
+extends: strict
+sections:
+  controls: {ru: Управление, en: Controls, required: true}

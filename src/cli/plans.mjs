@@ -1,0 +1,69 @@
+import { parseArgs } from "node:util";
+import { createGitlabProvider, createPlanStage } from "../index.js";
+
+const commands = {
+  list: "[--scope NAME] [--status active|blocked|verifying|completed|cancelled] [--type feature|legacy] [--search TEXT]",
+  create: "--name TITLE --slug SLUG --issue TEXT [--base REF] [--scope NAME] [--dry-run]",
+  status: "ID [--stage ST]",
+  next: "ID",
+  read: "ID SECTION [--links]",
+  write: "ID SECTION|--entity KIND [--id KEY] --file PATH|- --revision SHA256 [--dry-run]",
+  roadmap: "ID [--stage ST]",
+  stage: "ID ST",
+  validate: "ID --mode draft|review|stage|final [--stage ST] [--base REF]",
+  impact: "ID [--stage ST]",
+  readiness: "ID --stage ST [--base REF] [--target-branch NAME] [--project HTTPS_URL]",
+  mr: "ID --type plan|--stage ST [--ref SHA] [--base REF] [--out PATH] [--dry-run]",
+  diff: "ID --from REF --to REF",
+  review: "ID --stage ST [--base REF] [--head REF]",
+};
+const legacy = new Set(["impact", "readiness", "mr", "diff", "review"]);
+const usage = (op) => "planstage " + op + " " + commands[op] + " [--json]";
+export const planHelp = [
+  ...Object.keys(commands).map(usage),
+  "  impact, readiness, mr, diff, review и запись карточек требуют профиля vinteo-v1.",
+  "  Код 1 — ошибки документа или блокировка. Код 2 — аргументы, конфликт или UNKNOWN.",
+];
+export const planCommand = (op) => Object.hasOwn(commands, op);
+
+export async function runPlan(root, op, args) {
+  if (args.length === 1 && ["--help", "-h"].includes(args[0])) return { help: usage(op) };
+  const options = Object.fromEntries(
+    [...commands[op].matchAll(/--([\w-]+)/g)].map(([, name]) => [
+      name,
+      { type: ["dry-run", "links"].includes(name) ? "boolean" : "string" },
+    ]),
+  );
+  const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
+  const [key, section] = positionals;
+  const count = ["list", "create"].includes(op)
+    ? 0
+    : op === "stage" || op === "read" || (op === "write" && !values.entity)
+      ? 2
+      : 1;
+  if (
+    positionals.length !== count ||
+    positionals.some((v) => !v) ||
+    Object.values(values).includes("") ||
+    (op === "validate" && !values.mode)
+  )
+    throw Error(usage(op));
+  const provider = values.project && createGitlabProvider({ project: values.project });
+  const api = createPlanStage({ root, provider });
+  if (api.profile.id !== "vinteo-v1" && legacy.has(op))
+    throw Error(op + " требует профиля vinteo-v1. Для переносимых схем используйте graph и delivery.");
+  switch (op) {
+    case "list":
+      return { plans: api.list(values) };
+    case "create":
+      return api.create(values);
+    case "read":
+      return api.read(key, section, values);
+    case "write":
+      return api.write(key, { ...values, section });
+    case "stage":
+      return api.stage(key, section);
+    default:
+      return api[op](key, values);
+  }
+}

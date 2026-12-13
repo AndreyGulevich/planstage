@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import { planCommand, planHelp, runPlan } from "../dist/cli/plans.mjs";
+import { setupCommand } from "../dist/cli/setup.js";
+import { parseArgs } from "node:util";
+import { agentSkills, listAgents, createGithubProvider, createGitlabProvider, inspectChange, createPlanStage, version, resolveConfig, loadSchema, listSchemas, createSchema } from "../dist/index.js";
+
+const args = process.argv.slice(2);
+const json = args.includes("--json");
+if (json) args.splice(args.indexOf("--json"), 1);
+const [command = "--help"] = args;
+const help = [
+  "PlanStage " + version,
+  "planstage [--help | --version] [--json]",
+  ...planHelp,
+  "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
+  "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
+  "planstage init | update [--interactive | --non-interactive] [--dry-run] [--revision SHA256] [--json]",
+  "planstage migrate ID (--to directory|single | --restore SHA256) [--dry-run] [--revision SHA256] [--json]",
+  "planstage agent list [--json]",
+  "planstage agent install|update [--agents codex,claude,cursor,copilot] [--client-version VERSION]",
+  "  [--revision SHA256] [--dry-run] [--json]",
+  "  Без --client-version создаются файлы без проверки версии клиента.",
+  "planstage block|resume|complete|cancel ID --reason TEXT --revision SHA256 [--dry-run] [--json]",
+  "planstage verify ID --to verifying --reason TEXT --revision SHA256 [--dry-run] [--json]",
+  "planstage change describe|check|size | ci --provider github|gitlab --project HTTPS_URL --number N",
+  "  --target BRANCH --base TARGET_SHA --head SOURCE_SHA [--merged MERGE_SHA] [--json]",
+  "  GitHub check/ci: --reviewer USER_ID --app APP_ID --check NAME",
+  "planstage contracts ID [--from REF] [--ref REF ...] [--to REF] [--stage ST] [--json]",
+  "planstage overlaps ID [--ref REF ...] [--json]",
+  "planstage coordinate ID --agent NAME --stage ST [--target REF] [--path PATH ...] [--file PEERS.json] [--json]",
+  "planstage graph ID [--file FILE.json] [--json]",
+  "planstage delivery ID [--file FILE.json] [--json]",
+  "planstage doctor | check --all [--base REF] [--json]",
+  "planstage config [--schema ID] [--language ru|en] [--json]",
+  "planstage schema list | validate ID | create ID [--extends ID] [--dry-run] [--json]",
+  "  -h, --help     Показать справку",
+  "  -v, --version  Показать версию",
+  "      --json     Вывести ответ в формате JSON",
+].join("\n");
+
+const agent = command === "agent";
+const setup = command === "init" || command === "update";
+const history = command === "contracts" || command === "overlaps";
+const remote = command === "change" || command === "ci";
+const move = ["block", "resume", "verify", "complete", "cancel"].includes(command);
+const coordinate = command === "coordinate";
+const proof = command === "delivery" || command === "graph";
+const audit = command === "doctor" || command === "check";
+if (planCommand(command)) {
+  try {
+    const result = await runPlan(process.cwd(), command, args.slice(1));
+    console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
+    if (result.readiness === "UNKNOWN") process.exitCode = 2;
+    else if (result.readiness === "BLOCKED" || result.errors?.length || (result.mode === "final" && result.pending?.length)) process.exitCode = 1;
+  } catch ({ message }) {
+    if (json) console.log(JSON.stringify({ errors: [{ message }] }));
+    else console.error(message);
+    process.exitCode = 2;
+  }
+} else if (command === "migrate" || agent || setup || history || remote || command === "schema" || command === "config" || audit || move || proof || coordinate) {
+  try {
+    const root = process.cwd();
+    const string = { type: "string" };
+    const flag = { type: "boolean" };
+    const options = command === "migrate" ? {to:string, restore:string, revision:string, "dry-run":flag} : agent ? {
+      agents:string, "client-version":string, revision:string, "dry-run":flag
+    } : setup ? {
+      interactive: flag, "non-interactive": flag, "dry-run": flag, revision: string,
+      ...(command === "init" && { type:string, schema:string, language:string, provider:string, agents:string, branch:string })
+    } : history ? {
+      ref: { ...string, multiple: true }, ...(command === "contracts" && {from:string,to:string,stage:string})
+    } : remote ? Object.fromEntries(
+      ["provider","project","number","target","base","head","merged","reviewer","app","check"].map(k => [k,string])
+    ) : coordinate ? {agent:string,stage:string,target:string,file:string,path:{...string,multiple:true}}
+      : proof ? { file: string } : move ? { reason: string, revision: string, to: string, "dry-run": { type: "boolean" } }
+      : audit ? { base: string, all: { type: "boolean" } } : command === "config" ? { schema: string, language: string }
+      : args[1] === "create" ? { extends: string, "dry-run": { type: "boolean" } } : {};
+    const { values, positionals } = parseArgs({ args: args.slice(1), options, allowPositionals: true });
+    const [action, id] = positionals, { schema, language } = values;
+    let result;
+    if (command === "migrate" && positionals.length === 1)
+      result = createPlanStage({root}).migrate(action, {...values, dryRun:values["dry-run"]});
+    else if (agent) {
+      if (positionals.length !== 1) throw Error(help);
+      if (action === "list" && !Object.keys(values).length) result = listAgents(root);
+      else if (action === "install" || action === "update") {
+        result = agentSkills(root, action, {
+          agents:values.agents?.split(",").map(id=>id.trim()), clientVersion:values["client-version"],
+          dryRun:values["dry-run"], revision:values.revision
+        });
+        if (result.conflicts.length) process.exitCode = 1;
+      } else throw Error(help);
+    } else if (setup) {
+      const {interactive, "non-interactive": silent, ...flags} = values;
+      if (positionals.length || (interactive && silent)) throw Error(help);
+      const dialog = interactive || (!silent && !json && process.stdin.isTTY);
+      const input = dialog && createInterface({input:process.stdin, crlfDelay:Infinity});
+      try {
+        const answers = input && input[Symbol.asyncIterator]();
+        result = await setupCommand(root,command,flags,input ? async question => {
+          process.stderr.write(question + " ");
+          const answer = await answers.next();
+          if (answer.done) throw Error("Диалог прерван");
+          return answer.value.trim();
+        } : undefined);
+        if (result.conflicts.length) process.exitCode = 1;
+      } finally { if (input) input.close(); }
+    } else if (history && positionals.length === 1) {
+      const api = createPlanStage({root});
+      const {ref:refs,from,to,stage} = values;
+      result = command === "contracts" ? api.contracts(action,{refs,from,to,stage}) : api.overlaps(action,{refs});
+    } else if (remote) {
+      const { project, provider: type, number, target, base, head, merged, reviewer, app, check } = values;
+      const ci = command === "ci";
+      if (!["github","gitlab"].includes(type) || !project || !/^\d+$/.test(number) ||
+        (ci ? positionals.length : positionals.length !== 1 || !["describe","check","size"].includes(action))) throw Error(help);
+      const request = { number:Number(number), target, base, head, merged };
+      if (ci && type === "github" && process.env.GITHUB_ACTIONS === "true" &&
+          project !== "https://github.com/" + process.env.GITHUB_REPOSITORY)
+        throw Error("Другой проект GitHub Actions");
+      if (ci && type === "gitlab" && (process.env.CI_PROJECT_URL !== project || !process.env.PLANSTAGE_GITLAB_TOKEN))
+        throw Error("Нет доступа к проекту CI");
+      const provider = type === "github"
+        ? createGithubProvider({project,reviewer:Number(reviewer),app:Number(app),check,token:process.env.GITHUB_TOKEN})
+        : createGitlabProvider({project,readToken:ci ? process.env.PLANSTAGE_GITLAB_TOKEN : undefined});
+      result = ci ? await inspectChange(provider, "ci", request)
+        : await createPlanStage({root,provider}).change(action,request);
+      process.exitCode = { READY:0, BLOCKED:1, UNKNOWN:2 }[result.status];
+    } else if (coordinate && positionals.length === 1) {
+      const { agent, stage, target, file, path } = values;
+      result = createPlanStage({ root }).coordinate(action, { agent, stage, target, peers: file, files: path });
+    } else if (command === "graph" && positionals.length === 1) {
+      result = await createPlanStage({ root }).graph(action, values.file);
+    } else if (command === "delivery" && positionals.length === 1) {
+      result = await createPlanStage({ root }).delivery(action, values.file);
+      process.exitCode = { READY: 0, BLOCKED: 1, UNKNOWN: 2 }[result.status];
+    } else if (move && positionals.length === 1)
+      result = createPlanStage({ root }).transition(action, command, { ...values, dryRun: values["dry-run"] });
+    else if (audit && !positionals.length && !!values.all === (command === "check")) {
+      const api = createPlanStage({ root });
+      result = command === "doctor" ? api.doctor(values) : api.checkAll(values);
+      if (result.errors.length) process.exitCode = 1;
+    } else if (command === "config" && !positionals.length)
+      result = resolveConfig(root, { ...(schema !== undefined && { schema }), ...(language !== undefined && { project: { language } }) });
+    else if (command === "schema" && action === "list" && positionals.length === 1) result = { schemas: listSchemas(root) };
+    else if (command === "schema" && action === "validate" && positionals.length === 2) result = loadSchema(root, id);
+    else if (command === "schema" && action === "create" && positionals.length === 2) result = createSchema(root, id, values.extends, values["dry-run"]);
+    else throw Error(help);
+    console.log(JSON.stringify(result, null, json ? 0 : 2));
+  } catch ({ message, field, file }) {
+    if (json) console.log(JSON.stringify({ errors: [{ message, field, file }] }));
+    else console.error(message);
+    process.exitCode = 2;
+  }
+} else if (args.length > 1 || !["--help", "-h", "--version", "-v"].includes(command)) {
+  const message = "Проверьте аргументы с помощью planstage --help";
+  if (json) console.log(JSON.stringify({ errors: [{ message }] }));
+  else console.error(message);
+  process.exitCode = 2;
+} else if (command === "--version" || command === "-v") {
+  console.log(json ? JSON.stringify({ version }) : version);
+} else {
+  console.log(json ? JSON.stringify({ version, help }) : help);
+}

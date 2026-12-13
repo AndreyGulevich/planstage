@@ -1,0 +1,98 @@
+# PlanStage
+
+Keep execution plans in Markdown alongside the code they describe. Developers and coding agents can use the same Git history, stage dependencies and acceptance checks through a CLI or a JavaScript API.
+
+[Русская документация](https://github.com/Krivega/planstage/blob/main/README.ru.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
+
+## Quick start
+
+Use Node.js 22.12 or later and Git. Run these commands at the root of a trusted Git checkout with at least one commit. This example assumes a local branch named `main`. Substitute your own target branch if needed.
+
+```sh
+npm install --save-dev --save-exact planstage
+npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
+```
+
+Review the proposed files, then apply the same options. For automation, pass the SHA-256 from the preview as `--revision` to reject a stale preview.
+
+```sh
+npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none
+npx planstage create --name "Pause timer" --slug timer --issue DEMO-1 --base main
+npx planstage list --search timer
+npx planstage status timer
+```
+
+PlanStage creates `.planstage/config.yaml`, an index and a Markdown draft under `docs/plans/active/`. Open the draft and fill in the four sections. Keep the headings and their anchors.
+
+```md
+## 1. Goal {#goal}
+
+Players can pause the clock.
+
+## 2. Scope {#scope}
+
+One offline round.
+
+## 3. Stages {#stages}
+
+| ST-01 | Pause the clock | None | 10 | 0 | 10 | - | Pending |
+
+## 4. Checks {#checks}
+
+| CHECK-01 | ST-01 Time stays constant while paused | Pending |
+```
+
+Each stage row records its ID, title, dependencies, added lines, removed lines, total lines, delivery reference and status. Separate dependency IDs with commas.
+
+```sh
+npx planstage validate timer --mode review
+npx planstage check --all
+npx planstage next timer --json
+npx planstage graph timer --json
+```
+
+The next suggested stage is `ST-01`. A suggestion only describes the document. Use `delivery` to verify supporting evidence.
+
+For projects without npm metadata, install the CLI separately with `npm install -g planstage` and run `planstage` from the project root.
+
+## Editing and verification
+
+- Use `read timer goal --json` to get the section and the revision of the whole plan. Preview an edit with `write timer goal --file goal.md --revision SHA256 --dry-run`. Review the result and repeat without `--dry-run`. If another contributor changed the document, read it again and reconcile the edits.
+- Use `doctor` for catalog checks and `validate` for draft, review, stage and final checks. For final acceptance, both `errors` and `pending` must be empty.
+- With local delivery, record a full commit SHA reachable from the target branch and set the stage to `Committed`. Record successful checks as `Passed`. For manual acceptance use `Accepted` with a named witness, author and reason.
+- Run `delivery timer --file proof.json` and require `READY` before closing the plan. Evidence includes a plan revision, a stage, a check, the input revision and a log digest. A change to the plan invalidates the previous evidence. See [the evidence example](https://github.com/Krivega/planstage/blob/main/docs/migration.md#local-evidence).
+- Transitions include `block`, `resume`, `verify --to verifying`, `complete` and `cancel`. Supply the plan ID, a reason and the current revision. Preview first. The `complete` command checks recorded document statuses. It does not contact a provider or verify logs.
+- Most commands support `--json`. Exit code 1 indicates a failed check, setup conflict or blocked result. Code 2 indicates an invalid invocation, stale revision, access issue or unknown result. See `planstage --help` for command syntax. Diagnostics are primarily in Russian.
+
+## Profiles and integrations
+
+`init` defaults to the standard profile, Russian headings and Codex instructions. Specify `--agents none` to leave agent instructions alone. The lightweight profile above has four sections. Standard adds requirements, architecture and risks. Strict also requires traceability, evidence and limits. The legacy `vinteo-v1` profile supports 24-section documents, GitLab readiness and MR descriptions. Projects without configuration default to the legacy reader.
+
+Install optional agent skills separately with `planstage agent install --agents codex --dry-run`. GitHub and GitLab checks require trusted provider settings. The repository includes CI examples and read-only prototypes for MCP, schema catalogs and OpenSpec comparisons.
+
+## JavaScript and TypeScript
+
+```js
+import { createPlanStage } from "planstage";
+
+const plans = createPlanStage({ root: process.cwd() });
+for (const { id } of plans.list({ type: "feature" })) {
+  console.log(id, plans.status(id), plans.next(id));
+}
+```
+
+The package is ESM and ships TypeScript declarations. The Git line counter works without TypeScript. The optional TypeScript analyzer requires TypeScript 6 from 6.0.3.
+
+## Development
+
+```sh
+npm ci --ignore-scripts
+npm test
+npm pack --dry-run
+```
+
+The tests install the packed CLI in temporary Git projects. They do not need a GitHub or GitLab account. The historical preview upgrade matrix requires separate private fixtures.
+
+## License
+
+[MIT](https://github.com/Krivega/planstage/blob/main/LICENSE)

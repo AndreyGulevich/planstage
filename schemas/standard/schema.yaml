@@ -1,0 +1,6 @@
+version: 1
+extends: lightweight
+sections:
+  architecture: {ru: Архитектура, en: Architecture, required: true}
+  risks: {ru: Риски, en: Risks, required: true}
+  requirements: {ru: Требования, en: Requirements, required: true}

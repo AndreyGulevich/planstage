@@ -1,0 +1,36 @@
+import type { ChangeRequest } from "../application/change-provider.js";
+export interface DeliveryRecord {
+  plan: string; stage: string; check: string;
+  source: "commit" | "manual" | "gitlab" | "github";
+  revision: string; input: string;
+  author: string; limitations: string[]; log: string; digest: string;
+  result: "passed" | "failed" | "revoked";
+  name?: string; reason?: string;
+}
+export interface DeliveryOptions {
+  records?: DeliveryRecord[];
+  mergeRequests?: Record<string, ChangeRequest>;
+  pullRequests?: Record<string, ChangeRequest>;
+  agent?: { evidence: unknown; finish: unknown; author: string; limitations: string[] };
+}
+export type Status = "READY" | "BLOCKED" | "UNKNOWN";
+export interface DeliveryStep {
+  id: string; checks: string[]; declared?: string;
+  status: Status; reason?: string; evidence: DeliveryRecord[];
+}
+export interface DeliveryReport {
+  id: string; revision: string; status: Status; steps: DeliveryStep[]; unassigned: string[];
+  progress: { total: number; completed: number; merged: number; committed: number; manual: number; unconfirmed: number };
+}
+
+export function summarize(id: string, revision: string, steps: DeliveryStep[], unassigned: string[]): DeliveryReport {
+  const total = steps.length;
+  const accepted = steps.filter(s => s.status === "READY");
+  const count = (source: DeliveryRecord["source"]) => accepted.filter(s => s.evidence[0]?.source === source).length;
+  const completed = accepted.length;
+  const status = !total || unassigned.length || steps.some(s => s.status === "BLOCKED") ? "BLOCKED" : completed === total ? "READY" : "UNKNOWN";
+  return { id, revision, steps, status, unassigned, progress: {
+    total, completed, merged: count("gitlab") + count("github"), committed: count("commit"),
+    manual: count("manual"), unconfirmed: total - completed,
+  } };
+}

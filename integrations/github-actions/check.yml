@@ -1,0 +1,32 @@
+# Отдельная проверка в доверенной ветке после завершения проверяемого задания.
+# Нужен изолированный runner с закреплённой версией planstage в PATH.
+name: PlanStage
+on:
+  workflow_dispatch:
+    inputs:
+      number: { required: true, type: number }
+      base: { required: true, type: string }
+      head: { required: true, type: string }
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+jobs:
+  verify:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: [self-hosted, planstage]
+    steps:
+      - name: Verify PR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.number }}
+          BASE: ${{ inputs.base }}
+          HEAD_SHA: ${{ inputs.head }}
+          TARGET: ${{ github.event.repository.default_branch }}
+          REVIEWER: ${{ vars.PLANSTAGE_REVIEWER_ID }}
+          APP: ${{ vars.PLANSTAGE_APP_ID }}
+          CHECK_NAME: ${{ vars.PLANSTAGE_CHECK_NAME }}
+        run: |
+          planstage ci --provider github --project "https://github.com/$GITHUB_REPOSITORY" \
+            --number "$PR" --target "$TARGET" --base "$BASE" --head "$HEAD_SHA" \
+            --reviewer "$REVIEWER" --app "$APP" --check "$CHECK_NAME" --json

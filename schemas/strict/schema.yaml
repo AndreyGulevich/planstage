@@ -1,0 +1,7 @@
+version: 1
+extends: standard
+workflow: {requireFinalAcceptance: true}
+sections:
+  traceability: {ru: Трассировка, en: Traceability, required: true}
+  evidence: {ru: Подтверждения, en: Evidence, required: true}
+  limits: {ru: Лимиты, en: Limits, required: true}

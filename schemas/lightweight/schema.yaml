@@ -1,0 +1,6 @@
+version: 1
+sections:
+  goal: {ru: Цель, en: Goal, required: true}
+  scope: {ru: Границы, en: Scope, required: true}
+  stages: {ru: Этапы, en: Stages, required: true}
+  checks: {ru: Проверки, en: Checks, required: true}

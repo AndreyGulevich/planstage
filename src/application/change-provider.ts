@@ -1,0 +1,124 @@
+import { Blocked, requireEvidence as check } from "../providers/gitlab.mjs";
+import { contractProject } from "../validation/contracts.mjs";
+import { compareSnapshot } from "../git/snapshot.mjs";
+import { measureChanges } from "../git/size.mjs";
+import type { Status } from "../core/delivery.js";
+import type { Data } from "../schemas/registry.js";
+
+export type ChangeRequest = { number: number; target: string; base: string; head: string; merged?: string };
+export type ChangeAction = "describe" | "size" | "check" | "ci";
+export type Change = Omit<ChangeRequest, "merged"> & {
+  projectId: number;
+  title: string;
+  source: string;
+  merged: string | null;
+  approver?: number;
+  run?: number;
+  start: string;
+  diffBase?: string;
+};
+export interface DeliveryProvider {
+  type: "github" | "gitlab";
+  project: string;
+  inspect(request: ChangeRequest, verify: boolean): Promise<Change>;
+}
+export type ChangeResult = {
+  status: Status;
+  reason?: string;
+  verified: boolean;
+  provider?: DeliveryProvider["type"];
+  project?: string;
+  change?: Change;
+  size?: ReturnType<typeof measureChanges>;
+};
+type Workspace = {
+  root: string;
+  config: { git?: Data; workflow?: Data; provider?: Data; size?: Data; schema?: string };
+};
+const sha = (s: unknown) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
+const branch = (s: unknown) => String(s).replace(/^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)/, "");
+
+export async function inspectChange(
+  provider: DeliveryProvider,
+  action: ChangeAction,
+  request: ChangeRequest,
+  workspace?: Workspace
+): Promise<ChangeResult> {
+  const verify = action === "ci" || action === "check";
+  try {
+    if (!provider?.inspect || !["github", "gitlab"].includes(provider.type)) throw Error();
+    const { type, project } = provider;
+    const { number, target, head, base, merged } = request;
+    if (
+      !["ci", "check", "describe", "size"].includes(action) ||
+      !Number.isSafeInteger(number) ||
+      number < 1 ||
+      typeof target !== "string" ||
+      !target.trim() ||
+      !sha(head) ||
+      !sha(base) ||
+      (merged !== undefined && !sha(merged))
+    )
+      throw Error();
+    if (workspace) {
+      const { git: refs, provider: selected, workflow, schema } = workspace.config;
+      check(contractProject(workspace.root) === project, "Другой проект origin");
+      check(
+        (selected?.type ?? "gitlab") === type &&
+          (!workflow?.delivery || workflow.delivery === (type === "github" ? "pr" : "mr")),
+        "Провайдер расходится с политикой"
+      );
+      check(type !== "github" || (schema && schema !== "vinteo-v1"), "Vinteo требует GitLab");
+      for (const ref of [refs?.target, refs?.base])
+        if (ref) check(sha(ref) ? ref === base : branch(ref) === target, "Другая цель проекта");
+    }
+    const input = Object.freeze({ number, target, head, base, merged });
+    const change = await provider.inspect(input, verify);
+    const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
+    if (
+      !id(change.projectId) || !sha(change.start) ||
+      !change.source ||
+      typeof change.title !== "string" ||
+      (verify && (!id(change.approver) || !id(change.run)))
+    )
+      throw Error();
+    check(
+      change.number === number &&
+        change.target === target &&
+        change.head === head &&
+        change.base === base &&
+        change.merged === (merged ?? null),
+      "Ответ не соответствует запросу"
+    );
+    const original = JSON.stringify(change);
+    const result: ChangeResult = { status: "READY", verified: verify, provider: type, project, change };
+    if (action === "size") {
+      if (!workspace) throw Error();
+      const { root, config } = workspace;
+      // Исходная пара сохранена провайдером и после fast-forward, squash или rebase.
+      if (type === "gitlab" && !sha(change.diffBase)) throw Error();
+      const snapshot = compareSnapshot(root, { base: change.start, head }, (s: unknown) => s);
+      if (snapshot.base === head || (change.diffBase && change.diffBase !== snapshot.base)) throw Error();
+      result.size = measureChanges(snapshot, {
+        analyzer: "git",
+        warning: Math.min(350, Number(config.size?.limit ?? 400)),
+        ...config.size,
+      });
+      if (result.size.status === "fail") {
+        result.status = "BLOCKED";
+        result.reason = "Превышен размер изменения";
+      }
+    }
+    const again = await provider.inspect(input, verify);
+    check(JSON.stringify(again) === original, "Изменились данные поставки");
+    return result;
+  } catch (e) {
+    return e instanceof Blocked
+      ? { status: "BLOCKED", verified: false, reason: e.message }
+      : {
+          status: "UNKNOWN",
+          verified: false,
+          reason: "Не удалось подтвердить данные провайдера, параметры или историю Git",
+        };
+  }
+}

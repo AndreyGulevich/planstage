@@ -1,0 +1,121 @@
+import { configPath } from "../storage/profiles.mjs";
+import { selectAgents } from "../agents/adapters.js";
+import { stringify } from "yaml";
+import { resolveProject } from "../config/resolve.js";
+import { renderPlan } from "../schemas/document.js";
+import { rules, type Data, type Language } from "../schemas/registry.js";
+
+export interface InitOptions {
+  type?: string;
+  schema?: string;
+  language?: string;
+  provider?: string;
+  agents?: string[];
+  branch?: string;
+}
+export const instructions = "AGENTS.md";
+export const start = "<!-- planstage:start -->",
+  end = "<!-- planstage:end -->";
+const delivery = new Map([
+  ["local", "commit"],
+  ["github", "pr"],
+  ["gitlab", "mr"],
+  ["manual", "manual"],
+]);
+const legacy = "vinteo-v1";
+
+function initial(options: InitOptions) {
+  const { type = "generic", schema = "standard", language = "ru", agents = ["codex"] } = options;
+  const strict = schema === legacy;
+  const { provider = strict ? "gitlab" : "local", branch = strict ? "next" : "main" } = options;
+  if (
+    !delivery.has(provider) ||
+    !/^[a-zA-Z0-9_][a-zA-Z0-9._/-]*$/.test(branch) ||
+    branch.split("/").some((part) => !part || /^\.|\.\.|\.lock$|\.$/.test(part))
+  )
+    throw Error("Проверьте провайдера и имя целевой ветки");
+  const remote = provider === "gitlab" || provider === "github";
+  return {
+    version: 1,
+    project: { type, language },
+    schema,
+    storage: strict
+      ? { plans: "docs/exec-plans", assets: "docs/feature-assets" }
+      : { plans: "docs/plans", assets: "docs/plan-assets" },
+    git: { base: (remote ? "origin/" : "") + branch, target: "refs/heads/" + branch },
+    provider: { type: provider },
+    workflow: {
+      delivery: delivery.get(provider),
+      requireFinalAcceptance: true,
+      ...(strict && Object.fromEntries(rules.map((key) => [key, true]))),
+    },
+    size: { analyzer: strict ? "typescript" : "git" },
+    agents,
+  };
+}
+
+export function blueprint(root: string, options: InitOptions, installed: boolean) {
+  const seed = installed ? undefined : initial(options);
+  const { config, profile } = resolveProject(root, seed);
+  const project = config.project as Data,
+    storage = config.storage as Data;
+  const language = project.language as Language,
+    en = language === "en";
+  const agents = config.agents as string[],
+    provider = (config.provider as Data)?.type as string;
+  const strict = profile.id === legacy;
+  selectAgents(agents);
+  if (
+    !delivery.has(provider) ||
+    delivery.get(provider) !== (config.workflow as Data).delivery
+  )
+    throw Error("Проверьте agents, provider и workflow.delivery");
+  if (strict && (en || provider !== "gitlab" || !rules.every((key) => (config.workflow as Data)[key])))
+    throw Error("Для vinteo-v1 нужны ru, GitLab и строгая политика поставки");
+  const plans = strict ? "docs/exec-plans" : "docs/plans",
+    assets = strict ? "docs/feature-assets" : "docs/plan-assets";
+  if (storage?.plans !== plans || storage.assets !== assets || storage.template || config.scopes)
+    throw Error("Перенос каталогов и настройка scopes требуют отдельной миграции");
+  const selected: InitOptions = {
+    type: project.type as string,
+    schema: profile.id,
+    language,
+    provider,
+    agents,
+    branch: String((config.git as Data)?.target).replace(/^refs\/heads\//, ""),
+  };
+  if (
+    installed &&
+    Object.entries(options).some(
+      ([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(selected[k as keyof InitOptions])
+    )
+  )
+    throw Error("Параметры отличаются. Измените " + configPath(root) + " и выполните update --dry-run");
+  const template = renderPlan(
+    profile,
+    { id: "PLAN-20000101-EXAMPLE", title: en ? "Plan title" : "Название плана" },
+    language
+  ).replace("PLAN-20000101-EXAMPLE", "{{ID}}");
+  const block = [
+    start,
+    "## PlanStage",
+    "",
+    (en ? "Plans" : "Планы") + " — \x60" + plans + "/active/\x60 (" + profile.id + ").",
+    en
+      ? "Run \x60planstage doctor\x60 before editing and \x60planstage check --all\x60 after edits."
+      : "Перед правками выполните \x60planstage doctor\x60, после — \x60planstage check --all\x60.",
+    end,
+  ].join("\n");
+  const index = en
+    ? "# Active plans\n\n| Priority | Plan | Next step | Review |"
+    : "# Активные планы\n\n| Приоритет | План | Следующий шаг | Пересмотр |";
+  return {
+    selected,
+    plans,
+    assets,
+    template,
+    block: agents.length ? block : "",
+    index: index + "\n| --- | --- | --- | --- |\n",
+    config: seed && stringify(seed),
+  };
+}

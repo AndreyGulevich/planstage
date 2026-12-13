@@ -1,0 +1,62 @@
+export { listAgents, agentSkills, type AgentOptions } from "./agents/install.js";
+export { initProject, updateProject } from "./application/update.js";
+export type { InitOptions } from "./application/init.js";
+export type { ContractRule, ContractProof } from "./core/contracts.js";
+export type { Assignment, Warning as CoordinationWarning } from "./core/conflicts.js";
+export type { CoordinationOptions, AssignedEdit } from "./application/coordination.js";
+export type { PlanGraph } from "./application/graph.js";
+export type { HistoryOptions } from "./application/history.js";
+import { inspectChange, type DeliveryProvider, type ChangeAction, type ChangeRequest } from "./application/change-provider.js";
+export * from "./application/change-provider.js";
+export { createGithubProvider } from "./providers/github.js";
+import { migrate, type MigrationOptions } from "./application/migrate.js";
+export type { MigrationOptions };
+import { createPlanStage as open } from "./storage/repository.mjs";
+import { parsePlan as parse } from "./core/model.js";
+import type { FormatOptions } from "./core/diagnostics.js";
+import { resolveConfig, resolveProject } from "./config/resolve.js";
+import { loadSchema, type Language, type Data } from "./schemas/registry.js";
+import { renderPlan, type PlanInput } from "./schemas/document.js";
+
+export * from "./index.mjs";
+export * from "./core/model.js";
+export type { DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
+export { resolveConfig, renderPlan };
+export { loadSchema, createSchema, listSchemas, ProfileError, type Profile, type Language } from "./schemas/registry.js";
+export { PlanFormatError, type Diagnostic, type DiagnosticCode, type FormatOptions } from "./core/diagnostics.js";
+
+/** Compatibility with adapters written for the private preview. */
+export { createPlanStage as createPlanflow };
+export type Planflow = PlanStage;
+export type PlanflowOptions = PlanStageOptions;
+
+export interface PlanStageOptions {
+  root: string;
+  config?: FormatOptions & Data;
+  trusted?: Data;
+  provider?: unknown;
+}
+
+import { legacyProfile as legacy } from "./markdown/sections.mjs";
+export const parsePlan = (source: string, config: FormatOptions = {}) => parse(source, config, legacy);
+export type PlanStage = ReturnType<typeof createPlanStage>;
+
+export function createPlanStage({ root, config, provider, trusted }: PlanStageOptions) {
+  // Прежние адаптеры передают полный объект с функциями. Не смешиваем его с данными рабочей ветки.
+  const adapter = config && ("provider" in config || "schemaVersion" in config || typeof (config.size as Data)?.classify === "function");
+  const { config: settings, profile, configRevision } = adapter && !("version" in config) && !("schema" in config) && !trusted
+    ? { config, profile: legacy, configRevision: undefined } : resolveProject(root, config, trusted);
+  const language = (settings.project as Data)?.language as Language | undefined;
+  const render = (input: PlanInput, lang = language) => renderPlan(profile, input, lang);
+  const parseText = (text: string) => parse(text, settings, profile, (settings.size as Data)?.limit as number | undefined);
+  const portable = profile.id !== "vinteo-v1";
+  const api = open({ root, config: settings, configRevision, provider, portable: portable ? { render, parse: parseText, profile } : undefined });
+  const change = (action: ChangeAction, request: ChangeRequest) =>
+    inspectChange(provider as DeliveryProvider, action, request, { root, config: settings });
+  return {
+    migrate: (key: string, options: MigrationOptions) => migrate(root, settings, key, options, parseText),
+    ...api, change, ci: (request: ChangeRequest) => change("ci", request),
+    profile: structuredClone(profile), render, parse: parseText,
+    model: (key: string) => parseText(api.locate(key).text ?? "")
+  };
+}

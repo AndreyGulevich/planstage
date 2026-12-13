@@ -1,0 +1,14 @@
+# Запуск отдельного конвейера через веб-интерфейс в защищённой основной ветке.
+# На защищённом runner закреплена версия planstage. Нужен доступ к API чтения MR, approvals, pipelines и branches.
+# PLANSTAGE_GITLAB_TOKEN — защищённый, маскируемый токен проекта с правом read_api.
+planstage-check:
+  tags: [planstage]
+  variables:
+    GIT_STRATEGY: empty
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - |
+      planstage ci --provider gitlab --project "$CI_PROJECT_URL" \
+        --number "$PLANSTAGE_MR" --target "$CI_DEFAULT_BRANCH" \
+        --base "$PLANSTAGE_BASE" --head "$PLANSTAGE_HEAD" --json
