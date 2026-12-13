@@ -38,6 +38,10 @@ type Workspace = {
   config: { git?: Data; workflow?: Data; provider?: Data; size?: Data; schema?: string };
 };
 const sha = (s: unknown) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
+export function validChangeRequest({number, target, head, base, merged}: ChangeRequest) {
+  return Number.isSafeInteger(number) && number > 0 && typeof target === "string" && !!target.trim() &&
+    sha(head) && sha(base) && (merged === undefined || sha(merged));
+}
 const branch = (s: unknown) => String(s).replace(/^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)/, "");
 
 export async function inspectChange(
@@ -51,16 +55,7 @@ export async function inspectChange(
     if (!provider?.inspect || !["github", "gitlab"].includes(provider.type)) throw Error();
     const { type, project } = provider;
     const { number, target, head, base, merged } = request;
-    if (
-      !["ci", "check", "describe", "size"].includes(action) ||
-      !Number.isSafeInteger(number) ||
-      number < 1 ||
-      typeof target !== "string" ||
-      !target.trim() ||
-      !sha(head) ||
-      !sha(base) ||
-      (merged !== undefined && !sha(merged))
-    )
+    if (!["ci", "check", "describe", "size"].includes(action) || !validChangeRequest(request))
       throw Error();
     if (workspace) {
       const { git: refs, provider: selected, workflow, schema } = workspace.config;
@@ -113,7 +108,8 @@ export async function inspectChange(
       }
     }
     const again = await provider.inspect(input, verify);
-    check(digest(again) === original, "Изменились данные поставки");
+    if (digest(again) !== original)
+      return {status:workspace?.planStrategy ? "UNKNOWN" : "BLOCKED", verified:false, reason:"Изменились данные поставки"};
     return result;
   } catch (e) {
     // Для проверок без стратегии сохраняем прежний UNKNOWN для MR из форка.

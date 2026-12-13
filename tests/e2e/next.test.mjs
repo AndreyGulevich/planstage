@@ -5,6 +5,16 @@ import { join } from "node:path";
 import { hash, scenario } from "../helpers/scenario.mjs";
 import { fixture } from "./accept-fixture.mjs";
 
+test("Повреждённый файл next не раскрывает фрагменты доказательств", async () => {
+  const {root,run,id}=await scenario();
+  for (const [keys,raw] of [[[id],"PRIVATE_VALUE invalid"], [[], '{"byPlan":PRIVATE_VALUE}']]) {
+    writeFileSync(join(root,"proof.json"),raw);
+    const result=run(["next",...keys,"--verified","--file","proof.json"],2);
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+    assert.deepEqual([result.status,result.partial,result.next,result.failed],["UNKNOWN",true,null,[id]]);
+  }
+});
+
 test("next и why разделяют решение и коды, обычная подсказка остаётся прежней",async()=>{
   const {run,id}=await scenario();
   assert.equal(run(["next",id]).next,null);

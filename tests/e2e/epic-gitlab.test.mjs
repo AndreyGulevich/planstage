@@ -8,11 +8,15 @@ function remote(t,delivery="commit") {
   const { root, head, evidence, id, provider:{project} }=f;
   const merged="e".repeat(40), base="a".repeat(40);
   evidence.epicRequest={number:42,head,base,target:"main",merged};
-  const state={head,source:"epic/test",approved:true,run:101,ci:head,target:"main",status:"merged",projectId:1,sourceId:1};
+  const state={head,source:"epic/test",approved:true,run:101,ci:head,target:"main",status:"merged",projectId:1,sourceId:1,
+    start:base,diffBase:base,branchReads:0};
   const get=async (path,query)=>{
     if(!path) return {id:1,web_url:project};
     if(path==="/repository/branches/main") return {name:"main",commit:{id:base}};
-    if(path==="/repository/branches/epic%2Ftest") return {name:"epic/test",commit:{id:state.head}};
+    if(path==="/repository/branches/epic%2Ftest") {
+      state.branchReads++;
+      return {name:"epic/test",commit:{id:state.head}};
+    }
     if(path==="/repository/merge_base") return {id:query["refs[]"][0]};
     const n=Number(path.split("/")[2]);
     const iid=path.startsWith("/pipelines/")&&n===state.run ? 42 : n;
@@ -22,7 +26,7 @@ function remote(t,delivery="commit") {
     const final=iid===42;
     return {iid,project_id:state.projectId,web_url:project+"/-/merge_requests/"+iid,target_project_id:1,source_project_id:state.sourceId,
       source_branch:final?state.source:"stage-1",target_branch:final?state.target:"epic/test",sha:head,
-      diff_refs:{head_sha:head,start_sha:base,base_sha:base},state:state.status,title:"Change",
+      diff_refs:{head_sha:head,start_sha:state.start,base_sha:state.diffBase},state:state.status,title:"Change",
       draft:false,has_conflicts:false,merge_commit_sha:null,squash_commit_sha:final?merged:null,
       head_pipeline:{id:final?state.run:iid,sha:head,status:"success"}};
   };
@@ -44,7 +48,37 @@ for(const delivery of ["commit","mr"]) test("Итоговый squash в GitLab �
   await assert.rejects(api.complete(id,{...options,previewDigest,dryRun:false}));
   state.run--;
   await api.complete(id,{...options,previewDigest,dryRun:false});
-  assert.ok(api.receipt(id).receipt.facts.some(f=>f.role==="epic" && f.number===42));
+  assert.ok(api.receipt(id).receipt.facts.some(f=>f.role==="epic" && f.number===42 &&
+    f.start===state.start && f.diffBase===state.diffBase));
+});
+
+for (const key of ["start","diffBase"]) test("Замена "+key+" итогового MR требует повторного просмотра", async t=>{
+  const {api,id,state,evidence,record}=remote(t);
+  const options={reason:"OK",revision:record.revision,evidence};
+  const {previewDigest}=await api.complete(id,{...options,dryRun:true});
+  assert.ok(previewDigest);
+  state[key]="b".repeat(40);
+  await assert.rejects(api.complete(id,{...options,dryRun:false,previewDigest}),/previewDigest/);
+  assert.equal(api.status(id).status,"active");
+});
+
+test("Неполное свидетельство итогового MR блокирует приёмку до обращения к GitLab",async t=>{
+  const {check,state,evidence}=remote(t);
+  const request=evidence.epicRequest;
+  for (const patch of [{number:undefined},{base:undefined},{number:0},{merged:"bad"},{head:undefined},{target:undefined}]) {
+    evidence.epicRequest={...request,...patch};
+    assert.equal((await check()).epic.status,"BLOCKED");
+  }
+  assert.equal(state.branchReads,0);
+});
+
+for (const mode of ["mr","none"]) test("Смена запуска CI между чтениями MR даёт UNKNOWN, финал "+mode,async t=>{
+  const {head,provider,check,evidence}=epic(t,mode,mode==="mr"?"commit":"mr");
+  provider.branchHead=async()=>head;
+  if(mode==="mr") evidence.epicRequest={number:42,head,base:"a".repeat(40),target:"main",merged:"b".repeat(40)};
+  const inspect=provider.inspect.bind(provider);
+  provider.inspect=async req=>({...await inspect(req),source:"epic/test",run:provider.run++});
+  assert.equal((await check()).status,"UNKNOWN");
 });
 
 test("Коммиты в эпик не заменяют подтверждение его MR",async t=>{

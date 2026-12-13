@@ -27,5 +27,6 @@ export function validStrategy(value: unknown): value is PlanStrategy {
   if (!keys.every(k => strategyKeys.includes(k)) || !branch(target)) return false;
   if (keys.length === 2) return delivery === "commit" && !("epic" in value || "epicMerge" in value);
   return keys.length === 4 && (delivery === "commit" || delivery === "mr") &&
-    branch(epic) && epic !== target && !!epicMerge && mergeKinds.includes(epicMerge);
+    branch(epic) && epic !== target && !epic.startsWith(target + "/") && !target.startsWith(epic + "/") &&
+    !!epicMerge && mergeKinds.includes(epicMerge);
 }

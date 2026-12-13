@@ -6,11 +6,11 @@ PlanStage хранит планы в Markdown рядом с кодом. CLI и �
 [Порядок перехода](docs/migration.md) ·
 [Проверенные сочетания и ограничения](docs/compatibility.md) · Лицензия MIT.
 
-Установите PlanStage 0.3.0 из реестра npm.
+Установите PlanStage 0.3.1 из реестра npm.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts planstage@0.3.0
-npx planstage@0.3.0 --version
+npm install --save-dev --save-exact --ignore-scripts planstage@0.3.1
+npx planstage@0.3.1 --version
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -18,6 +18,11 @@ PF="$PWD/node_modules/.bin/planstage"
 [Перейти к первому плану](#первый-план) · [English](README.md)
 
 ## Способ поставки для каждого плана
+
+**[Сначала MR с планом, затем отдельный MR на каждый этап в main](docs/reviewed-plan.ru.md)**.
+Если каждую часть можно выпускать отдельно, выберите GitLab и main при настройке проекта.
+Создайте план без флагов стратегии. После ревью и слияния плана начинайте этапы
+от актуальной main. [Запустить пример](examples/delivery/README.md#сначала-план-затем-этапы-в-main).
 
 В одном проекте можно одновременно отправлять небольшие изменения коммитами в main,
 принимать отдельные MR в ветку эпика и собирать в другом эпике серию коммитов.
@@ -35,7 +40,7 @@ PF="$PWD/node_modules/.bin/planstage"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.3.0.tgz"
+ARCHIVE="$PWD/planstage-0.3.1.tgz"
 ```
 
 Сверьте SHA-256 архива с контрольной суммой поставщика. Установите инструмент в отдельный

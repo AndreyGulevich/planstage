@@ -1,7 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPlanStage, revision } from "../../dist/index.js";
+import { createPlanStage, createSchema, revision } from "../../dist/index.js";
 import { fixture } from "./accept-fixture.mjs";
+import { epic } from "./epic-fixture.mjs";
+
+test("Проверка с базой отличает новый запрет стратегии от прежнего", t => {
+  const {root,git,commit,get,put,path}=epic(t);
+  const config=".planstage/config.yaml";
+  git("add", "docs", ".planstage");
+  commit();
+  put(config,get(config).replace(", epic-commit",""));
+  const api=createPlanStage({root});
+  const invalid=issues=>issues.some(i=>i.path===path && i.code==="INVALID_STRATEGY");
+  assert.ok(invalid(api.checkAll({base:"HEAD"}).errors));
+  git("add",config);
+  commit();
+  const result=api.checkAll({base:"HEAD"});
+  assert.ok(invalid(result.legacy));
+  assert.deepEqual(result.errors,[]);
+});
+
+test("Базовый документ использует прежние правила наследуемой схемы", t => {
+  const {root,git,commit,get,put,path,text}=epic(t);
+  const config=".planstage/config.yaml";
+  const schema=createSchema(root,"team","lightweight").path;
+  put(config,get(config).replace("lightweight","team"));
+  put(path,text.replace("schema: lightweight","schema: team"));
+  git("add", "docs", ".planstage");
+  commit();
+  assert.deepEqual(createPlanStage({root}).doctor().errors,[]);
+  put(schema,get(schema)+"workflow: {requireSuccessfulCI: true}\n");
+  const result=createPlanStage({root}).checkAll({base:"HEAD"});
+  assert.ok(result.errors.some(i=>i.path===path && i.code==="INVALID_STRATEGY"));
+});
 
 function mixed(t) {
   const f = fixture(t);

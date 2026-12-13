@@ -14,6 +14,12 @@ type Result = Awaited<ReturnType<typeof decisionsFor>>;
 type Choice = ReturnType<Result["verified"]["get"]> & {};
 export type ContextRequest = {revision:string; eligibilityDigest:string; evidence?: Evidence};
 
+function parseEvidence(raw: string): DeliveryOptions | CatalogEvidence {
+  const parsed: unknown = JSON.parse(raw);
+  if (!record(parsed)) throw Error();
+  return parsed;
+}
+
 function document({record}: Entry) {
   if (!record.feature || !record.id) throw Error("Нужен паспорт плана функции");
   return {...record,id:record.id,revision:revision(record.text) as string};
@@ -48,15 +54,25 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
 
   async function verifiedNext(key?:string,evidence?:Evidence | CatalogEvidence) {
     // Общий файл читается один раз, иначе запросы к провайдеру могут разделить его редакции.
-    const raw = typeof evidence === "string" ? read(project.root,evidence) : undefined;
-    if (raw === null) throw Error("Не найден файл подтверждений");
-    const input = raw === undefined ? structuredClone(evidence) : JSON.parse(raw);
-    const grouped = record(input) && Object.hasOwn(input,"byPlan");
-    if (grouped && (key || Object.keys(input).length !== 1 || !record(input.byPlan) ||
+    const {entries,partial,issues}=verifiedCatalog(project,key);
+    let raw: string | undefined;
+    let input: DeliveryOptions | CatalogEvidence | undefined;
+    if (typeof evidence === "string") {
+      raw = read(project.root,evidence);
+      if (typeof raw !== "string") throw Error("Не найден файл подтверждений");
+      try {
+        input = parseEvidence(raw);
+      } catch {
+        // Сообщение JSON.parse может содержать фрагмент файла доказательств.
+        return { next:null, partial:true, status:"UNKNOWN", reason:"INCOMPLETE_CATALOG",
+          candidates:[], unavailable:[], failed:entries.map(({record})=>record.id??record.slug),
+          issues:issues.map(i=>i.code) };
+      }
+    } else input = structuredClone(evidence);
+    if (input && "byPlan" in input && (key || Object.keys(input).length !== 1 || !record(input.byPlan) ||
         Object.entries(input.byPlan).some(([id,value]) =>
           !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || !record(value) || "byPlan" in value)))
       throw Error("Для общего выбора укажите только byPlan с полными ID");
-    const {entries,partial,issues}=verifiedCatalog(project,key);
     const candidates:Choice[]=[];
     const unavailable:Choice[]=[];
     const failed:string[]=[];
@@ -70,7 +86,8 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
     for(const {entry} of sorted) {
       try {
         const doc=document(entry);
-        const {plan,verified,guard}=await decisionsFor(project,config,provider,doc,grouped ? (input.byPlan as CatalogEvidence["byPlan"])[doc.id] ?? {} : input);
+        const bundle = input && "byPlan" in input ? input.byPlan[doc.id] ?? {} : input;
+        const {plan,verified,guard}=await decisionsFor(project,config,provider,doc,bundle);
         guards.push(guard);
         for(const s of plan.stages) {
           const choice=verified.get(s.id)!;

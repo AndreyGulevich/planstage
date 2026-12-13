@@ -4,19 +4,36 @@ import { safe, stat } from "../config/roots.mjs";
 import { read } from "./transactions.mjs";
 
 // Existing installations retain one configuration root. Never merge competing policies.
-export function settingsDir(root) {
-  if (!root || !stat(safe(root, ".planflow"))) return ".planstage";
-  if (stat(safe(root, ".planstage"))) throw Error("Выберите один каталог настроек: .planstage или .planflow");
+export function settingsDir(root, exists = path => stat(safe(root, path))) {
+  if (!root || !exists(".planflow")) return ".planstage";
+  if (exists(".planstage")) throw Error("Выберите один каталог настроек: .planstage или .planflow");
   return ".planflow";
 }
-export const configPath = root => settingsDir(root) + "/config.yaml";
-const folder = root => settingsDir(root) + "/schemas";
-export const schemaPath = (root, id) => folder(root) + "/" + id + "/schema.yaml";
+export const configPath = root => profileFiles(root).config;
+export const schemaPath = (root, id) => profileFiles(root).schema(id);
 export const bundled = id => readFileSync(new URL("../../schemas/" + id + "/schema.yaml", import.meta.url), "utf8");
 
+/** @param {string} root @param {Pick<import("./catalog.js").Source,"exists"|"read">} [source] */
+export function profileFiles(root, source) {
+  const dir = settingsDir(root, source?.exists);
+  const folder = dir + "/schemas";
+  return {
+    config: dir + "/config.yaml",
+    folder,
+    schema: id => folder + "/" + id + "/schema.yaml",
+    read(path) {
+      if (!source) return projectText(root, path);
+      const text = source.read(path);
+      if (text === null) return undefined;
+      return Buffer.byteLength(text) > 65536 ? null : text;
+    },
+  };
+}
+
 export function localIds(root) {
-  const dir = safe(root, folder(root));
-  return stat(dir) ? readdirSync(dir).filter(id => stat(safe(root, schemaPath(root, id)))) : [];
+  const files = profileFiles(root);
+  const dir = safe(root, files.folder);
+  return stat(dir) ? readdirSync(dir).filter(id => stat(safe(root, files.schema(id)))) : [];
 }
 
 export function projectText(root, file) {

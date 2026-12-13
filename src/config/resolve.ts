@@ -1,6 +1,6 @@
 import { deliveryKinds, mergeKinds } from "../core/strategy.js";
 import { revision } from "../markdown/entities.mjs";
-import { configPath, projectText } from "../storage/profiles.mjs";
+import { profileFiles } from "../storage/profiles.mjs";
 import { resolveSchema, ProfileError, record, rules, validId, yaml, type Data } from "../schemas/registry.js";
 
 
@@ -44,9 +44,9 @@ function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "
 
 export const resolveConfig = (root: string, overrides?: Data, trusted?: Data) => resolveProject(root, overrides, trusted).config;
 
-export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}) {
-  const file = configPath(root);
-  const raw = projectText(root, file);
+export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}, files = profileFiles(root)) {
+  const file = files.config;
+  const raw = files.read(file);
   const local = raw === undefined ? {} : yaml(raw, file);
   if (raw !== undefined && local.version !== 1) throw new ProfileError("version", file);
   const project = merge(file, merge(file, {}, local), overrides);
@@ -54,7 +54,7 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   if (record(selected.planDelivery) && (!selected.planDelivery.allowed || !selected.planDelivery.epicMerge))
     throw new ProfileError("planDelivery", file);
   const schema = String(selected.schema ?? "vinteo-v1");
-  const { profile, portable } = resolveSchema(root, schema);
+  const { profile, portable } = resolveSchema(root, schema, files);
   if (!portable && selected.planDelivery !== undefined) throw new ProfileError("planDelivery", file);
   const config = merge(file, { version: 1, schema, project: { language: "ru" }, workflow: profile.workflow }, selected);
   if (record(config.size) && Number(config.size.warning) > Number(config.size.limit ?? 400)) throw new ProfileError("size.warning", file);

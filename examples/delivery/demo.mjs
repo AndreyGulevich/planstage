@@ -1,0 +1,50 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
+import { gitlabFixture } from "./gitlab-fixture.mjs";
+
+export function demo() {
+  // Этот процесс работает только с новым репозиторием, даже при вызове из Git hook.
+  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) delete process.env[key];
+  Object.assign(process.env, { GIT_CONFIG_NOSYSTEM:"1", GIT_CONFIG_GLOBAL:devNull, GIT_ALLOW_PROTOCOL:"" });
+  const root = mkdtempSync(join(tmpdir(), "planstage-delivery-"));
+  const gitText = (...args) => execFileSync("git", args, { cwd:root, encoding:"utf8" });
+  const git = (...args) => gitText(...args).trim();
+  const read = path => readFileSync(join(root, path), "utf8");
+  const write = (path, text) => writeFileSync(join(root, path), text);
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Demo");
+  git("config", "user.email", "demo@example.invalid");
+  git("commit", "-qm", "Start", "--allow-empty");
+  const gitlab = gitlabFixture(git);
+  git("remote", "add", "origin", gitlab.provider.project);
+  return { root, git, gitText, read, write, ...gitlab };
+}
+
+export const steps = ["01", "02"];
+
+export function document(api, write, { id, path, name, slug, lines, strategy, done }) {
+  const table = (labels, row) => {
+    const header = "| " + labels.join(" | ") + " |";
+    return [header, "|" + " --- |".repeat(labels.length), ...steps.map(row)].join("\n");
+  };
+  const content = {
+    goal:"Подготовить русские подписи для раздела «" + name + "».",
+    scope:"Только файл " + slug + ".txt.",
+    stages:table(["ID","Подпись","Зависит от","+","−","Всего","Поставка","Статус"], (n,i) => {
+      const proof = done[i] ?? "- | Pending";
+      return `| ST-${n} | ${lines[i]} | ${i ? "ST-01" : "Нет"} | 1 | 0 | 1 | ${proof} |`;
+    }),
+    checks:table(["ID","Критерий","Статус"], (n,i) =>
+      `| CHECK-${n} | ST-${n} Строка «${lines[i]}» | ${done[i] ? "Passed" : "Pending"} |`),
+    architecture:"Текст в UTF-8 по одной подписи на строку.",
+    risks:"Перестановку строк выявит проверка всего файла.",
+    requirements:table(["ID","Требование"], (n,i) => `| FR-${n} | Строка ${i+1} содержит «${lines[i]}» |`),
+    traceability:steps.map(n => `FR-${n} → ST-${n} → CHECK-${n}`).join("\n"),
+    evidence:"Сверка файла в Git с ожидаемыми строками.",
+    limits:"Одна новая строка на этап.",
+  };
+  const sections = Object.fromEntries(api.profile.sections.map(({ id }) => [id, content[id]]));
+  write(path, api.render({ id, title:name, sections, strategy }));
+}

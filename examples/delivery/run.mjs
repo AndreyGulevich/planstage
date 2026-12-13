@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createPlanStage, initProject, revision } from "planstage";
 import { directCommit } from "./direct-commit.mjs";
 import { epicMr } from "./epic-mr.mjs";
 import { epicCommit } from "./epic-commit.mjs";
-import { gitlabFixture } from "./gitlab-fixture.mjs";
+import { demo, document, steps } from "./demo.mjs";
 
 const { values } = parseArgs({ options:{
   schema:{ type:"string", default:"standard" },
@@ -20,20 +18,7 @@ if (!["standard", "lightweight", "strict"].includes(schema) ||
     !["team-merge","solo-merge"].every(key => ["git","mr","none"].includes(values[key])))
   throw Error("Укажите --schema standard|lightweight|strict и способы слияния git|mr|none");
 
-// Этот процесс работает только с новым репозиторием, даже при вызове из Git hook.
-for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) delete process.env[key];
-Object.assign(process.env, { GIT_CONFIG_NOSYSTEM:"1", GIT_CONFIG_GLOBAL:devNull, GIT_ALLOW_PROTOCOL:"" });
-const root = mkdtempSync(join(tmpdir(), "planstage-delivery-"));
-const gitText = (...args) => execFileSync("git", args, { cwd:root, encoding:"utf8" });
-const git = (...args) => gitText(...args).trim();
-const read = path => readFileSync(join(root, path), "utf8");
-const write = (path, text) => writeFileSync(join(root, path), text);
-git("init", "-q", "-b", "main");
-git("config", "user.name", "Demo");
-git("config", "user.email", "demo@example.invalid");
-git("commit", "-qm", "Start", "--allow-empty");
-const { provider, merge } = gitlabFixture(git);
-git("remote", "add", "origin", provider.project);
+const { root, git, gitText, read, write, provider, merge } = demo();
 const init = { schema, agents:[] };
 initProject(root, { ...init, revision:initProject(root, { ...init, dryRun:true }).revision });
 const config = ".planstage/config.yaml";
@@ -45,37 +30,10 @@ const configBefore = revision(read(config));
 const api = createPlanStage({ root, provider });
 const plans = [directCommit(api), epicMr(api, values["team-merge"]), epicCommit(api, values["solo-merge"])];
 const byPlan = {};
-const steps = ["01", "02"];
-
-function document({ id, path, name, slug, lines, strategy, done }) {
-  const table = (labels, row) => {
-    const header = "| " + labels.join(" | ") + " |";
-    return [header, "|" + " --- |".repeat(labels.length), ...steps.map(row)].join("\n");
-  };
-  const content = {
-    goal:"Подготовить русские подписи для раздела «" + name + "».",
-    scope:"Только файл " + slug + ".txt.",
-    stages:table(["ID","Подпись","Зависит от","+","−","Всего","Поставка","Статус"], (n,i) => {
-      const proof = done[i] ?? "- | Pending";
-      return `| ST-${n} | ${lines[i]} | ${i ? "ST-01" : "Нет"} | 1 | 0 | 1 | ${proof} |`;
-    }),
-    checks:table(["ID","Критерий","Статус"], (n,i) =>
-      `| CHECK-${n} | ST-${n} Строка «${lines[i]}» | ${done[i] ? "Passed" : "Pending"} |`),
-    architecture:"Текст в UTF-8 по одной подписи на строку.",
-    risks:"Перестановку строк выявит проверка всего файла.",
-    requirements:table(["ID","Требование"], (n,i) => `| FR-${n} | Строка ${i+1} содержит «${lines[i]}» |`),
-    traceability:steps.map(n => `FR-${n} → ST-${n} → CHECK-${n}`).join("\n"),
-    evidence:"Сверка файла в Git с ожидаемыми строками.",
-    limits:"Одна новая строка на этап.",
-  };
-  const sections = Object.fromEntries(api.profile.sections.map(({ id }) => [id, content[id]]));
-  write(path, api.render({ id, title:name, sections, strategy }));
-}
-
 for (const plan of plans) {
   plan.strategy = api.status(plan.id).strategy;
   plan.done = [];
-  document(plan);
+  document(api, write, plan);
   byPlan[plan.id] = { records:[] };
 }
 assert.equal(api.list().length, 3);
@@ -101,7 +59,7 @@ function deliver(plan, i) {
   }
   const input = git("rev-parse", target);
   done.push(mr ? "!" + (i+1) + " | Merged" : input + " | Committed");
-  document(plan);
+  document(api, write, plan);
   // С новой редакцией заново проверяем все завершённые этапы по их собственным SHA.
   evidence.records.push({ stage, input });
   const sha = revision(read(plan.path));

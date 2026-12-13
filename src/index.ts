@@ -7,7 +7,8 @@ export type { CoordinationOptions, AssignedEdit } from "./application/coordinati
 export type { PlanGraph } from "./application/graph.js";
 export type { HistoryOptions } from "./application/history.js";
 import { inspectChange, type DeliveryProvider, type ChangeAction, type ChangeRequest } from "./application/change-provider.js";
-export * from "./application/change-provider.js";
+export { inspectChange, type Change, type ChangeAction, type ChangeRequest, type ChangeResult, type DeliveryProvider }
+  from "./application/change-provider.js";
 export { createGithubProvider } from "./providers/github.js";
 import { migrate, type MigrationOptions } from "./application/migrate.js";
 export type { MigrationOptions };
@@ -15,7 +16,9 @@ import { createPlanStage as open, checkStrategyRules } from "./storage/repositor
 import { policyFor, resolveStrategy } from "./config/strategy.js";
 import type { StrategyInput, PlanStrategy } from "./core/strategy.js";
 import { parsePlan as parse, type Plan } from "./core/model.js";
-import type { FormatOptions } from "./core/diagnostics.js";
+import { readHeader, type FormatOptions } from "./core/diagnostics.js";
+import type { Source } from "./storage/catalog.js";
+import { profileFiles } from "./storage/profiles.mjs";
 import { resolveConfig, resolveProject } from "./config/resolve.js";
 import { loadSchema, type Language, type Data } from "./schemas/registry.js";
 import { renderPlan, type PlanInput } from "./schemas/document.js";
@@ -76,7 +79,16 @@ export function createPlanStage({ root, config, provider, trusted }: PlanStageOp
   const format = { ...settings as FormatOptions, verifyStrategy };
   const parseText = (text: string) => parse(text, format, profile, (settings.size as Data)?.limit as number | undefined);
   const portable = profile.id !== "vinteo-v1";
-  const api = open({ root, config: settings, configRevision, provider, portable: portable ? { render, parse: parseText, profile, policy, verifyStrategy, resolve } : undefined });
+  const overrides = portable ? structuredClone(config) : undefined;
+  function baselineHeader(source: Source) {
+    const prior = resolveProject(root, overrides, limits, profileFiles(root, source));
+    if (prior.profile.id === "vinteo-v1") return;
+    const verifyStrategy = (strategy: PlanStrategy) => resolveStrategy(prior.config, limits, strategy);
+    const format = { ...prior.config as FormatOptions, verifyStrategy };
+    return (text: string) => readHeader(text, format, prior.profile.id);
+  }
+  const api = open({ root, config: settings, configRevision, provider, portable: portable ?
+    { render, parse: parseText, profile, policy, verifyStrategy, resolve, baselineHeader } : undefined });
   const change = (action: ChangeAction, request: ChangeRequest) =>
     inspectChange(provider as DeliveryProvider, action, request, { root, config: settings });
   return {

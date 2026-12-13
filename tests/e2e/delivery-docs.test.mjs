@@ -48,3 +48,26 @@ test("Доверенная проверка замечает новый, уда�
   writeFileSync(file,readFileSync(file,"utf8").replace("epicMerge: git","epicMerge: none"));
   assert.throws(()=>checkStrategies(cwd,approved));
 });
+
+test("Команды руководства сочетают MR в main с тремя стратегиями v2", async () => {
+  const guide = readFileSync("docs/reviewed-plan.ru.md","utf8");
+  const {cwd,git,run} = project("standard","gitlab");
+  git("update-ref","refs/remotes/origin/main","main");
+  const file = join(cwd,".planstage/config.yaml");
+  const options = readFileSync("docs/plan-delivery.ru.md","utf8");
+  const config = readFileSync(file,"utf8") + options.match(/```yaml\n(planDelivery:[\s\S]*?)```/)[1];
+  writeFileSync(file,config);
+  const api = (await installed()).createPlanStage({root:cwd});
+  const create = guide.match(/^planstage (create .*?) --json$/m)[1].split(" ");
+  const {id,path} = run(create);
+  assert.ok(existsSync(join(cwd,dirname(path),"README.md")));
+  assert.ok(guide.includes('git add -- "$PLAN_PATH" '+dirname(path)+'/README.md'));
+  const {plan} = api.model(id);
+  assert.equal(plan.schemaVersion,1);
+  assert.equal(plan.strategy,undefined);
+  for (const command of options.match(/^planstage create .*$/gm))
+    assert.ok(run(command.slice(10).split(" ")).strategy);
+  assert.equal(api.list().length,4);
+  assert.equal(readFileSync(file,"utf8"),config);
+  assert.throws(()=>api.create({name:"Bad",slug:"bad",issue:"DEMO",delivery:"mr",target:"main"}));
+});

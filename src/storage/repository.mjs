@@ -199,7 +199,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     return plan.strategy ? { ...value, strategy: plan.strategy } : value;
   }
   /** @param {{ base?: string }} [options] */
-  const checkAll = (options = {}) => workspace(storage, options);
+  const checkAll = (options = {}) => workspace(storage, options, portable?.baselineHeader);
   const snapshot = (ref) => snapshotPlans(storage.root, ref, config);
   /** @param {string} key @param {import("../application/history.js").HistoryOptions} [options] */
   const contracts = (key, options = {}) =>

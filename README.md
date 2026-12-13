@@ -2,28 +2,31 @@
 
 Keep execution plans in Markdown alongside the code they describe. Developers and coding agents can use the same Git history, stage dependencies and acceptance checks through a CLI or a JavaScript API.
 
-[Русская документация](https://github.com/Krivega/planstage/blob/v0.3.0/README.ru.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/v0.3.0/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/v0.3.0/examples)
+[Русская документация](https://github.com/Krivega/planstage/blob/v0.3.1/README.ru.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/v0.3.1/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/v0.3.1/examples)
 
 ## Per-plan delivery
 
+**[Review the plan first, then merge each stage directly into main](docs/plan-delivery.md#review-the-plan-first).**
+Initialize with `--provider gitlab --branch main`. Use plain `create` and start each stage from the updated target after the plan MR has merged. Run `node examples/delivery/reviewed-plan.mjs` after building.
+
 Enable `planDelivery` once. Choose direct commits for small changes, one GitLab MR per stage into an epic for independent reviews, or commits on an epic for a single review. Set `--epic-merge none|git|mr` to decide when the plan can close. The original create command still writes v1.
 
-[Configuration and schema choices](https://github.com/Krivega/planstage/blob/v0.3.0/docs/plan-delivery.md) · [Three runnable examples](https://github.com/Krivega/planstage/tree/v0.3.0/examples/delivery)
+[Configuration and schema choices](https://github.com/Krivega/planstage/blob/v0.3.1/docs/plan-delivery.md) · [Runnable delivery examples](https://github.com/Krivega/planstage/tree/v0.3.1/examples/delivery)
 
 ## Quick start
 
 Upgrading from 0.1.0? The `complete` command now requires evidence and a preview digest.
-Read the [migration guide](https://github.com/Krivega/planstage/blob/v0.3.0/docs/migration.md) before upgrading.
+Read the [migration guide](https://github.com/Krivega/planstage/blob/v0.3.1/docs/migration.md) before upgrading.
 
 To install from source, run `npm ci --ignore-scripts`, `npm test` and `npm pack` in the
 source checkout. In the target project install the reviewed archive with
-`npm install --save-dev --save-exact --ignore-scripts /absolute/path/planstage-0.3.0.tgz`.
+`npm install --save-dev --save-exact --ignore-scripts /absolute/path/planstage-0.3.1.tgz`.
 
 Use Node.js 22.12 or later and Git. Run these commands at the root of a trusted Git checkout with at least one commit. This example assumes a local branch named `main`. Substitute your own target branch if needed.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts planstage@0.3.0
-npx planstage@0.3.0 --version
+npm install --save-dev --save-exact --ignore-scripts planstage@0.3.1
+npx planstage@0.3.1 --version
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 
@@ -74,8 +77,8 @@ For projects without npm metadata, install the CLI separately with `npm install 
 - Use `read timer goal --json` to get the section and the revision of the whole plan. Preview an edit with `write timer goal --file goal.md --revision SHA256 --dry-run`. Review the result and repeat without `--dry-run`. If another contributor changed the document, read it again and reconcile the edits.
 - Use `doctor` for catalog checks and `validate` for draft, review, stage and final checks. For final acceptance, both `errors` and `pending` must be empty.
 - With local delivery, record a full commit SHA reachable from the target branch and set the stage to `Committed`. Record successful checks as `Passed`. For manual acceptance use `Accepted` with a named witness, author and reason.
-- Run `delivery timer --file proof.json` and require `READY` before closing the plan. Evidence includes a plan revision, a stage, a check, the input revision and a log digest. A change to the plan invalidates the previous evidence. See [the evidence example](https://github.com/Krivega/planstage/blob/v0.3.0/docs/migration.md#local-evidence).
-- Transitions include `block`, `resume`, `verify --to verifying`, `complete` and `cancel`. Supply the plan ID, a reason and the current revision. Preview first. Since 0.2.0, closing requires a verified preview and its digest. Older clients must migrate before upgrading. See [recovery and receipts](https://github.com/Krivega/planstage/blob/v0.3.0/docs/acceptance.md).
+- Run `delivery timer --file proof.json` and require `READY` before closing the plan. Evidence includes a plan revision, a stage, a check, the input revision and a log digest. A change to the plan invalidates the previous evidence. See [the evidence example](https://github.com/Krivega/planstage/blob/v0.3.1/docs/migration.md#local-evidence).
+- Transitions include `block`, `resume`, `verify --to verifying`, `complete` and `cancel`. Supply the plan ID, a reason and the current revision. Preview first. Since 0.2.0, closing requires a verified preview and its digest. Older clients must migrate before upgrading. See [recovery and receipts](https://github.com/Krivega/planstage/blob/v0.3.1/docs/acceptance.md).
 
 ## Resume and close
 
@@ -128,4 +131,4 @@ The tests install the packed CLI in temporary Git projects. They do not need a G
 
 ## License
 
-[MIT](https://github.com/Krivega/planstage/blob/v0.3.0/LICENSE)
+[MIT](https://github.com/Krivega/planstage/blob/v0.3.1/LICENSE)

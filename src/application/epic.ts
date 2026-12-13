@@ -1,12 +1,13 @@
 import type { DeliveryOptions, Status } from "../core/delivery.js";
 import type { PlanStrategy } from "../core/strategy.js";
 import { inspectEpicGit } from "../providers/local.mjs";
-import { inspectChange, type DeliveryProvider } from "./change-provider.js";
+import { inspectChange, validChangeRequest, type DeliveryProvider } from "./change-provider.js";
 import { contractProject } from "../validation/contracts.mjs";
 
 export type EpicResult = {
   mode: "git" | "mr"; status: Status; reason?: string;
   source: string; target: string; head?: string; base?: string;
+  start?: string; diffBase?: string;
   project?: string; projectId?: number; number?: number; merged?: string; approver?: number; run?: number;
 };
 
@@ -25,7 +26,8 @@ export async function inspectEpic(root: string, strategy: PlanStrategy, stageHea
       return { mode, source, target, head, base, status:included ? "READY" : "BLOCKED",
         ...(!included && {reason:"История целевой ветки ещё не включает эпик"}) };
     }
-    if (!request?.merged) return fail("Укажите epicRequest и SHA слияния");
+    if (!request?.merged || !validChangeRequest(request))
+      return fail("Укажите номер, цель и полные SHA base, head, merged в epicRequest");
     if (request.target !== target || request.head !== stageHead) return fail("Другая цель или вершина итогового MR");
     if (!provider?.branchHead || provider.type !== "gitlab") return fail("Нужен клиент GitLab", "UNKNOWN");
     if (provider.project !== contractProject(root)) return fail("Другой проект GitLab");
@@ -42,7 +44,7 @@ export async function inspectEpic(root: string, strategy: PlanStrategy, stageHea
       return fail("Другой проект или исходная ветка итогового MR");
     return { mode, status:"READY", source, target, project:result.project, projectId:change.projectId,
       head:change.head, base:change.base, merged:request.merged, number:change.number,
-      approver:change.approver, run:change.run };
+      start:change.start, diffBase:change.diffBase, approver:change.approver, run:change.run };
   } catch {
     return fail("Не удалось проверить ветки или историю эпика", "UNKNOWN");
   }

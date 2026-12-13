@@ -18,6 +18,8 @@ function hashes(root) {
 const baselines = [
   ["0.1.0", process.env.PLANSTAGE_BASE_ARCHIVE, "c8e18a441d87e181c4f8108995a7d6344a68aa99851244cc90a58ccae80a01f6"],
 ];
+if (process.env.PLANSTAGE_030_ARCHIVE)
+  baselines.push(["0.3.0", process.env.PLANSTAGE_030_ARCHIVE, "28c1e407638067b72ee1cf5e0d66dce608613025d61c47967d925f44b4f3b39b"]);
 if (process.env.PLANSTAGE_021_ARCHIVE)
   baselines.push(["0.2.1", process.env.PLANSTAGE_021_ARCHIVE, "5f3a766f3e4c2529b367f3f26896341df5038ad94739c557de5c2fa5ea0a290e"]);
 if (process.env.PLANSTAGE_PREVIOUS_ARCHIVE)

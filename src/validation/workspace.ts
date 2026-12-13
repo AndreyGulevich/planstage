@@ -57,7 +57,8 @@ export function planLinkIssues(source: LinkSource, path: string, text: string, m
   return issues;
 }
 
-function audit(storage: Storage, source: Source, today: string) {
+type HeaderCheck = (text: string) => void;
+function audit(storage: Storage, source: Source, today: string, checkHeader?: HeaderCheck) {
   const errors: Issue[] = [], warnings: Issue[] = [];
   const found = new Set<string>();
   const entries = catalog(storage, undefined, undefined, errors, source, found);
@@ -80,9 +81,9 @@ function audit(storage: Storage, source: Source, today: string) {
     const { text, ...meta } = record;
     const { path, id, status } = meta;
     const report = (code: string, fix: string, detail?: string) => errors.push({ code, path, fix, detail });
-    if (storage.portable && meta.feature) {
+    if (checkHeader && meta.feature) {
       try {
-        readHeader(text, storage.format, storage.portable.profile.id);
+        checkHeader(text);
       } catch (error) {
         if (!(error instanceof PlanFormatError)) throw error;
         report(error.code, error.message);
@@ -129,14 +130,19 @@ function audit(storage: Storage, source: Source, today: string) {
   return { errors, warnings, plans };
 }
 
-export function workspace(storage: Storage, { base }: { base?: string } = {}) {
+export function workspace(storage: Storage, { base }: { base?: string } = {},
+                          baselineHeader?: (source: Source) => HeaderCheck | undefined) {
   const today = new Date().toISOString().slice(0, 10);
   const prior = base === undefined ? undefined : baseline(storage.root, base);
-  const result = audit(storage, live(storage.root), today);
+  const profile = storage.portable?.profile;
+  const current = profile && ((text: string) => readHeader(text, storage.format, profile.id));
+  const result = audit(storage, live(storage.root), today, current);
   const legacy: Issue[] = [];
   if (prior) {
     const keys = new Map<string, number>();
-    for (const issue of audit(storage, prior, today).errors) {
+    // Новые правила проекта нельзя применять задним числом при поиске прежних ошибок.
+    const previous = baselineHeader?.(prior);
+    for (const issue of audit(storage, prior, today, previous).errors) {
       const key = JSON.stringify(issue);
       keys.set(key, 1 + (keys.get(key) ?? 0));
     }

@@ -1,5 +1,5 @@
 import { isAlias, isPair, isScalar, parseDocument, visit } from "yaml";
-import { configPath, settingsDir, bundled, localIds, projectText, saveSchema, schemaPath } from "../storage/profiles.mjs";
+import { settingsDir, bundled, localIds, profileFiles, saveSchema, schemaPath } from "../storage/profiles.mjs";
 
 import { ProfileError } from "../core/diagnostics.js";
 export { ProfileError };
@@ -28,7 +28,7 @@ const builtins = ["vinteo-v1", "strict", "standard", "lightweight"];
 export function loadSchema(root: string, id: string): Profile {
   return resolveSchema(root, id).profile;
 }
-export function resolveSchema(root: string, id: string) {
+export function resolveSchema(root: string, id: string, files = profileFiles(root)) {
   const seen = new Set<string>();
   const sections = new Map<string, Section>();
   const workflow: Data = {};
@@ -36,8 +36,8 @@ export function resolveSchema(root: string, id: string) {
     if (!validId(name) || seen.has(name) || seen.size >= 24) throw new ProfileError(field, from, "Недопустимое имя, цикл или глубина схемы");
     seen.add(name);
     const builtin = builtins.includes(name);
-    const file = builtin ? "schemas/" + name + "/schema.yaml" : schemaPath(root, name);
-    const raw = builtin ? bundled(name) : projectText(root, file);
+    const file = builtin ? "schemas/" + name + "/schema.yaml" : files.schema(name);
+    const raw = builtin ? bundled(name) : files.read(file);
     if (raw === undefined) throw new ProfileError(field, from, "Схема не найдена");
     const data = yaml(raw, file);
     for (const key of Object.keys(data)) if (!["version", "extends", "sections", "workflow"].includes(key)) throw new ProfileError(key, file);
@@ -62,7 +62,7 @@ export function resolveSchema(root: string, id: string) {
       Object.assign(workflow, data.workflow);
     }
   }
-  inherit(id, configPath(root), "schema");
+  inherit(id, files.config, "schema");
   return { profile: { id, sections: [...sections.values()], workflow }, portable: !seen.has("vinteo-v1") };
 }
 export const rules = ["requirePlanApproval", "requirePlanMerge", "requireStageMerge", "requireSuccessfulCI", "requireFinalAcceptance"];

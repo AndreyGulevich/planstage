@@ -95,10 +95,14 @@ export function resolveCommit(cwd, ref) {
   }
 }
 
-// rev-parse может подобрать одноимённый тег, если ветка исчезла.
+// show-ref --verify может открыть main по имени Main на файловой системе без учёта регистра.
+// Сверяем само имя из реестра Git и исключаем символические ссылки на другие ветки.
 export function resolveBranch(cwd, ref) {
   if (!/^refs\/(?:heads|remotes)\//.test(ref)) throw Error('Нужна полная ссылка на ветку');
-  const sha = git(cwd, ['show-ref', '--verify', '--hash', ref]).toString().trim();
+  const rows = git(cwd, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', '--', ref],
+    {}, { strict: true }).toString().split('\n');
+  const [name, sha, symbolic] = rows[0].split('\0');
+  if (name !== ref || symbolic !== '') throw Error('Не найдена самостоятельная ветка ' + ref);
   if (resolveCommit(cwd, sha) !== sha) throw Error('Ветка не указывает на коммит');
   return sha;
 }

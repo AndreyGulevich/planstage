@@ -1,4 +1,16 @@
-# Upgrading from 0.2.1 to 0.3.0
+# Upgrading from 0.3.0 to 0.3.1
+
+Finish or recover pending writes with 0.3.0 before switching clients. Repeat the
+completion preview for plans with a final MR. Its digest now includes the original
+comparison SHAs. Existing receipts remain readable. Check that the exact local
+branch names exist and that neither name is a directory prefix of the other.
+
+Use the update commands below for project and agent manifests. To exercise the
+upgrade and rollback offline, set `PLANSTAGE_030_ARCHIVE` to the absolute path of
+the original 0.3.0 archive before running `npm test`. Its SHA-256 is
+`28c1e407638067b72ee1cf5e0d66dce608613025d61c47967d925f44b4f3b39b`.
+
+# Upgrading from 0.2.1 to 0.3.1
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -25,7 +37,7 @@ absolute path of the original 0.2.1 archive before running `npm test`. Its SHA-2
 
 Use a separate checkout. Save the original tool, configuration, manifests, instructions, plans and any project-specific adapters together. Finish outstanding writes with the original tool first.
 
-1. Install the reviewed `planstage@0.3.0` archive and change imports to `import { createPlanStage } from "planstage"`. The previous factory name `createPlanflow` remains an alias. Update executable paths to `planstage`.
+1. Install the reviewed `planstage@0.3.1` archive and change imports to `import { createPlanStage } from "planstage"`. The previous factory name `createPlanflow` remains an alias. Update executable paths to `planstage`.
 2. Existing projects keep `.planflow/`, including local schemas. New projects use `.planstage/`. If both directories exist, reconcile them manually before running the tool. A project with configuration but no installation manifest can use the reader directly. Do not initialize over an existing configuration.
 3. For a managed installation, run `planstage update --dry-run --json`. Inspect the file list and conflicts. Apply with `planstage update --revision SHA256` using the preview revision. Keep a backup of old manifests for rollback. The preview tool may reject updated manifests.
 4. Save any local agent skill changes. The new installer writes separate `planstage-*` skills. Review `planstage agent install --agents codex --dry-run`, install the selected skills and retire old copies after verifying the new instructions. CI templates use the `PLANSTAGE_` variable prefix. Configure credentials through the trusted runner.

@@ -65,3 +65,35 @@ for (const [args, schema, team, solo] of [
       required ? git("rev-parse", strategy.epic).trim() : base);
   }
 });
+
+test("Сначала ревью и слияние плана, затем два независимых MR в main", async () => {
+  cpSync(join(import.meta.dirname,"../../examples/delivery"), join(temp,"delivery"), {recursive:true});
+  const env = {PATH:process.env.PATH, HOME:temp, TMPDIR:temp, TEMP:temp, TMP:temp,
+    GIT_ALLOW_PROTOCOL:"", GIT_CONFIG_NOSYSTEM:"1"};
+  const result = execFileSync(process.execPath, [join(temp,"delivery","reviewed-plan.mjs")],
+    {cwd:temp,env,encoding:"utf8"});
+  const {root,id,path,review,planning,stages,closing} = JSON.parse(result);
+  const git = (...args) => execFileSync("git", args, {cwd:root,env,encoding:"utf8"}).trim();
+  const {createPlanStage} = await installed();
+  const api = createPlanStage({root});
+  assert.deepEqual(review, ["BLOCKED","READY","READY"]);
+  const {plan} = api.parse(git("show",planning.merged+":"+path));
+  assert.equal(plan.schemaVersion,1);
+  assert.equal(plan.id,id);
+  assert.deepEqual(plan.stages.map(s=>s.status),["Pending","Pending"]);
+  assert.ok(git("diff","--name-only",planning.merged+"^",planning.merged)
+    .split("\n").every(file=>file.startsWith("docs/plans/")));
+  const requests = [planning,...stages,closing];
+  assert.deepEqual(requests.map(r=>r.number),[10,11,12,13]);
+  for (const [i,r] of requests.entries()) {
+    assert.equal(r.target,"main");
+    assert.equal(git("rev-parse",r.merged+"^2"),r.head);
+    if(i) assert.equal(git("rev-parse",r.head+"^"),requests[i-1].merged);
+  }
+  assert.equal(git("rev-parse","main"),closing.merged);
+  const {receipt,matchesCurrent} = api.receipt(id);
+  assert.ok(matchesCurrent);
+  assert.deepEqual(receipt.facts.filter(f=>f.stage).map(f=>[f.stage,f.number,f.target]),
+    [["ST-01",11,"main"],["ST-02",12,"main"]]);
+  assert.equal(api.locate(id).status,"completed");
+});

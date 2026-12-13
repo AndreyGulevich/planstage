@@ -8,6 +8,17 @@ import { project } from "../helpers/packed.mjs";
 const allowed=["direct-commit","epic-commit","epic-mr"];
 const input={name:"Test",slug:"test",issue:"DEMO-1",delivery:"commit",epic:"epic/solo"};
 
+test("Вложенные имена цели и эпика отклоняются до записи", async () => {
+  const {cwd:root}=project();
+  const {createPlanStage}=await installed();
+  for (const [target,epic] of [["main","main/test"], ["team/main","team"]]) {
+    const api=createPlanStage({root,config:{git:{target:"refs/heads/"+target},planDelivery:{allowed,epicMerge:["git"]}}});
+    assert.throws(()=>api.create({...input,epic}), /strategy/);
+    assert.deepEqual(api.list(),[]);
+    assert.ok(api.create({...input,epic:target+"-test",dryRun:true}).strategy);
+  }
+});
+
 test("Создание выбирает допустимое условие слияния и проверяет редакцию настроек",async()=>{
   const {cwd:root,git}=project();
   const {createPlanStage}=await installed();

@@ -19,8 +19,10 @@ for (const [command, file, managed] of [
     save(path, text);
   }
   const old = JSON.parse(read(file));
-  save(file,JSON.stringify({...old,version:"0.2.1"}));
-  assert.ok(run([...command,"--dry-run"]).files.includes(file));
+  for (const version of ["0.2.1","0.3.0"]) {
+    save(file,JSON.stringify({...old,version}));
+    assert.ok(run([...command,"--dry-run"]).files.includes(file));
+  }
   for (const patch of [{ version: "0.1.1" }, { version: "0.1.0-alpha.25" }, { format: 2 },
     { id: "other" }, { hashes: {} }, { hashes: { ...old.hashes, [Object.keys(old.hashes)[0]]: "BAD" } }]) {
     const raw = JSON.stringify({ ...old, ...patch });

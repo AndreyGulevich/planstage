@@ -1,6 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { epic } from "./epic-fixture.mjs";
+import { revision } from "../../dist/index.js";
+
+test("Другая запись регистра имени main не подтверждает отсутствующий эпик", async t => {
+  const {git, put, path, text, head, record, check, preview} = epic(t);
+  git("branch", "-D", "epic/test");
+  assert.equal(git("for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
+  const input = git("rev-parse", "main");
+  const changed = text.replace("epic/test", "Main").replace(head, input);
+  put(path, changed);
+  Object.assign(record, {input, revision:revision(changed)});
+  assert.equal((await check()).status, "UNKNOWN");
+  assert.equal((await preview()).previewDigest, undefined);
+});
+
+test("Символическая ссылка на main не заменяет самостоятельную ветку эпика", async t => {
+  const {git, merge, check} = epic(t);
+  merge("--ff-only");
+  git("symbolic-ref", "refs/heads/epic/test", "refs/heads/main");
+  assert.equal((await check()).status, "UNKNOWN");
+});
 
 for (const method of ["--ff-only","--no-ff"]) test("Приёмка ждёт включения эпика "+method,async t=>{
   const {api,id,evidence,check,merge,commit,preview,head}=epic(t);
