@@ -3,7 +3,9 @@ import { revision } from "../markdown/entities.mjs";
 import { cards, decisionsFor, review } from "./graph.js";
 import { relatedStage } from "./context.mjs";
 import type { Entity } from "../core/model.js";
-import type { DeliveryOptions } from "../core/delivery.js";
+import { read } from "../storage/transactions.mjs";
+import { record } from "../schemas/registry.js";
+import type { CatalogEvidence, DeliveryOptions } from "../core/delivery.js";
 
 type Args = Parameters<typeof decisionsFor>;
 type Evidence = DeliveryOptions | string;
@@ -44,11 +46,21 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
     return {doc,choice,...result};
   }
 
-  async function verifiedNext(key?:string,evidence?:Evidence) {
+  async function verifiedNext(key?:string,evidence?:Evidence | CatalogEvidence) {
+    // Общий файл читается один раз, иначе запросы к провайдеру могут разделить его редакции.
+    const raw = typeof evidence === "string" ? read(project.root,evidence) : undefined;
+    if (raw === null) throw Error("Не найден файл подтверждений");
+    const input = raw === undefined ? structuredClone(evidence) : JSON.parse(raw);
+    const grouped = record(input) && Object.hasOwn(input,"byPlan");
+    if (grouped && (key || Object.keys(input).length !== 1 || !record(input.byPlan) ||
+        Object.entries(input.byPlan).some(([id,value]) =>
+          !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || !record(value) || "byPlan" in value)))
+      throw Error("Для общего выбора укажите только byPlan с полными ID");
     const {entries,partial,issues}=verifiedCatalog(project,key);
     const candidates:Choice[]=[];
     const unavailable:Choice[]=[];
     const failed:string[]=[];
+    const guards: Array<() => void> = [];
     const order=(entry:Entry)=>{
       const priority=entry.fields.get("Приоритет") ?? "";
       const date=review({...entry.record,id:entry.record.id??"",revision:""},entry.record.status)?.date;
@@ -58,7 +70,8 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
     for(const {entry} of sorted) {
       try {
         const doc=document(entry);
-        const {plan,verified}=await decisionsFor(project,config,provider,doc,evidence);
+        const {plan,verified,guard}=await decisionsFor(project,config,provider,doc,grouped ? (input.byPlan as CatalogEvidence["byPlan"])[doc.id] ?? {} : input);
+        guards.push(guard);
         for(const s of plan.stages) {
           const choice=verified.get(s.id)!;
           if(choice.status==="READY") candidates.push(choice);
@@ -68,9 +81,16 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
         failed.push(entry.record.id??entry.record.slug);
       }
     }
-    if (!partial && !unchanged(entries, key)) {
+    if (!partial && (!unchanged(entries, key) || (typeof evidence === "string" && read(project.root,evidence) !== raw))) {
       return { next:null, partial:true, status:"UNKNOWN", reason:"CATALOG_CHANGED",
         candidates:[], unavailable:[], failed, issues:["CATALOG_CHANGED"] };
+    }
+    try {
+      // Проверка следующего плана могла ждать сеть, пока менялась цель предыдущего.
+      for (const guard of guards.slice(0,-1)) guard();
+    } catch {
+      return { next:null, partial:true, status:"UNKNOWN", reason:"INPUT_CHANGED",
+        candidates:[], unavailable:[], failed, issues:["INPUT_CHANGED"] };
     }
     const incomplete=partial||!!failed.length;
     const first=candidates[0];

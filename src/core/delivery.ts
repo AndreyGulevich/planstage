@@ -10,6 +10,7 @@ export interface DeliveryRecord {
 }
 export interface DeliveryOptions {
   records?: DeliveryRecord[];
+  epicRequest?: ChangeRequest & { merged: string };
   mergeRequests?: Record<string, ChangeRequest>;
   pullRequests?: Record<string, ChangeRequest>;
   agent?: { evidence: unknown; finish: unknown; author: string; limitations: string[] };
@@ -48,4 +49,8 @@ function canonical(value: JsonValue): string {
 
 export function snapshotDigest(value: JsonValue): string {
   return revision(canonical(value));
+}
+
+export interface CatalogEvidence {
+  byPlan: Record<string, DeliveryOptions>;
 }

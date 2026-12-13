@@ -1,7 +1,7 @@
 import { historicalPlan } from '../markdown/directory.js';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { requireRoot, git, resolveCommit } from '../git/snapshot.mjs';
+import { requireRoot, git, resolveBranch, resolveCommit } from '../git/snapshot.mjs';
 import { measureChanges } from '../git/size.mjs';
 import { sources, passed, revision } from '../markdown/entities.mjs';
 import { markdown, parseDocument } from '../markdown/parser.mjs';
@@ -21,7 +21,7 @@ export function reachable(root, branch, sha) {
   requireRoot(root, true);
   const run = (...args) => git(root, args).toString('utf8').trim();
   run('check-ref-format', branch);
-  const target = resolveCommit(root, branch);
+  const target = resolveBranch(root, branch);
   requireFact(
     typeof sha === 'string' &&
       /^[a-f0-9]+$/.test(sha) &&
@@ -186,4 +186,23 @@ export function cleanInput(root, operation = new Set()) {
     platform: process.platform,
     arch: process.arch,
   };
+}
+
+// Вершина эпика может сама быть слиянием. Здесь проверяется включение всей истории.
+export function inspectEpicGit(root, epic, target) {
+  requireRoot(root, true);
+  const local = name => resolveBranch(root, 'refs/heads/' + name);
+  const head = local(epic);
+  const base = local(target);
+  requireFact(git(root, ['rev-parse', '--is-shallow-repository']).toString().trim() === 'false',
+    'Нужна полная история Git');
+  let included = true;
+  try {
+    git(root, ['merge-base', '--is-ancestor', head, base], {}, { strict: true });
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    included = false;
+  }
+  requireFact(head === local(epic) && base === local(target), 'Ветки изменились');
+  return { head, base, included };
 }

@@ -1,3 +1,5 @@
+import { inspectEpic } from "./epic.js";
+import type { PlanStrategy } from "../core/strategy.js";
 import { currentPlan } from "../markdown/directory.js";
 import { inspectChange, type DeliveryProvider } from "./change-provider.js";
 import { snapshotDigest, type JsonValue, summarize, type DeliveryOptions, type DeliveryRecord, type DeliveryStep } from "../core/delivery.js";
@@ -7,7 +9,7 @@ import { rows } from "../markdown/parser.mjs";
 import { revision } from "../markdown/entities.mjs";
 import { configPath } from "../storage/profiles.mjs";
 import { fingerprint, git as runGit, read } from "../storage/transactions.mjs";
-import { resolveCommit } from "../git/snapshot.mjs";
+import { resolveBranch, resolveCommit, git } from "../git/snapshot.mjs";
 import { cleanInput, reachable } from "../providers/local.mjs";
 import { inspectWitness, witness } from "../providers/manual.js";
 import { Blocked, type createGitlabProvider } from "../providers/gitlab.mjs";
@@ -21,7 +23,7 @@ type Doc = { id: string; slug: string; text: string; path: string; revision: str
 type Policy = { schema?: string; workflow?: Data; provider?: Data; git?: Data };
 type Gitlab = ReturnType<typeof createGitlabProvider>;
 type Info = ReturnType<typeof inspectPlan>;
-type Stage = Pick<DeliveryStep, "id" | "checks" | "declared">;
+type Stage = Pick<DeliveryStep, "id" | "checks" | "declared"> & { stageStatus?: string };
 type CheckIssue = {
   stage: string;
   check: string;
@@ -97,7 +99,7 @@ function portableStages(project: NonNullable<Project["portable"]>, text: string,
   if (final && (!plan || diagnostics.length)) return { stages:[], checks:plan?.checks.map(c => c.id) ?? [] };
   if (!plan || diagnostics.length) throw Error("Сначала проверьте формат плана");
   const leaves = plan.stages.filter((s) => !["Retired", "Group"].includes(s.status));
-  const stages = leaves.map(({ id, start, end }) => {
+  const stages = leaves.map(({ id, start, end, status }) => {
     const value = rows(text.slice(start, end))[0]?.[6] ?? "";
     const checks = plan.checks
       .filter(
@@ -107,7 +109,7 @@ function portableStages(project: NonNullable<Project["portable"]>, text: string,
           (ids(text.slice(c.start, c.end), "ST") as string[]).includes(id)
       )
       .map((c) => c.id);
-    return { id, checks, declared: !value || value === "-" ? undefined : value };
+    return { id, checks, ...(plan.strategy && {stageStatus:status}), declared: !value || value === "-" ? undefined : value };
   });
   return { stages, checks: plan.checks.map((c) => c.id) };
 }
@@ -172,15 +174,23 @@ async function merged(
 
 // В снимок попадают только данные. Клиент провайдера и текст журналов остаются снаружи.
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
-function proof(root: string, options: DeliveryOptions | string, final: boolean): DeliveryOptions {
+function proof(root: string, options: DeliveryOptions | string, final: boolean, recovering: boolean): DeliveryOptions {
   if (typeof options !== "string") return structuredClone(options);
   const text = read(root, options);
   if (text === null && final) return {};
   if (text === null) throw Error("Не найден файл подтверждений");
-  try { return JSON.parse(text); } catch { throw Error("Проверьте JSON подтверждений"); }
+  try {
+    const bundle = JSON.parse(text);
+    if (!record(bundle) || (bundle.records !== undefined && !Array.isArray(bundle.records))) throw Error();
+    return bundle;
+  } catch {
+    // Только при повторе незаконченной записи отсутствие свидетельств запускает проверяемый откат.
+    if (recovering) return {};
+    throw Error("Проверьте JSON подтверждений");
+  }
 }
 
-function inputs(project: Project & {configRevision?: string | null}, policy: Policy, bundle: DeliveryOptions) {
+function inputs(project: Project & {configRevision?: string | null}, policy: Policy, bundle: DeliveryOptions, strategy?: PlanStrategy, final = false) {
   const { root, portable } = project;
   const config = fingerprint(root, configPath(root));
   const profile = loadSchema(root, portable?.profile.id ?? "vinteo-v1");
@@ -188,10 +198,15 @@ function inputs(project: Project & {configRevision?: string | null}, policy: Pol
       (portable && snapshotDigest(json(profile)) !== snapshotDigest(json(portable.profile))))
     throw Error("Изменились правила или схема, заново откройте проект");
   const target = String(policy.git?.target ?? policy.git?.base ?? "");
-  let targetSha = null;
-  try { targetSha = resolveCommit(root,target); } catch { /* Нет локальной цели */ }
+  const localSha = (ref: string): string | null => {
+    try { return strategy ? resolveBranch(root,ref) : resolveCommit(root,ref); } catch { return null; }
+  };
+  const gitMerge = final && strategy?.epicMerge === "git";
+  const targetSha = strategy?.delivery === "mr" && !gitMerge ? null : localSha(target);
   const position = { branch: runGit(root, "rev-parse", "--abbrev-ref", "HEAD") as string, head: resolveCommit(root, "HEAD") as string,
-    target, targetSha: targetSha as string | null, project: contractProject(root) ?? null };
+    target, targetSha, ...(strategy && (strategy.delivery === "commit" || gitMerge) && { shallow:gitIsShallow(root) }),
+    ...(gitMerge && { integrationSha:localSha("refs/heads/" + strategy.target) }),
+    project: contractProject(root) ?? null };
   if (!bundle || (bundle.records !== undefined && !Array.isArray(bundle.records)))
     throw Error("Проверьте подтверждения");
   const logs = bundle.records?.map(r => {
@@ -206,10 +221,16 @@ function inputs(project: Project & {configRevision?: string | null}, policy: Pol
     Object.entries(map).map(([stage, r]) => [stage, r && {
       number:r.number, target:r.target, base:r.base, head:r.head, merged:r.merged
     }]));
-  const evidence = { records, mergeRequests:requests(bundle.mergeRequests), pullRequests:requests(bundle.pullRequests),
+  const epicRequest = final && strategy?.epicMerge === "mr" ? bundle.epicRequest : undefined;
+  const evidence = { records, ...(epicRequest && { epicRequest:requests({epic:epicRequest})!.epic }),
+    mergeRequests:requests(bundle.mergeRequests), pullRequests:requests(bundle.pullRequests),
     agent:bundle.agent };
-  const rulesDigest = snapshotDigest(json({ config, profile, policy }));
+  const rulesDigest = snapshotDigest(json({ config, profile, policy, strategy }));
   return { position, rulesDigest, localDigest: snapshotDigest(json({ position, rulesDigest, evidence, logs })) };
+}
+
+function gitIsShallow(root: string) {
+  return git(root, ["rev-parse","--is-shallow-repository"]).toString().trim() !== "false";
 }
 
 async function evaluate(
@@ -220,7 +241,8 @@ async function evaluate(
   bundle: DeliveryOptions,
   current: () => string,
   final: boolean,
-  operation = new Set<string>()
+  operation = new Set<string>(),
+  strategy = false
 ) {
   const { root, portable } = project;
   const { workflow = {}, git = {} } = config;
@@ -259,17 +281,28 @@ async function evaluate(
   const { stages, checks } = info
     ? { stages: stagesOf(info), checks: info.checks }
     : portableStages(portable!, doc.text, final);
+  const declarations = new Set<string>();
+  const repeated = new Set<string>();
+  if (strategy) {
+    for (const {declared} of stages) {
+      if (!declared) continue;
+      if (declarations.has(declared)) repeated.add(declared);
+      declarations.add(declared);
+    }
+  }
   const assigned = new Set(stages.flatMap((stage) => stage.checks));
   const unassigned = checks.filter((check) => !assigned.has(check));
   const branch = typeof git.target === "string" ? git.target : "";
   let target: string | undefined;
   if (source === "commit" && branch.startsWith("refs/heads/")) {
     try {
-      target = resolveCommit(root, branch);
+      target = resolveBranch(root, branch);
     } catch {
       /* Нет локальной цели */
     }
   }
+  const shallow = strategy && source === "commit" &&
+    gitIsShallow(root);
   async function check(stage: Stage): Promise<DeliveryStep> {
     const fail = (reason: string, status: "BLOCKED" | "UNKNOWN" = "BLOCKED"): DeliveryStep => ({
       ...stage,
@@ -277,6 +310,10 @@ async function evaluate(
       reason,
       evidence: [],
     });
+    if (strategy && stage.stageStatus !== (source === "commit" ? "Committed" : "Merged"))
+      return fail("Статус этапа не подтверждает выбранный способ поставки");
+    if (strategy && (!stage.declared || repeated.has(stage.declared)))
+      return fail("Нужно отдельное свидетельство поставки этапа");
     if (!source) return fail("Неподдерживаемая политика поставки", "UNKNOWN");
     if (source === "gitlab" && !portable && (!info || !confirmed(info, stage.id))) return fail("Нет записи о слиянии");
     if (!stage.checks.length) return fail("Нет привязанных CHECK");
@@ -305,6 +342,7 @@ async function evaluate(
     }
     const input = evidence[0]!.input;
     if (source === "commit") {
+      if (shallow) return fail("Нужна полная история Git", "UNKNOWN");
       if (!target) return fail("Не найдена целевая ветка", "UNKNOWN");
       if (stage.declared !== undefined && (!full.test(stage.declared) || stage.declared !== input))
         return fail("Другой SHA этапа");
@@ -321,7 +359,7 @@ async function evaluate(
       const request = (github ? bundle.pullRequests : bundle.mergeRequests)?.[stage.id];
       if (!request || request.merged !== input || stage.declared !== (github ? "#" : "!") + request.number)
         return fail(github ? "Нужны номер PR и SHA слияния этапа" : "Нужны номер MR и SHA слияния этапа");
-      const result = await inspectChange(provider, "check", request, { root, config });
+      const result = await inspectChange(provider, "check", request, { root, config, planStrategy:strategy });
       if (result.status !== "READY") return fail(result.reason!, result.status);
       const { projectId, number, target, head, base, merged, start, diffBase, source: branchName, approver, run } = result.change!;
       facts.push(json({ stage:stage.id, project: result.project, projectId, number, target, head, base, merged, start,
@@ -343,7 +381,7 @@ async function evaluate(
   }
   const steps: DeliveryStep[] = [];
   for (const stage of stages) steps.push(await check(stage));
-  if (revision(current()) !== doc.revision || (target && resolveCommit(root, branch) !== target))
+  if (revision(current()) !== doc.revision || (target && resolveBranch(root, branch) !== target))
     throw Error("Вход изменился во время проверки");
   return { report:summarize(doc.id, doc.revision, steps, unassigned), facts, checkIssues };
 }
@@ -352,9 +390,12 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
                                        options: DeliveryOptions | string = {},
                                        current = () => currentPlan(project.root, doc.path), final = false, operation = new Set<string>()) {
   const { root } = project;
-  const bundle = proof(root,options,final);
-  const local = inputs(project,config,bundle);
-  let { report, facts, checkIssues } = await evaluate(project,config,provider,doc,bundle,current,final,operation);
+  const model = project.portable?.parse(doc.text).plan;
+  if (model?.strategy) config = project.portable!.policy(model);
+  const recovering = final && operation.size > 0;
+  const bundle = proof(root,options,final,recovering);
+  const local = inputs(project,config,bundle,model?.strategy,final);
+  let { report, facts, checkIssues } = await evaluate(project,config,provider,doc,bundle,current,final,operation,!!model?.strategy);
   // Ответы по отдельным этапам обязаны описывать один проект и одну редакцию цели.
   const targets = new Set(facts.map(fact => {
     const data = fact as Data;
@@ -365,13 +406,23 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
       {...step, status:"UNKNOWN" as const, reason:"Изменился проект или цель", evidence:[]});
     report = summarize(doc.id,doc.revision,steps,report.unassigned);
   }
+  // Цель итогового MR отличается от цели этапов. Проверяем её отдельно.
+  const strategy = model?.strategy;
+  const stage = facts[0] as Data | undefined;
+  const epic = final && strategy && report.status === "READY"
+    ? await inspectEpic(root,strategy,strategy.delivery === "mr" ? stage?.base as string : local.position.targetSha,
+        stage?.projectId,provider,bundle.epicRequest)
+    : undefined;
+  if (epic && revision(current()) !== doc.revision) throw Error("Редакция изменилась во время проверки эпика");
+  if (strategy) facts.push(json({role:"strategy", ...strategy}));
+  if (epic) facts.push(json({role:"epic", ...epic}));
   const usesAgent = bundle.agent && report.steps.some(s => s.evidence.some(r =>
     !bundle.records?.some(item=>item?.plan===r.plan && item.stage===r.stage && item.check===r.check && item.revision===r.revision)));
   const agentInput = usesAgent ? cleanInput(root,operation) : undefined;
   const guardLocal = () => {
     if (agentInput && agentInput.index !== cleanInput(root,operation).index)
       throw Error("Изменился индекс Git");
-    if (inputs(project,config,proof(root,options,final)).localDigest !== local.localDigest ||
+    if (inputs(project,config,proof(root,options,final,recovering),strategy,final).localDigest !== local.localDigest ||
         report.steps.some(s => s.evidence.some(r => !witness(root,r))))
       throw Error("Вход изменился во время проверки");
   };
@@ -385,11 +436,13 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
   const inputDigest = snapshotDigest(json({ local:local.localDigest, report, facts }));
   const proofFiles = new Set([...(typeof options === "string" ? [options] : []),
     ...(bundle.records ?? []).map(r=>r?.log), ...report.steps.flatMap(s=>s.evidence.map(r=>r.log))]);
-  return { report, inputDigest, facts, guard, proofFiles, checkIssues, ...local };
+  return { report, epic, inputDigest, facts, guard, proofFiles, checkIssues, ...local };
 }
 
 export async function delivery(project: Project, config: Policy, provider: Gitlab | DeliveryProvider, doc: Doc,
                                options: DeliveryOptions | string = {}) {
-  const bundle = typeof options === "string" ? proof(project.root,options,false) : options;
+  if (project.portable?.parse(doc.text).plan?.strategy)
+    return (await deliverySnapshot(project,config,provider,doc,options)).report;
+  const bundle = typeof options === "string" ? proof(project.root,options,false,false) : options;
   return (await evaluate(project,config,provider,doc,bundle,() => currentPlan(project.root,doc.path),false)).report;
 }

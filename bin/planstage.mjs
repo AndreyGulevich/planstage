@@ -22,9 +22,9 @@ const help = [
   "  [--revision SHA256] [--dry-run] [--json]",
   "  Без --client-version создаются файлы без проверки версии клиента.",
   "planstage block|resume|cancel ID --reason TEXT --revision SHA256 [--dry-run] [--json]",
-  "planstage complete ID --file FILE.json --reason TEXT --revision SHA256 (--dry-run | --preview-digest SHA256) [--json]",
+  "planstage complete ID --file FILE.json --reason TEXT --revision SHA256 (--dry-run | --preview-digest SHA256) [--project HTTPS_URL] [--json]",
   "planstage receipt ID [--revision SHA256] [--json]",
-  "planstage acceptance ID --file FILE.json [--json]",
+  "planstage acceptance ID --file FILE.json [--project HTTPS_URL] [--json]",
   "planstage verify ID --to verifying --reason TEXT --revision SHA256 [--dry-run] [--json]",
   "planstage change describe|check|size | ci --provider github|gitlab --project HTTPS_URL --number N",
   "  --target BRANCH --base TARGET_SHA --head SOURCE_SHA [--merged MERGE_SHA] [--json]",
@@ -32,8 +32,8 @@ const help = [
   "planstage contracts ID [--from REF] [--ref REF ...] [--to REF] [--stage ST] [--json]",
   "planstage overlaps ID [--ref REF ...] [--json]",
   "planstage coordinate ID --agent NAME --stage ST [--target REF] [--path PATH ...] [--file PEERS.json] [--json]",
-  "planstage graph ID [--file FILE.json] [--json]",
-  "planstage delivery ID [--file FILE.json] [--json]",
+  "planstage graph ID [--file FILE.json] [--project HTTPS_URL] [--json]",
+  "planstage delivery ID [--file FILE.json] [--project HTTPS_URL] [--json]",
   "planstage doctor | check --all [--base REF] [--json]",
   "planstage config [--schema ID] [--language ru|en] [--json]",
   "planstage schema list | validate ID | create ID [--extends ID] [--dry-run] [--json]",
@@ -79,12 +79,14 @@ if (planCommand(command)) {
     } : remote ? Object.fromEntries(
       ["provider","project","number","target","base","head","merged","reviewer","app","check"].map(k => [k,string])
     ) : coordinate ? {agent:string,stage:string,target:string,file:string,path:{...string,multiple:true}}
-      : command === "complete" ? { reason:string, revision:string, file:string, "dry-run":flag, "preview-digest":string }
-      : command === "receipt" ? { revision:string } : proof ? { file: string } : move ? { reason: string, revision: string, to: string, "dry-run": { type: "boolean" } }
+      : command === "complete" ? { project:string, reason:string, revision:string, file:string, "dry-run":flag, "preview-digest":string }
+      : command === "receipt" ? { revision:string } : proof ? { file: string, project: string } : move ? { reason: string, revision: string, to: string, "dry-run": { type: "boolean" } }
       : audit ? { base: string, all: { type: "boolean" } } : command === "config" ? { schema: string, language: string }
       : args[1] === "create" ? { extends: string, "dry-run": { type: "boolean" } } : {};
     const { values, positionals } = parseArgs({ args: args.slice(1), options, allowPositionals: true });
     const [action, id] = positionals, { schema, language } = values;
+    const proofApi = () => createPlanStage({ root, provider: values.project === undefined ? undefined :
+      createGitlabProvider({ project: values.project }) });
     let result;
     if (command === "migrate" && positionals.length === 1)
       result = createPlanStage({root}).migrate(action, {...values, dryRun:values["dry-run"]});
@@ -138,20 +140,20 @@ if (planCommand(command)) {
       const { agent, stage, target, file, path } = values;
       result = createPlanStage({ root }).coordinate(action, { agent, stage, target, peers: file, files: path });
     } else if (command === "graph" && positionals.length === 1) {
-      result = await createPlanStage({ root }).graph(action, values.file);
+      result = await proofApi().graph(action, values.file);
     } else if (command === "receipt" && positionals.length === 1) {
       result = createPlanStage({ root }).receipt(action, { revision:values.revision });
     } else if (command === "complete" && positionals.length === 1) {
       const dryRun = !!values["dry-run"], previewDigest = values["preview-digest"];
       if (!values.file || dryRun === (previewDigest !== undefined))
         throw Error("Для complete укажите --file и сначала --dry-run, затем --preview-digest SHA256");
-      result = await createPlanStage({ root }).complete(action, {
+      result = await proofApi().complete(action, {
         reason:values.reason, revision:values.revision, evidence:values.file, dryRun, previewDigest
       });
       process.exitCode = { READY: 0, BLOCKED: 1, UNKNOWN: 2 }[result.status];
     } else if (proof && positionals.length === 1) {
       if (command === "acceptance" && !values.file) throw Error("Укажите --file");
-      result = await createPlanStage({ root })[command](action, values.file);
+      result = await proofApi()[command](action, values.file);
       process.exitCode = { READY: 0, BLOCKED: 1, UNKNOWN: 2 }[result.status];
     } else if (move && positionals.length === 1)
       result = createPlanStage({ root }).transition(action, command, { ...values, dryRun: values["dry-run"] });

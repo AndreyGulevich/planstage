@@ -21,7 +21,17 @@ const draft = api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:true });
   writeFileSync(join(cwd, "client.mjs"), client);
   execFileSync(process.execPath, ["client.mjs"], { cwd });
   writeFileSync(join(cwd, "client.mts"), client + `
-import type { PlanGraph } from "planstage";
+import type { PlanGraph, CatalogEvidence, PlanStrategy, DeliveryOptions, EpicResult } from "planstage";
+const policy: PlanStrategy = {delivery:"commit",target:"main",epic:"epic/test",epicMerge:"mr"};
+const strategy: PlanStrategy | undefined = api.create({ name:"Demo",slug:"demo",issue:"T",...policy }).strategy;
+const proof: DeliveryOptions = {epicRequest:{number:1,head:"a",base:"b",merged:"c",target:"main"}};
+const plansProof: CatalogEvidence = {byPlan:{[draft.id]:proof}};
+api.verifiedNext(undefined,plansProof);
+const epic: EpicResult | undefined = (await api.acceptance(draft.id,proof)).epic;
+// @ts-expect-error a direct strategy cannot require epic integration
+const invalid: PlanStrategy = {delivery:"commit",target:"main",epicMerge:"git"};
+// @ts-expect-error a final MR needs the merge SHA
+const missing: DeliveryOptions = {epicRequest:{number:1,head:"a",base:"b",target:"main"}};
 const graph: Promise<PlanGraph> = api.graph("timer");
 const id: string = draft.id;
 const stamp: string = result.revision;

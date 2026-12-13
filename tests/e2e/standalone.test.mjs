@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
-import { manifest, project } from "../helpers/packed.mjs";
+import { bin, manifest, project } from "../helpers/packed.mjs";
 
 test("Архив содержит руководство и все команды для работы с планом", () => {
   const { run } = project();
@@ -301,4 +301,38 @@ test("Existing PlanFlow projects keep their directory and reject ambiguous confi
   assert.ok(!existsSync(current));
   mkdirSync(current);
   assert.match(run(["config"], 2).errors[0].message, /\.planflow/);
+});
+
+test("Установленный CLI перепроверяет MR через явно переданный проект, включая context", () => {
+  const { id, cwd, run, save, record, projectUrl, request } = proofProject("gitlab");
+  save("Merged");
+  const file=join(cwd,run(["list"]).plans[0].path);
+  writeFileSync(file,readFileSync(file,"utf8")
+    .replace("| Merged |","| Merged |\n| ST-02 | B | ST-01 | 1 | 0 | 1 | - | Pending |")
+    .replace("| Таймер | Passed |","| ST-01 | Passed |"));
+  const proof={records:[record(run(["read",id,"goal"]).revision)],mergeRequests:{"ST-01":request}};
+  writeFileSync(join(cwd,"proof.json"),JSON.stringify(proof));
+  const args=["--file","proof.json","--project",projectUrl];
+  const response={
+    "":{id:1,web_url:projectUrl},
+    "/merge_requests/7":{iid:7,project_id:1,source_project_id:1,target_project_id:1,
+      web_url:projectUrl+"/-/merge_requests/7",target_branch:"main",source_branch:"feature",
+      title:"Example",sha:request.head,diff_refs:{head_sha:request.head,start_sha:request.base,base_sha:request.base},
+      state:"merged",draft:false,has_conflicts:false,squash_commit_sha:null,merge_commit_sha:request.merged,
+      head_pipeline:{id:5,sha:request.head,status:"success"}},
+    "/repository/merge_base":{id:request.merged},
+    "/merge_requests/7/approvals":{iid:7,project_id:1,approved:true,approved_by:[{user:{id:2}}]},
+    "/pipelines/5":{id:5,project_id:1,source:"merge_request_event",ref:"refs/merge-requests/7/head",sha:request.head,status:"success"},
+    "/repository/branches/main":{name:"main",commit:{id:request.base}},
+  };
+  writeFileSync(join(cwd,"glab"),'#!/usr/bin/env node\n'+
+    'const key=process.argv.at(-1).split("?")[0].slice("projects/team%2Fproject".length);\n'+
+    'console.log(JSON.stringify('+JSON.stringify(response)+'[key]));\n',{mode:0o755});
+  const invoke=(...params)=>JSON.parse(execFileSync(process.execPath,[bin,...params,...args,"--json"],
+    {cwd,encoding:"utf8",env:{PATH:cwd+delimiter+process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:"1"}}));
+  assert.equal(run(["next",id,"--verified","--file","proof.json"],2).status,"UNKNOWN");
+  const choice=invoke("next",id,"--verified");
+  assert.equal(choice.next,"ST-02");
+  const context=invoke("context",id,choice.next,"--revision",choice.revision,"--eligibility-digest",choice.eligibilityDigest);
+  assert.equal(context.status,"READY");
 });

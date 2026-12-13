@@ -1,4 +1,4 @@
-import { assertFormat } from '../core/diagnostics.js';
+import { assertFormat, readHeader } from '../core/diagnostics.js';
 import { branchSlug, inspectPlan } from '../validation/plan.mjs';
 import { readFileSync } from 'node:fs';
 import { read } from '../storage/transactions.mjs';
@@ -84,14 +84,17 @@ function readInput({ file, input, entity }) {
   return input;
 }
 
-export function write(storage, locate, options, verify = () => {}, selector, assignment) {
+export function write(storage, locate, options, verify = () => {}, selector, assignment, configured) {
   const { entity, id, revision: expected, section: key } = options;
   if (Boolean(entity) === Boolean(key) || (id !== undefined && (!entity || !id)))
     throw Error('Укажите вид карточки или раздел');
   const dry = Boolean(options.dryRun || options['dry-run']);
   function editPlan(plan, input) {
     const profile = storage.portable?.profile;
-    assertFormat(plan.text, storage.format, profile?.id);
+    const { strategy } = readHeader(plan.text, storage.format, profile?.id);
+    const target = strategy ? "refs/heads/" + (strategy.epic ?? strategy.target) : configured;
+    if (assignment && target && assignment.target.ref !== target)
+      throw Error("Изменилась цель назначения. Повторите coordinate.");
     if (profile && (entity || !profile.sections.some(s => s.id === key))) throw Error("Укажите ID раздела схемы");
     if (!plan.feature) throw Error('Старый формат. Запись без явной миграции невозможна.');
     if (expected !== plan.revision)

@@ -32,3 +32,5 @@ planstage doctor --json
 ```
 
 Remote projects require the trusted API client for both calls. Stop on a stale preview and review fresh evidence. After an interruption preserve the journal and lock. Have the owner exclude concurrent access, check the worktree Git directory and confirm the PID exited before moving the unchanged lock to a backup. Never move a live or unknown lock. Resume with the original apply arguments. Preserve conflicting edits. Report historical limits and remaining risks. Do not publish or merge as part of closure.
+
+Check strategy and the separate epic result in acceptance. Keep the epic branch until the receipt is written. For GitLab pass the same trusted --project URL to acceptance and both complete calls. Recheck both tips after changes.

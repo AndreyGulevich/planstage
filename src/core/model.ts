@@ -1,7 +1,8 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { passport, planHeading, rows } from "../markdown/parser.mjs";
-import { assertFormat, diagnostic, PlanFormatError, type Diagnostic, type FormatOptions } from "./diagnostics.js";
+import { readHeader, diagnostic, PlanFormatError, type Diagnostic, type FormatOptions } from "./diagnostics.js";
 
+import type { PlanStrategy } from "./strategy.js";
 import type { Profile } from "../schemas/registry.js";
 import { readSections } from "../schemas/document.js";
 
@@ -50,7 +51,8 @@ export interface Plan {
   id: string;
   schema: string;
   sections: Record<string, string>;
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  strategy?: PlanStrategy;
   title: string;
   status: (typeof states)[number];
   priority: string;
@@ -109,13 +111,14 @@ function validate(plan: Plan, diagnostics: Diagnostic[]) {
 }
 
 export function parsePlan(source: string, config: FormatOptions = {}, profile?: Profile, limit = 400): ParseResult {
-  let offset: number;
+  let header: ReturnType<typeof readHeader>;
   try {
-    offset = assertFormat(source, config, profile?.id);
+    header = readHeader(source, config, profile?.id);
   } catch (error) {
     if (!(error instanceof PlanFormatError)) throw error;
     return { plan: null, diagnostics: [diagnostic(error.code)] };
   }
+  const { offset, ...format } = header;
   const body = source.slice(offset);
   const diagnostics: Diagnostic[] = [];
   const stages: Stage[] = [],
@@ -240,7 +243,7 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
     source,
     status,
     schema: profile?.id ?? "vinteo-v1", sections,
-    schemaVersion: 1,
+    ...format,
     priority: fields.get("Приоритет") ?? "",
     risks: items(4),
     impacts: items(5),

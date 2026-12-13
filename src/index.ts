@@ -11,8 +11,10 @@ export * from "./application/change-provider.js";
 export { createGithubProvider } from "./providers/github.js";
 import { migrate, type MigrationOptions } from "./application/migrate.js";
 export type { MigrationOptions };
-import { createPlanStage as open } from "./storage/repository.mjs";
-import { parsePlan as parse } from "./core/model.js";
+import { createPlanStage as open, checkStrategyRules } from "./storage/repository.mjs";
+import { policyFor, resolveStrategy } from "./config/strategy.js";
+import type { StrategyInput, PlanStrategy } from "./core/strategy.js";
+import { parsePlan as parse, type Plan } from "./core/model.js";
 import type { FormatOptions } from "./core/diagnostics.js";
 import { resolveConfig, resolveProject } from "./config/resolve.js";
 import { loadSchema, type Language, type Data } from "./schemas/registry.js";
@@ -22,8 +24,11 @@ export * from "./index.mjs";
 export * from "./core/model.js";
 export { snapshotDigest, type JsonValue } from "./core/delivery.js";
 export type { CompleteOptions, CompletionReport, Receipt } from "./application/complete.js";
+export type { EpicResult } from "./application/epic.js";
 export type { AcceptanceReport } from "./application/acceptance.js";
-export type { DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
+export type { PlanInput, StrategyInput, PlanStrategy };
+export type { EpicMerge } from "./core/strategy.js";
+export type { CatalogEvidence, DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
 export { resolveConfig, renderPlan };
 export { loadSchema, createSchema, listSchemas, ProfileError, type Profile, type Language } from "./schemas/registry.js";
 export { PlanFormatError, type Diagnostic, type DiagnosticCode, type FormatOptions } from "./core/diagnostics.js";
@@ -36,7 +41,7 @@ export type PlanflowOptions = PlanStageOptions;
 export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
   { mode: "stage"; stage: string } | { mode: "draft" | "review" | "final"; stage?: never }
 );
-export interface CreateOptions {
+export interface CreateOptions extends StrategyInput {
   name: string; slug: string; issue: string; base?: string; scope?: string; dryRun?: boolean;
 }
 export type WriteOptions = { revision: string; dryRun?: boolean } & (
@@ -57,17 +62,29 @@ export type PlanStage = ReturnType<typeof createPlanStage>;
 export function createPlanStage({ root, config, provider, trusted }: PlanStageOptions) {
   // Прежние адаптеры передают полный объект с функциями. Не смешиваем его с данными рабочей ветки.
   const adapter = config && ("provider" in config || "schemaVersion" in config || typeof (config.size as Data)?.classify === "function");
-  const { config: settings, profile, configRevision } = adapter && !("version" in config) && !("schema" in config) && !trusted
+  const { config: settings, profile, configRevision } = adapter && !("planDelivery" in config) && !("version" in config) && !("schema" in config) && !trusted
     ? { config, profile: legacy, configRevision: undefined } : resolveProject(root, config, trusted);
   const language = (settings.project as Data)?.language as Language | undefined;
-  const render = (input: PlanInput, lang = language) => renderPlan(profile, input, lang);
-  const parseText = (text: string) => parse(text, settings, profile, (settings.size as Data)?.limit as number | undefined);
+  const limits = structuredClone(trusted ?? {});
+  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy">) => policyFor(settings, limits, plan);
+  const verifyStrategy = (strategy: PlanStrategy) => policy({schemaVersion:2, strategy});
+  const resolve = (input: StrategyInput) => resolveStrategy(settings, limits, input);
+  const render = (input: PlanInput, lang = language) => {
+    if (input.strategy !== undefined) verifyStrategy(input.strategy);
+    return renderPlan(profile, input, lang);
+  };
+  const format = { ...settings as FormatOptions, verifyStrategy };
+  const parseText = (text: string) => parse(text, format, profile, (settings.size as Data)?.limit as number | undefined);
   const portable = profile.id !== "vinteo-v1";
-  const api = open({ root, config: settings, configRevision, provider, portable: portable ? { render, parse: parseText, profile } : undefined });
+  const api = open({ root, config: settings, configRevision, provider, portable: portable ? { render, parse: parseText, profile, policy, verifyStrategy, resolve } : undefined });
   const change = (action: ChangeAction, request: ChangeRequest) =>
     inspectChange(provider as DeliveryProvider, action, request, { root, config: settings });
   return {
-    migrate: (key: string, options: MigrationOptions) => migrate(root, settings, key, options, parseText),
+    migrate: (key: string, options: MigrationOptions) => migrate(root, settings, key, options, text => {
+      const result = parseText(text);
+      if (result.plan?.strategy) checkStrategyRules(root, profile, configRevision);
+      return result;
+    }),
     ...api, change, ci: (request: ChangeRequest) => change("ci", request),
     profile: structuredClone(profile), render, parse: parseText,
     model: (key: string) => parseText(api.locate(key).text ?? "")

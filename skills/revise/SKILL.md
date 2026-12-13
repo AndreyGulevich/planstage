@@ -17,3 +17,5 @@ Read the current Markdown path and record its revision. Check the requested corr
 Before writing, repeat doctor. If the revision changed, reread and reconcile first. Use the project's revision-aware editor where available. Otherwise make a narrow patch against the exact original text. Leave generated regions to their owner.
 
 Run `planstage contracts ID --from HEAD --json` for a tracked plan and `planstage check --all --json`. Review the diff for unexpected changes and invalidated checks. Report any required reapproval before implementation.
+
+Preserve the strategy header and shared configuration. Reconfirm a change of strategy against the approved plan ID. Refresh evidence and assignments after the revision changes.

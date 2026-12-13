@@ -3,7 +3,7 @@ import { markdown, rows, empty } from "../markdown/parser.mjs";
 import { isSdk, inspectPlan } from "../validation/plan.mjs";
 import { rebuild } from "../markdown/derived.mjs";
 import { assertFormat, type FormatOptions, type Diagnostic } from "./diagnostics.js";
-import type { ParseResult } from "./model.js";
+import type { ParseResult, Plan } from "./model.js";
 import type { Storage, planRecord } from "../storage/catalog.js";
 
 export const destinations = { block: "blocked", resume: "active", verify: "verifying", complete: "completed", cancel: "cancelled" };
@@ -11,7 +11,7 @@ export type Action = keyof typeof destinations;
 export type Options = { reason: string; revision: string; to?: string; dryRun?: boolean };
 export type Project = Storage & {
   format: FormatOptions; branch?: string; stage?: string; local?: object;
-  portable?: { profile: { id: string }; delivery?: string; parse(text: string): ParseResult };
+  portable?: { profile: { id: string }; delivery?: string; policy(plan: Plan): import("../schemas/registry.js").Data; parse(text: string): ParseResult };
 };
 export function allowed(from: string, to: string) {
   switch (from) {
@@ -29,6 +29,7 @@ export function delivered(status: string, delivery?: string) {
 }
 
 export function finalIssues({ plan }: ParseResult, delivery?: string) {
+  delivery = plan?.strategy?.delivery ?? delivery;
   const pending: Diagnostic[] = [], errors: Diagnostic[] = [];
   if (!plan) return { pending, errors };
   const block = markdown(plan.sections.checks ?? "").map(s => s.body).join("\n");

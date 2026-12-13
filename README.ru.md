@@ -6,16 +6,25 @@ PlanStage хранит планы в Markdown рядом с кодом. CLI и �
 [Порядок перехода](docs/migration.md) ·
 [Проверенные сочетания и ограничения](docs/compatibility.md) · Лицензия MIT.
 
-Установка версии 0.2.1 из реестра npm
+Установите PlanStage 0.3.0 из реестра npm.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts planstage@0.2.1
-npx planstage@0.2.1 --version
+npm install --save-dev --save-exact --ignore-scripts planstage@0.3.0
+npx planstage@0.3.0 --version
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
 [Перейти к первому плану](#первый-план) · [English](README.md)
+
+## Способ поставки для каждого плана
+
+В одном проекте можно одновременно отправлять небольшие изменения коммитами в main,
+принимать отдельные MR в ветку эпика и собирать в другом эпике серию коммитов.
+Разрешите варианты в `planDelivery`, выбирайте их при создании плана через `--delivery`.
+Флаг `--epic-merge none|git|mr` задаёт условие закрытия эпика. Без новых флагов сохраняется v1.
+
+[Выбор схемы и настройка](docs/plan-delivery.ru.md) · [Три запускаемых примера](examples/delivery/README.md)
 
 ## Сборка и установка
 
@@ -26,7 +35,7 @@ PF="$PWD/node_modules/.bin/planstage"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.2.1.tgz"
+ARCHIVE="$PWD/planstage-0.3.0.tgz"
 ```
 
 Сверьте SHA-256 архива с контрольной суммой поставщика. Установите инструмент в отдельный
@@ -175,8 +184,8 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
 в седьмом столбце этапа. Передайте доверенный провайдер в createPlanStage и вызовите
 api.delivery. В объект доказательств добавьте mergeRequests для GitLab или pullRequests
 для GitHub. Ключом служит ID этапа, значением служит объект с полями number, target,
-base, head и merged. В input укажите SHA слияния. CLI delivery сам не подключается
-к удалённому сервису. Строгий профиль vinteo-v1 сохраняет отдельную проверку слияния
+base, head и merged. В input укажите SHA слияния. Для GitLab можно также передать CLI доверенный адрес через
+`--project HTTPS_URL` и настроить glab. Строгий профиль vinteo-v1 сохраняет отдельную проверку слияния
 плана и этапа через GitLab.
 
 В переносимых схемах история смены статусов хранится в отдельном разделе PlanStage.

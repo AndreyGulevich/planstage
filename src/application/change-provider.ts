@@ -1,4 +1,4 @@
-import { Blocked, requireEvidence as check } from "../providers/gitlab.mjs";
+import { Blocked, ForeignSource, requireEvidence as check } from "../providers/gitlab.mjs";
 import { contractProject } from "../validation/contracts.mjs";
 import { compareSnapshot } from "../git/snapshot.mjs";
 import { measureChanges } from "../git/size.mjs";
@@ -20,6 +20,7 @@ export type Change = Omit<ChangeRequest, "merged"> & {
 export interface DeliveryProvider {
   type: "github" | "gitlab";
   project: string;
+  branchHead?(branch: string): Promise<string>;
   inspect(request: ChangeRequest, verify: boolean): Promise<Change>;
 }
 export type ChangeResult = {
@@ -32,6 +33,7 @@ export type ChangeResult = {
   size?: ReturnType<typeof measureChanges>;
 };
 type Workspace = {
+  planStrategy?: boolean;
   root: string;
   config: { git?: Data; workflow?: Data; provider?: Data; size?: Data; schema?: string };
 };
@@ -114,7 +116,8 @@ export async function inspectChange(
     check(digest(again) === original, "Изменились данные поставки");
     return result;
   } catch (e) {
-    return e instanceof Blocked
+    // Для проверок без стратегии сохраняем прежний UNKNOWN для MR из форка.
+    return e instanceof Blocked || (workspace?.planStrategy && e instanceof ForeignSource)
       ? { status: "BLOCKED", verified: false, reason: e.message }
       : {
           status: "UNKNOWN",

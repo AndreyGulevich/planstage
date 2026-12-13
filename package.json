@@ -1,6 +1,6 @@
 {
   "name": "planstage",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
   "license": "MIT",
   "type": "module",
@@ -28,8 +28,8 @@
     "dist/git/{snapshot,size,typescript}.{mjs,d.mts}",
     "dist/providers/{local,gitlab}.{mjs,d.mts}",
     "dist/index.{js,d.ts}",
-    "dist/core/{model,diagnostics}.{js,d.ts}",
-    "dist/config/resolve.{js,d.ts}",
+    "dist/core/{model,diagnostics,strategy}.{js,d.ts}",
+    "dist/config/{resolve,strategy}.{js,d.ts}",
     "dist/storage/profiles.{mjs,d.mts}",
     "dist/schemas/{registry,document}.{js,d.ts}",
     "schemas/{lightweight,standard,strict,vinteo-v1}/schema.yaml",
@@ -43,7 +43,7 @@
     "dist/application/{history,overlaps}.{js,d.ts}",
     "dist/core/{delivery,eligibility}.{js,d.ts}",
     "dist/providers/manual.{js,d.ts}",
-    "dist/application/{acceptance,complete,evidence,graph,next,progress,coordination}.{js,d.ts}",
+    "dist/application/{acceptance,complete,evidence,epic,graph,next,progress,coordination}.{js,d.ts}",
     "dist/core/lifecycle.{js,d.ts}",
     "dist/markdown/{directory,render}.{js,d.ts}",
     "dist/application/migrate.{js,d.ts}",
@@ -76,7 +76,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "npm run build && node --test --test-concurrency=4 tests/e2e/acceptance.test.mjs tests/e2e/completion.test.mjs tests/e2e/consumer-profile.test.mjs tests/e2e/context.test.mjs tests/e2e/contracts.test.mjs tests/e2e/coordination.test.mjs tests/e2e/directory-lifecycle.test.mjs tests/e2e/directory-write.test.mjs tests/e2e/eligibility.test.mjs tests/e2e/manifest-upgrade.test.mjs tests/e2e/next.test.mjs tests/e2e/profile-policy.test.mjs tests/e2e/public-api.test.mjs tests/e2e/public-upgrade.test.mjs tests/e2e/receipt.test.mjs tests/e2e/standalone.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=4 tests/e2e/acceptance.test.mjs tests/e2e/completion.test.mjs tests/e2e/consumer-profile.test.mjs tests/e2e/context.test.mjs tests/e2e/contracts.test.mjs tests/e2e/coordination.test.mjs tests/e2e/delivery-docs.test.mjs tests/e2e/delivery-examples.test.mjs tests/e2e/directory-lifecycle.test.mjs tests/e2e/directory-write.test.mjs tests/e2e/eligibility.test.mjs tests/e2e/manifest-upgrade.test.mjs tests/e2e/next.test.mjs tests/e2e/mixed-delivery.test.mjs tests/e2e/epic-merge.test.mjs tests/e2e/epic-gitlab.test.mjs tests/e2e/strategy.test.mjs tests/e2e/strategy-format.test.mjs tests/e2e/strategy-create.test.mjs tests/e2e/profile-policy.test.mjs tests/e2e/public-api.test.mjs tests/e2e/public-upgrade.test.mjs tests/e2e/receipt.test.mjs tests/e2e/standalone.test.mjs",
     "test:upgrade": "node --test tests/e2e/upgrade.test.mjs"
   },
   "author": "Krivega",

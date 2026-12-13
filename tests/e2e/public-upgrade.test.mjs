@@ -18,6 +18,8 @@ function hashes(root) {
 const baselines = [
   ["0.1.0", process.env.PLANSTAGE_BASE_ARCHIVE, "c8e18a441d87e181c4f8108995a7d6344a68aa99851244cc90a58ccae80a01f6"],
 ];
+if (process.env.PLANSTAGE_021_ARCHIVE)
+  baselines.push(["0.2.1", process.env.PLANSTAGE_021_ARCHIVE, "5f3a766f3e4c2529b367f3f26896341df5038ad94739c557de5c2fa5ea0a290e"]);
 if (process.env.PLANSTAGE_PREVIOUS_ARCHIVE)
   baselines.push(["0.2.0", process.env.PLANSTAGE_PREVIOUS_ARCHIVE, "d557bbd2acb40f0df575e13ce270efb70096b82667c6756ea9b350cf5042a5e3"]);
 
@@ -79,6 +81,15 @@ test("Откат восстанавливает прежние настройк�
     assert.equal(candidate,hash(readFileSync(join(temp,manifest.filename))));
     assert.deepEqual(run(["list"]),baseline);
     await verify((await installed()).createPlanStage({root:cwd}));
+    if (version==="0.2.1") {
+      const current=(await installed()).createPlanStage({root:cwd,config:{
+        planDelivery:{allowed:["direct-commit"],epicMerge:["none"]}}});
+      const v2=current.render({id,title:"Test",sections:data,strategy:{delivery:"commit",target:"main"}});
+      writeFileSync(join(cwd,path),v2);
+      assert.equal(api.validate(id,{mode:"review"}).errors[0].code,"UNSUPPORTED_SCHEMA_VERSION");
+      assert.throws(()=>api.write(id,{revision:hash(v2),section:"goal",input:"Lost"}));
+      assert.equal(readFileSync(join(cwd,path),"utf8"),v2);
+    }
     writeFileSync(join(cwd,"AGENTS.md"),"Manual");
     cpSync(cwd,cwd+"-saved",{recursive:true});
     for(const name of readdirSync(cwd)) if(name!==".git") rmSync(join(cwd,name),{recursive:true});

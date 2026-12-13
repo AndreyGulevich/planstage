@@ -19,3 +19,5 @@ For a new proposal, use the project's creation command or the installed template
 Replace ID with the actual plan ID. Check `planstage overlaps ID --json` and `planstage check --all --json`. Treat file hints as leads and unknown coverage as insufficient evidence. Report unresolved choices and stop at the proposal.
 
 Before opening a second plan, use `planstage next --verified --json` to check active work. A partial catalog or UNKNOWN cannot authorize a start. Keep one ID and one index entry. Declare prerequisite IDs and associate each CHECK with its stage through traceability or an explicit ST reference.
+
+Read planDelivery before choosing --delivery commit|mr. For an epic, agree on --epic and --epic-merge none|git|mr. Keep shared project settings intact. Omit new flags for the existing v1 workflow.

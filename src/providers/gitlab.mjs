@@ -6,6 +6,7 @@ const exec = promisify(execFile);
 const id = (value) => Number.isSafeInteger(value) && value > 0;
 const sha = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 export class Blocked extends Error {}
+export class ForeignSource extends Error {}
 export function requireEvidence(value, reason) {
   if (!value) throw new Blocked(reason);
 }
@@ -67,6 +68,11 @@ export function createGitlabProvider({
     }
   }
   return { type: /** @type {const} */ ('gitlab'), project, get,
+    async branchHead(name) {
+      const branch = await get('/repository/branches/' + encodeURIComponent(name));
+      known(branch?.name === name && sha(branch.commit?.id));
+      return branch.commit.id;
+    },
     inspect: (request, verify) => inspectChange(project, get, request, verify),
     capture: (request) => capture({ project, get }, request) };
 }
@@ -195,7 +201,8 @@ async function inspectChange(project, get, { number, target, base, head, merged 
   match(mr.web_url, project + '/-/merge_requests/' + number);
   match(mr.project_id, projectId);
   match(mr.target_project_id, projectId);
-  known(mr.source_project_id === projectId);
+  known(id(mr.source_project_id));
+  if (mr.source_project_id !== projectId) throw new ForeignSource("Исходная ветка MR принадлежит другому проекту");
   match(mr.target_branch, target);
   match(mr.sha, head);
   match(mr.diff_refs?.head_sha, head);

@@ -18,6 +18,7 @@ export interface AcceptanceReport {
   openChecks: string[];
   checkIssues: Awaited<ReturnType<typeof deliverySnapshot>>["checkIssues"];
   inputDigest: string;
+  epic?: import("./epic.js").EpicResult;
   progress: DeliveryReport["progress"];
 }
 
@@ -50,12 +51,13 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
     const materials = source.read(doc.path)?.startsWith(marker) ? assets(project.root, source, doc.path) : [];
     for (const issue of planLinkIssues(source, doc.path, doc.text, materials)) reasons.add(issue.code);
   }
-  const { report, inputDigest, checkIssues } = snapshot;
+  const { report, epic, inputDigest, checkIssues } = snapshot;
   const { id, revision, steps, unassigned, progress } = report;
   if (!steps.length) reasons.add("NO_STAGES");
   if (unassigned.length) reasons.add("UNASSIGNED_CHECK");
   for (const check of unassigned) open.add(check);
-  const blocked = reasons.size || report.status === "BLOCKED";
+  const blocked = reasons.size || report.status === "BLOCKED" || epic?.status === "BLOCKED";
+  if (epic && epic.status !== "READY") reasons.add("EPIC_" + epic.status);
   for (const step of steps) {
     if (step.status === "READY") continue;
     reasons.add("DELIVERY_" + step.status);
@@ -68,6 +70,6 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   }
   const requiredChecks = [...new Set([...steps.flatMap(s => s.checks),...unassigned])];
   const acceptance: AcceptanceReport = { id, revision, inputDigest, progress, checkIssues,
-    status:blocked ? "BLOCKED" : report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
+    ...(epic && {epic}), status:blocked ? "BLOCKED" : epic?.status ?? report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
   return { ...snapshot, acceptance };
 }

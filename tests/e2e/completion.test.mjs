@@ -271,3 +271,61 @@ test("Утрата внешнего материала во время запи�
   assert.equal(get(asset), null);
   assert.equal(get(draft.path), null);
 });
+
+import { epic } from "./epic-fixture.mjs";
+
+test("Перенос прерван, после движения эпика повтор откатывает только свои изменения",async t=>{
+  const f=epic(t);
+  const {id,git,merge,api,record,evidence,get}=f;
+  merge("--ff-only");
+  const options={revision:record.revision,reason:"OK",evidence};
+  const {files,previewDigest}=await api.complete(id,{...options,dryRun:true});
+  const apply={...options,dryRun:false,previewDigest};
+  const before=files.map(get);
+  crash(f,apply,3)();
+  git("branch","-f","epic/test","HEAD^");
+  await assert.rejects(api.complete(id,apply));
+  assert.deepEqual(files.map(get),before);
+  assert.equal(get(journal),null);
+});
+
+test("Повреждённые доказательства при повторе прерванного закрытия ведут к откату",async t=>{
+  const f=epic(t);
+  const {id,merge,api,record,evidence,get,put}=f;
+  merge("--ff-only");
+  put("proof.json",JSON.stringify(evidence));
+  const options={revision:record.revision,reason:"OK",evidence:"proof.json"};
+  const {files,previewDigest}=await api.complete(id,{...options,dryRun:true});
+  const apply={...options,dryRun:false,previewDigest};
+  const before=files.map(get);
+  crash(f,apply,3)();
+  put("proof.json","{");
+  await assert.rejects(api.complete(id,apply));
+  assert.deepEqual(files.map(get),before);
+  assert.equal(get(journal),null);
+  assert.equal(get("proof.json"),"{");
+});
+
+test("После запрета стратегии повтор сохраняет журнал до восстановления совместимых настроек",async t=>{
+  const {createPlanStage}=await import("../../dist/index.js");
+  const f=epic(t);
+  const {root,id,merge,api,record,evidence,get,put}=f;
+  merge("--ff-only");
+  const options={revision:record.revision,reason:"OK",evidence};
+  const {files,previewDigest}=await api.complete(id,{...options,dryRun:true});
+  const apply={...options,dryRun:false,previewDigest};
+  crash(f,apply,3)();
+  const config=".planstage/config.yaml";
+  const original=get(config);
+  const partial=files.map(get);
+  const saved=get(journal);
+  put(config,original.replace(", epic-commit",""));
+  await assert.rejects(createPlanStage({root}).complete(id,apply));
+  assert.equal(get(journal),saved);
+  assert.deepEqual(files.map(get),partial);
+  put(config,original);
+  const restored=createPlanStage({root});
+  await restored.complete(id,apply);
+  assert.equal(restored.receipt(id).receipt.previewDigest,previewDigest);
+  assert.equal(get(journal),null);
+});

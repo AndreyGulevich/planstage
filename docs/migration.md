@@ -1,8 +1,31 @@
+# Upgrading from 0.2.1 to 0.3.0
+
+Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
+receipts and managed files together. Recover unfinished writes with the original tool.
+Use a disposable checkout and install the new package in a separate tool directory.
+Preview `planstage update --dry-run --json`, review the diff, then apply
+`planstage update --revision SHA256`. Repeat for `agent update --agents codex` with
+its own preview revision. Preserve edited files when resolving conflicts.
+
+Run doctor and check --all, then test all clients and CI before adding
+[planDelivery](plan-delivery.md). Without the new flags, documents stay on v1.
+An explicit project pin to schemaVersion 1 prevents v2. Remove that pin only after
+upgrading all readers. Consumers of the TypeScript Plan interface must now account
+for schemaVersion 1 or 2 and optional strategy. Schema definitions, receipts,
+directory markers and installation manifests keep their own format versions.
+The previous client rejects v2. For rollback, save new plans and evidence separately,
+finish or recover outstanding transactions, then restore the complete previous snapshot
+and original tools. Do not remove strategy metadata to force compatibility.
+
+To test both upgrade and rollback offline, set `PLANSTAGE_021_ARCHIVE` to the
+absolute path of the original 0.2.1 archive before running `npm test`. Its SHA-256 is
+`5f3a766f3e4c2529b367f3f26896341df5038ad94739c557de5c2fa5ea0a290e`.
+
 # Moving from the PlanFlow preview
 
 Use a separate checkout. Save the original tool, configuration, manifests, instructions, plans and any project-specific adapters together. Finish outstanding writes with the original tool first.
 
-1. Install the reviewed `planstage@0.2.1` archive and change imports to `import { createPlanStage } from "planstage"`. The previous factory name `createPlanflow` remains an alias. Update executable paths to `planstage`.
+1. Install the reviewed `planstage@0.3.0` archive and change imports to `import { createPlanStage } from "planstage"`. The previous factory name `createPlanflow` remains an alias. Update executable paths to `planstage`.
 2. Existing projects keep `.planflow/`, including local schemas. New projects use `.planstage/`. If both directories exist, reconcile them manually before running the tool. A project with configuration but no installation manifest can use the reader directly. Do not initialize over an existing configuration.
 3. For a managed installation, run `planstage update --dry-run --json`. Inspect the file list and conflicts. Apply with `planstage update --revision SHA256` using the preview revision. Keep a backup of old manifests for rollback. The preview tool may reject updated manifests.
 4. Save any local agent skill changes. The new installer writes separate `planstage-*` skills. Review `planstage agent install --agents codex --dry-run`, install the selected skills and retire old copies after verifying the new instructions. CI templates use the `PLANSTAGE_` variable prefix. Configure credentials through the trusted runner.

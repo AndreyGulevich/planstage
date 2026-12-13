@@ -29,7 +29,11 @@ import { workspace } from "../validation/workspace.js";
 import { roots } from "../config/roots.mjs";
 import { markdown } from "../markdown/parser.mjs";
 import { planTitles, selection } from "../markdown/sections.mjs";
-import { git, read, transaction } from "./transactions.mjs";
+import { configPath } from "./profiles.mjs";
+import { resolveSchema } from "../schemas/registry.js";
+import { isDeepStrictEqual } from "node:util";
+import { strategyKeys } from "../core/strategy.js";
+import { fingerprint, pendingTransaction, git, read, transaction } from "./transactions.mjs";
 
 function scan(storage, scope, status) {
   return catalog(storage, scope, status).map(entry => entry.record);
@@ -92,7 +96,11 @@ function render({ format, owner, area }, { name, issue, base }, id, date, pos, s
 function create(storage, options) {
   const { root, owners } = storage;
   const { name, slug, issue, base = storage.base, scope = storage.scope } = options;
-  const params = { name, slug, issue, base, scope };
+  const input = Object.fromEntries(strategyKeys.filter(key => options[key] !== undefined).map(key => [key, options[key]]));
+  if (Object.keys(input).length && (!storage.portable || !input.delivery))
+    throw Error("Проверьте --delivery и схему плана");
+  const strategy = input.delivery ? storage.portable.resolve(input) : undefined;
+  const params = { name, slug, issue, base, scope, ...(strategy && { strategy, configRevision: storage.configRevision }) };
   const owner = owners.get(scope);
   if (!owner || typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
     throw Error("Проверьте --scope и --slug");
@@ -112,7 +120,7 @@ function create(storage, options) {
       index = dir + "README.md";
     const id = "PLAN-" + date.replaceAll("-", "") + "-" + slug.toUpperCase();
     const before = original ?? read(root, index);
-    const plan = { id, slug, path };
+    const plan = { id, slug, path, ...(strategy && { strategy }) };
     if (
       matches(plan).some((p) => original === undefined || p.path !== path) ||
       before?.includes("](" + file + ")")
@@ -127,7 +135,7 @@ function create(storage, options) {
     const verify = ["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify", "--end-of-options"];
     const sha = saved?.baseSha ?? git(root, ...verify, base + "^{commit}");
     if (typeof sha !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha)) throw Error("Проверьте SHA базы");
-    const text = storage.portable ? storage.portable.render({ id, title: name }) : render(owner, params, id, date, pos, sha, branch);
+    const text = storage.portable ? storage.portable.render({ id, title: name, strategy }) : render(owner, params, id, date, pos, sha, branch);
     const row = storage.portable && before?.includes("| Priority")
       ? "| Pending | [" + name + "](" + file + ") | Fill in the plan | Pending |"
       : "| Уточнить | [" + name + "](" + file + ") | Заполнить паспорт | Уточнить |";
@@ -148,18 +156,30 @@ function create(storage, options) {
       ],
     };
   }
+  const checks = strategy ? { saved: pendingTransaction(root, params), guard:storage.portable.checkRules, rollback: false } : undefined;
   return transaction(root, params, options.dryRun || options["dry-run"], prepare, (plan) => {
     const found = matches(plan);
     if (found.length !== 1 || found[0].id !== plan.id || found[0].path !== plan.path)
       throw Error("Проверьте единственность плана");
-  });
+  }, checks);
+}
+
+export function checkStrategyRules(root, profile, configRevision) {
+  const current = resolveSchema(root, profile.id);
+  if (!current.portable || !isDeepStrictEqual(current.profile, profile) ||
+      fingerprint(root, configPath(root)) !== configRevision)
+    throw Error("Изменилась конфигурация или схема. Перечитайте проект через createPlanStage.");
 }
 
 export function createPlanStage({ root, config = {}, configRevision = undefined, provider, portable }) {
   const storage = roots(root, config);
   storage.configRevision = configRevision;
-  storage.format = {schema: config.schema, schemaVersion: config.schemaVersion};
-  storage.portable = portable && { ...portable, delivery: config.workflow?.delivery };
+  const checkRules = () => checkStrategyRules(storage.root, portable.profile, configRevision);
+  storage.format = {schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
+    checkRules();
+    portable.verifyStrategy(strategy);
+  }};
+  storage.portable = portable && { ...portable, checkRules, delivery: config.workflow?.delivery };
   storage.local = portable ? undefined : localPolicy(config, provider);
   const compare = ({ base = storage.base, head }, inspect) =>
     compareSnapshot(storage.root, { base, head }, inspect);
@@ -174,7 +194,9 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     if (!plan) throw Error(diagnostics[0].message);
     const steps = plan.stages.filter(s => s.status !== "Retired");
     if (stage && !steps.some(s => s.id === stage)) throw Error("Неизвестный шаг " + stage);
-    return stage ? steps.find(s => s.id === stage) : { id: plan.id, status: plan.status, steps, totals: { stages: steps.length }, missing: diagnostics };
+    const value = stage ? steps.find(s => s.id === stage) :
+      { id: plan.id, status: plan.status, steps, totals: { stages: steps.length }, missing: diagnostics };
+    return plan.strategy ? { ...value, strategy: plan.strategy } : value;
   }
   /** @param {{ base?: string }} [options] */
   const checkAll = (options = {}) => workspace(storage, options);
@@ -278,7 +300,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     transition: (key, action, options) => transition(storage, key, action, options),
     /** @param {string} key @param {import("../index.js").WriteOptions} options @returns {{id:string, revision:string, changed:boolean, entityId?:string, excess?:number, pending:string[], next?:string}} */
     write: (key, options) => write(storage, () => get(key), options, undefined, key),
-    /** @param {import("../index.js").CreateOptions} options @returns {{id:string, slug:string, path:string, revision:string, filled:number, next:string}} */
+    /** @param {import("../index.js").CreateOptions} options @returns {{id:string, slug:string, path:string, revision:string, filled:number, next:string, strategy?:import("../core/strategy.js").PlanStrategy}} */
     create: (options) => create(storage, options),
   };
 }

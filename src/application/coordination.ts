@@ -1,7 +1,7 @@
 import { conflicts, type Assignment } from "../core/conflicts.js";
 import { contractRule, type Input } from "../core/contracts.js";
 import type { Project as StorageProject } from "../core/lifecycle.js";
-import { git, resolveCommit } from "../git/snapshot.mjs";
+import { git, resolveBranch, resolveCommit } from "../git/snapshot.mjs";
 import { configPath } from "../storage/profiles.mjs";
 import { fingerprint, read } from "../storage/transactions.mjs";
 import { validDate } from "../validation/workspace.js";
@@ -63,15 +63,16 @@ function position({ root, configRevision }: Project, ref: string) {
   return {
     branch: git(root, ["symbolic-ref", "--quiet", "HEAD"]).toString().trim(),
     head: resolveCommit(root, "HEAD"),
-    target: { ref, sha: resolveCommit(root, ref) },
+    target: { ref, sha: resolveBranch(root, ref) },
     config,
   };
 }
 
 export function coordinate(project: Project, doc: Doc, configured: string | undefined, options: CoordinationOptions) {
+  const { plan, info } = graphModel(project, doc);
+  if (plan.strategy) configured = "refs/heads/" + (plan.strategy.epic ?? plan.strategy.target);
   const { agent, stage, target = configured, files = [] } = options;
   if (!target || (configured && target !== configured)) throw Error("Проверьте целевую ветку проекта");
-  const { plan, info } = graphModel(project, doc);
   const step = plan.stages.find(s => s.id === stage);
   if (!step || ["Retired", "Group", "Merged", "Committed", "Accepted"].includes(step.status) ||
       ["completed", "cancelled"].includes(plan.status)) throw Error("Выберите открытый самостоятельный этап");
@@ -101,7 +102,7 @@ export function writeAssigned(project: Project, locate: () => Doc, configured: s
   function check() {
     try {
       const now = position(project, a.target.ref);
-      if ((!configured || configured === a.target.ref) && now.target.sha === a.target.sha &&
+      if (now.target.sha === a.target.sha &&
           now.branch === a.branch && now.head === a.head && now.config === a.config) return;
     } catch { /* Удалённая ветка тоже делает снимок непригодным. */ }
     throw Error("Изменилась цель или рабочая копия. Перечитайте план и повторите coordinate.");
@@ -111,5 +112,5 @@ export function writeAssigned(project: Project, locate: () => Doc, configured: s
     if (doc.id !== a.plan) throw Error("Перечитайте назначение для этого плана");
     return doc;
   }, { section: options.section, entity: options.entity, id: options.id, input: options.input,
-    revision: a.revision, dryRun: options.dryRun }, check, a.plan, a);
+    revision: a.revision, dryRun: options.dryRun }, check, a.plan, a, configured);
 }

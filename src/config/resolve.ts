@@ -1,6 +1,7 @@
+import { deliveryKinds, mergeKinds } from "../core/strategy.js";
 import { revision } from "../markdown/entities.mjs";
 import { configPath, projectText } from "../storage/profiles.mjs";
-import { loadSchema, ProfileError, record, rules, validId, yaml, type Data } from "../schemas/registry.js";
+import { resolveSchema, ProfileError, record, rules, validId, yaml, type Data } from "../schemas/registry.js";
 
 
 const str = (v: unknown) => typeof v === "string" && !!v.trim() && !/[\0\r\n]/.test(v);
@@ -8,7 +9,10 @@ const path = (v: unknown) => str(v) && !(v as string).split("/").some(part => !p
 const array = (test: (v: unknown) => boolean) => (v: unknown) => Array.isArray(v) && v.every(test);
 const one = (...values: unknown[]) => (v: unknown) => values.includes(v);
 const limit = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0 && Number(v) <= 400;
+const choices = (valid: string[]) => (value: unknown) => Array.isArray(value) && value.length > 0 &&
+  value.length === new Set(value).size && value.every(v => valid.includes(v));
 const shape: Data = {
+  planDelivery: { allowed: choices(deliveryKinds), epicMerge: choices(mergeKinds) },
   version: one(1), schema: validId, schemaVersion: one(1), agents: array(validId), defaultScope: validId,
   project: { type: one("generic", "game", "node"), name: str, owner: str, language: one("ru", "en") },
   storage: { plans: path, assets: path, template: path, integrations: path, related: array(path) },
@@ -27,9 +31,13 @@ function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "
     const rule = Object.hasOwn(fields, key) ? fields[key] : validId(key) && key !== "*" ? fields["*"] : undefined;
     const prior = base[key];
     if (record(rule) && record(value)) result[key] = merge(file, record(prior) ? prior : {}, value, rule, field + ".", lock);
-    else if (typeof rule !== "function" || !rule(value) || (lock && prior !== undefined && JSON.stringify(prior) !== JSON.stringify(value)))
+    else if (prefix === "planDelivery." && Array.isArray(prior) && typeof rule === "function" && rule(value)) {
+      const common = prior.filter(v => (value as unknown[]).includes(v));
+      if (!common.length) throw new ProfileError(field, file);
+      result[key] = common;
+    } else if (typeof rule !== "function" || !rule(value) || (lock && prior !== undefined && JSON.stringify(prior) !== JSON.stringify(value)))
       throw new ProfileError(field, file);
-    else result[key] = value;
+    else result[key] = prefix === "planDelivery." ? structuredClone(value) : value;
   }
   return result;
 }
@@ -43,8 +51,11 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   if (raw !== undefined && local.version !== 1) throw new ProfileError("version", file);
   const project = merge(file, merge(file, {}, local), overrides);
   const selected = merge(file, project, trusted, shape, "", true);
+  if (record(selected.planDelivery) && (!selected.planDelivery.allowed || !selected.planDelivery.epicMerge))
+    throw new ProfileError("planDelivery", file);
   const schema = String(selected.schema ?? "vinteo-v1");
-  const profile = loadSchema(root, schema);
+  const { profile, portable } = resolveSchema(root, schema);
+  if (!portable && selected.planDelivery !== undefined) throw new ProfileError("planDelivery", file);
   const config = merge(file, { version: 1, schema, project: { language: "ru" }, workflow: profile.workflow }, selected);
   if (record(config.size) && Number(config.size.warning) > Number(config.size.limit ?? 400)) throw new ProfileError("size.warning", file);
   const scopes = record(config.scopes) ? config.scopes : { project: {} };

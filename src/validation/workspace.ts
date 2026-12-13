@@ -1,8 +1,10 @@
+import { readHeader, PlanFormatError } from "../core/diagnostics.js";
 import { revision } from "../markdown/entities.mjs";
-import { catalog, type Issue, type Source, type Storage } from "../storage/catalog.js";
+import { catalog, type Issue, type Source, type Storage as CatalogStorage } from "../storage/catalog.js";
 import { baseline, linkTarget, live } from "../storage/source.mjs";
 import { parseDocument } from "../markdown/parser.mjs";
 
+type Storage = CatalogStorage & Pick<import("../core/lifecycle.js").Project, "portable" | "format">;
 export function validDate(value: string) {
   const ms = Date.parse(value);
   return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
@@ -78,6 +80,14 @@ function audit(storage: Storage, source: Source, today: string) {
     const { text, ...meta } = record;
     const { path, id, status } = meta;
     const report = (code: string, fix: string, detail?: string) => errors.push({ code, path, fix, detail });
+    if (storage.portable && meta.feature) {
+      try {
+        readHeader(text, storage.format, storage.portable.profile.id);
+      } catch (error) {
+        if (!(error instanceof PlanFormatError)) throw error;
+        report(error.code, error.message);
+      }
+    }
     if (!meta.title) report("MISSING_TITLE", "Добавьте заголовок первого уровня");
     if (!id) report("MISSING_ID", "Добавьте уникальный ID в паспорт");
     else if (!/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id)) report("INVALID_ID", "Укажите ID вида PLAN-YYYYMMDD-NAME", id);

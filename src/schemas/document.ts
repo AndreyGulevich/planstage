@@ -1,9 +1,11 @@
+import { stringify } from "yaml";
+import { validStrategy, type PlanStrategy } from "../core/strategy.js";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { empty } from "../markdown/parser.mjs";
 import { diagnostic, ProfileError, type Diagnostic } from "../core/diagnostics.js";
 import type { Language, Profile } from "./registry.js";
 
-export interface PlanInput { id: string; title: string; sections?: Record<string, string>; priority?: string }
+export interface PlanInput { strategy?: PlanStrategy; id: string; title: string; sections?: Record<string, string>; priority?: string }
 export function renderPlan(profile: Profile, input: PlanInput, language: Language = "ru") {
   const { id, title, sections = {}, priority = "P2" } = input;
   if (!/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id)) throw new ProfileError("id", profile.id);
@@ -12,7 +14,10 @@ export function renderPlan(profile: Profile, input: PlanInput, language: Languag
     if (!profile.sections.some(s => s.id === key) || typeof text !== "string" || fromMarkdown(text).children.some(n => n.type === "heading" && n.depth < 3))
       throw new ProfileError("sections." + key, profile.id);
   const legacy = profile.id === "vinteo-v1";
-  const meta = ["---", "kind: exec-plan", "schema: " + profile.id, "schemaVersion: 1", "---", "", "# " + title, ""];
+  const { strategy } = input;
+  if (strategy !== undefined && (legacy || !validStrategy(strategy))) throw new ProfileError("strategy", profile.id);
+  const version = strategy ? "schemaVersion: 2\n" + stringify({strategy}).trimEnd() : "schemaVersion: 1";
+  const meta = ["---", "kind: exec-plan", "schema: " + profile.id, version, "---", "", "# " + title, ""];
   const fields = language === "en"
     ? ["- **Plan type:** feature", "- **ID:** " + id, "- **Status:** active", "- **Priority:** " + priority, ""]
     : ["- **Вид плана:** feature", "- **ID:** " + id, "- **Статус:** active", "- **Приоритет:** " + priority, ""];

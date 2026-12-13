@@ -26,6 +26,9 @@ export function yaml(text: string | null, file: string): Data {
 
 const builtins = ["vinteo-v1", "strict", "standard", "lightweight"];
 export function loadSchema(root: string, id: string): Profile {
+  return resolveSchema(root, id).profile;
+}
+export function resolveSchema(root: string, id: string) {
   const seen = new Set<string>();
   const sections = new Map<string, Section>();
   const workflow: Data = {};
@@ -60,7 +63,7 @@ export function loadSchema(root: string, id: string): Profile {
     }
   }
   inherit(id, configPath(root), "schema");
-  return { id, sections: [...sections.values()], workflow };
+  return { profile: { id, sections: [...sections.values()], workflow }, portable: !seen.has("vinteo-v1") };
 }
 export const rules = ["requirePlanApproval", "requirePlanMerge", "requireStageMerge", "requireSuccessfulCI", "requireFinalAcceptance"];
 export function listSchemas(root: string): string[] {
