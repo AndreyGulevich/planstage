@@ -19,7 +19,7 @@ for (const [command, file, managed] of [
     save(path, text);
   }
   const old = JSON.parse(read(file));
-  for (const version of ["0.2.1","0.3.0"]) {
+  for (const version of ["0.2.1","0.3.0","0.3.1"]) {
     save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }

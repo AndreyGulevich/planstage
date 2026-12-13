@@ -2,22 +2,25 @@
 
 Для каждого исполнителя подготовьте отдельную рабочую копию Git и именованную ветку.
 Сравнивайте назначения внутри одного проекта. Перед запуском обновите сведения о целевой ветке.
-PlanStage читает локальные ссылки Git без сетевых запросов. Укажите полный ref через
-`git.target` в настройках или `--target`, если в настройках цели нет.
+PlanStage читает локальные ссылки Git без сетевых запросов. После `init --branch main`
+цель в `git.target` равна `refs/heads/main`. Обновите эту локальную ветку в каждой копии.
+Если цель уже задана, опустите `--target` или повторите её точно. Ссылка
+`refs/remotes/origin/main` считается другой целью даже при совпадении SHA.
+Для v1 без настроенной цели укажите полный ref через `--target` или поле `target` в API.
 
 В первой копии сохраните отчёт и передайте его второму исполнителю согласованным способом.
 Файлы отчётов могут содержать внутренние пути, имена веток и адреса проектов.
 
 ```sh
 planstage coordinate PLAN-20261213-GAME --stage ST-01 --agent alice \
-  --target refs/remotes/origin/main --path src/menu.ts --json > alice.json
+  --path src/menu.ts --json > alice.json
 ```
 
 Во второй копии положите отчёт в корень проекта и выполните команду.
 
 ```sh
 planstage coordinate PLAN-20261213-GAME --stage ST-02 --agent bob \
-  --target refs/remotes/origin/main --file alice.json --json
+  --file alice.json --json
 ```
 
 Файл может содержать один отчёт либо массив объектов `assignment`. Всегда передавайте
@@ -46,7 +49,7 @@ const api = createPlanStage({ root: "." });
 const id = "PLAN-20261213-GAME";
 const peers: Assignment[] = []; // Добавьте отчёты коллег после проверки источника.
 const { assignment, warnings } = api.coordinate(id, {
-  agent: "bob", stage: "ST-02", target: "refs/remotes/origin/main", peers,
+  agent: "bob", stage: "ST-02", peers,
 });
 console.log(warnings);
 const edit = { section: "goal", input: "Новая цель" };

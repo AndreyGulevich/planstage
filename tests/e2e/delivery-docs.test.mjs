@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
-import { project } from "../helpers/packed.mjs";
+import { emptyProject, manifest, project, temp } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
+import { sections } from "../helpers/sections.mjs";
 
 for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("Примеры create из "+guide,async()=>{
   const text=readFileSync(guide,"utf8");
@@ -70,4 +72,105 @@ test("Команды руководства сочетают MR в main с тр�
   assert.equal(api.list().length,4);
   assert.equal(readFileSync(file,"utf8"),config);
   assert.throws(()=>api.create({name:"Bad",slug:"bad",issue:"DEMO",delivery:"mr",target:"main"}));
+});
+
+test("Ссылки из обоих README установленного архива ведут к доступным файлам и разделам", async () => {
+  const { parseDocument } = await installed();
+  const root = join(temp, "node_modules/planstage");
+  for (const name of ["README.md", "README.ru.md"]) {
+    const doc = parseDocument(readFileSync(join(root, name), "utf8"));
+    for (const url of doc.urls) {
+      const [path, anchor] = url.split("#");
+      const source = path.match(/^https:\/\/github\.com\/Krivega\/planstage\/(?:blob|tree)\/main\/(.+)$/);
+      if (path.startsWith("https://github.com/Krivega/planstage/")) assert.ok(source, url);
+      else if (/^https?:/.test(path)) continue;
+      const file = source ? resolve(source[1]) : join(root, path || name);
+      assert.ok(existsSync(file), name + " → " + url);
+      if (anchor) assert.ok(parseDocument(readFileSync(file, "utf8")).anchors.has(anchor), url);
+    }
+  }
+});
+
+test("Установка по README переносится вместе с vendor и запускает локальный CLI", () => {
+  const readme = readFileSync(join(temp, "node_modules/planstage/README.md"), "utf8");
+  const { cwd } = emptyProject();
+  const alias = join(temp, "checkout");
+  symlinkSync(cwd, alias, "junction");
+  const archive = join("vendor", manifest.filename);
+  mkdirSync(join(cwd, "vendor"));
+  copyFileSync(join(temp, manifest.filename), join(cwd, archive));
+  writeFileSync(join(cwd, "package.json"), '{"private":true}');
+  const spec = readme.match(/^npm install --save-dev --save-exact --ignore-scripts (\S+)/m)?.[1];
+  assert.ok(spec === '"$ARCHIVE"' || spec === "./vendor/" + manifest.filename, spec);
+  const options = ["--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=peer"];
+  execFileSync("npm", ["install", ...options, "--save-dev", "--save-exact",
+    spec === '"$ARCHIVE"' ? join(alias, archive) : spec], { cwd: alias });
+
+  const copy = emptyProject().cwd;
+  mkdirSync(join(copy, "vendor"));
+  for (const file of ["package.json", "package-lock.json", archive])
+    copyFileSync(join(cwd, file), join(copy, file));
+  const pkg = JSON.parse(readFileSync(join(copy, "package.json"), "utf8"));
+  const lock = JSON.parse(readFileSync(join(copy, "package-lock.json"), "utf8"));
+  for (const path of [pkg.devDependencies.planstage, lock.packages["node_modules/planstage"].resolved])
+    assert.equal(path, "file:vendor/" + manifest.filename);
+  execFileSync("npm", ["ci", ...options], { cwd: copy });
+
+  const commands = [...readme.matchAll(/`([^`\n]*?planstage agent install --agents codex [^`\n]+)`/g)];
+  assert.equal(commands.length, 2);
+  function install(command, revision) {
+    const [bin, ...args] = command.split(" ");
+    assert.equal(bin, "npx");
+    assert.deepEqual(args.slice(0, 2), ["--offline", "planstage"]);
+    return JSON.parse(execFileSync(bin, args.map(arg => arg === "SHA256" ? revision : arg),
+      { cwd: copy, encoding: "utf8" }));
+  }
+  const preview = install(commands[0][1]);
+  assert.equal(preview.dryRun, true);
+  assert.equal(existsSync(join(copy, ".agents/skills/.planstage.json")), false);
+  assert.equal(install(commands[1][1], preview.revision).version, manifest.version);
+  assert.ok(existsSync(join(copy, ".agents/skills/.planstage.json")));
+});
+
+async function pendingPlan() {
+  const { cwd, run, create } = project();
+  const { id, path } = run(create);
+  const api = (await installed()).createPlanStage({ root: cwd });
+  const { goal, scope, stages, checks, architecture, risks, requirements } = sections(2);
+  writeFileSync(join(cwd, path), api.render({ id, title: "Таймер",
+    sections: { goal, scope, stages, checks, architecture, risks, requirements } }));
+  return { cwd, id, run };
+}
+
+for (const guide of ["docs/plan-delivery.md", "docs/plan-delivery.ru.md"]) {
+  test("Первый этап без proof.json по " + guide, async () => {
+    const { id, run } = await pendingPlan();
+    const text = readFileSync(guide, "utf8");
+    const values = { ID: id };
+    function command(name) {
+      const line = text.split("\n").find(s => s.startsWith("planstage " + name + " "));
+      assert.ok(line, guide + " → " + name);
+      const args = line.replace(/"\$(\w+)"/g, (_, key) => {
+        assert.ok(values[key], "Не задан параметр " + key);
+        return values[key];
+      }).split(/\s+/);
+      return run(args.slice(1).filter(arg => arg !== "--json"));
+    }
+    const next = command("next");
+    assert.equal(next.stage, "ST-01");
+    Object.assign(values, { ST: next.stage, REV: next.revision, DIGEST: next.eligibilityDigest });
+    assert.equal(command("context").status, "READY");
+  });
+}
+
+test("Примеры coordinate используют цель, заданную init", async () => {
+  const { cwd, id, run } = await pendingPlan();
+  const commands = readFileSync("docs/coordination.md", "utf8").replace(/\\\n\s*/g, " ")
+    .match(/^planstage coordinate .+? --json/gm);
+  const [alice, bob] = commands.map(line =>
+    line.replace("PLAN-20261213-GAME", id).split(/\s+/).slice(1, -1));
+  const report = run(alice);
+  assert.equal(report.assignment.target.ref, "refs/heads/main");
+  writeFileSync(join(cwd, "alice.json"), JSON.stringify(report));
+  assert.ok(run(bob).warnings.some(w => w.kind === "dependency"));
 });
