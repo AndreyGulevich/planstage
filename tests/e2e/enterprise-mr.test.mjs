@@ -4,10 +4,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
-import { fill } from "../helpers/vinteo-plan.mjs";
+import { fill } from "../helpers/enterprise-plan.mjs";
 
 test("Описание первого согласования перенесённого черновика не содержит пустой ссылки",async()=>{
-  const {cwd:root,git,run,create}=project("vinteo-v1");
+  const {cwd:root,git,run,create}=project("enterprise");
   git("remote","add","origin","https://gitlab.example.test/group/repo");
   const {id,path,revision}=run(create);
   const old=readFileSync(join(root,path),"utf8");
@@ -31,7 +31,7 @@ test("Описание первого согласования перенесё�
 });
 
 test("Ошибка заголовка v2 остаётся обязательной даже при такой же ошибке в базе",async()=>{
-  const {cwd:root,git,run,create}=project("vinteo-v1");
+  const {cwd:root,git,run,create}=project("enterprise");
   const {path}=run(create);
   const old=readFileSync(join(root,path),"utf8");
   const replace=target=>writeFileSync(join(root,path),old.replace("target: next","target: "+target));

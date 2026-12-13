@@ -71,7 +71,7 @@ test("История доступна по редакции закрытия п�
   assert.throws(() => api.receipt(id, { revision:closed.revision }));
 });
 
-test("Протокол Vinteo связывает две редакции и доверенный просмотр с составом MR",async()=>{
+test("Протокол Enterprise связывает две редакции и доверенный просмотр с составом MR",async()=>{
   const {verifyClosure}=await import("../../dist/application/complete.js");
   const {snapshotDigest:hash}=await import("../../dist/index.js");
   const id="PLAN-20261213-CLOSE",scope="sdk",strategy={delivery:"mr",target:"next"};

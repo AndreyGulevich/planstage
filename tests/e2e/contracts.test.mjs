@@ -56,7 +56,7 @@ test("standard/manual, несовместимая пара и коды CLI", asy
   assert.ok(run(["validate",id,"--mode","review"],1).errors.length);
   assert.ok(run(["write",id,"goal","--file","-","--revision","0".repeat(64)],2,"X").errors.length);
   const {createPlanStage} = await installed();
-  assert.throws(() => createPlanStage({root:cwd,config:{schema:"vinteo-v1",provider:{type:"github"}}}).validate(id));
+  assert.throws(() => createPlanStage({root:cwd,config:{schema:"enterprise",provider:{type:"github"}}}).validate(id));
   const {root,api,record} = await scenario(1,"lightweight");
   const mismatched = createPlanStage({root,config:{version:2,provider:{type:"gitlab"}}});
   assert.throws(()=>createPlanStage({root,config:{version:1}}),/version/);
@@ -139,11 +139,11 @@ for (const service of ["github","gitlab"]) test("Проверка "+service+" с
 });
 
 test("Коммит вместо MR этапа требует полный SHA и сохраняет согласование плана", async () => {
-  const {cwd:root,run,create}=project("vinteo-v1");
+  const {cwd:root,run,create}=project("enterprise");
   const {id,path}=run(create);
   const api=await installed();
   const plan=readFileSync(join(root,path),"utf8").replace("delivery: mr","delivery: commit");
-  const inspect=text=>api.inspectPlan({plan:text,mode:"stage",stageId:"ST-01"},{format:{version:2,schema:"vinteo-v1"}});
+  const inspect=text=>api.inspectPlan({plan:text,mode:"stage",stageId:"ST-01"},{format:{version:2,schema:"enterprise"}});
   const result=inspect(plan);
   assert.equal(result.strategy.delivery,"commit");
   assert.ok(result.errors.some(e=>e.includes("MR и SHA слияния плана")));

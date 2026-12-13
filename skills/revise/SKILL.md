@@ -20,4 +20,4 @@ Run `planstage contracts ID --from HEAD --json` for a tracked plan and `planstag
 
 Preserve the strategy header and shared configuration. Reconfirm a change of strategy against the approved plan ID. Refresh evidence and assignments after the revision changes.
 
-For vinteo-v1 require a new plan MR before starting after a strategy change. Once work begins, preserve the original strategy and use a separate plan for a different process.
+For enterprise require a new plan MR before starting after a strategy change. Once work begins, preserve the original strategy and use a separate plan for a different process.

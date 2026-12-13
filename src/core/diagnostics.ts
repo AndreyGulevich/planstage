@@ -3,7 +3,7 @@ import { isAlias, isMap, isPair, isScalar, parseDocument, visit } from "yaml";
 
 export interface FormatOptions {
   version?: number;
-  family?: "vinteo-v1";
+  family?: "enterprise";
   schema?: string;
   schemaVersion?: number;
 }
@@ -53,18 +53,18 @@ function check(schema: unknown, version: unknown, expected: string) {
 // Версия конфигурации и версия заголовка проверяются раздельно.
 type FormatPolicy = FormatOptions & { verifyStrategy?: (strategy: PlanStrategy) => void };
 type Header = { offset: number; schemaVersion: 2; strategy: PlanStrategy };
-export function readHeader(text: string, config: FormatPolicy = {}, expected = config.schema ?? "vinteo-v1"): Header {
+export function readHeader(text: string, config: FormatPolicy = {}, expected = config.schema ?? "enterprise"): Header {
   return header(text, config, expected, false);
 }
 
-export function assertTemplate(text: string, expected = "vinteo-v1", portable = false): number {
-  return header(text, portable ? {} : {family:"vinteo-v1"}, expected, true).offset;
+export function assertTemplate(text: string, expected = "enterprise", portable = false): number {
+  return header(text, portable ? {} : {family:"enterprise"}, expected, true).offset;
 }
 
 function header(text: string, config: FormatPolicy, expected: string, template: false): Header;
 function header(text: string, config: FormatPolicy, expected: string, template: true): {offset:number};
 function header(text: string, config: FormatPolicy, expected: string, template: boolean): Header | {offset:number} {
-  const vinteo = expected === "vinteo-v1" || config.family === "vinteo-v1";
+  const enterprise = expected === "enterprise" || config.family === "enterprise";
   check(config.schema, config.schemaVersion, expected);
   if (config.version === 1) throw new PlanFormatError("MIGRATION_REQUIRED");
   check(config.schema, config.version, expected);
@@ -87,7 +87,7 @@ function header(text: string, config: FormatPolicy, expected: string, template: 
       throw new PlanFormatError("INVALID_METADATA");
   });
   const data = doc.toJS({maxAliasCount:0});
-  if (vinteo) {
+  if (enterprise) {
     const { kind, scope } = data;
     if (Object.keys(data).some(k => !["kind","scope","schema","schemaVersion","strategy"].includes(k)) ||
         !(kind === "guide" && scope === "execution-plans" || kind === "exec-plan" && (scope === undefined || scope === "repository")))
@@ -98,7 +98,7 @@ function header(text: string, config: FormatPolicy, expected: string, template: 
     return {offset};
   }
   const strategy: unknown = data.strategy;
-  if (!validStrategy(strategy, vinteo)) throw new PlanFormatError("INVALID_STRATEGY");
+  if (!validStrategy(strategy, enterprise)) throw new PlanFormatError("INVALID_STRATEGY");
   try { config.verifyStrategy?.(strategy); }
   catch (error) {
     if (error instanceof ProfileError) throw new PlanFormatError("INVALID_STRATEGY");
@@ -107,6 +107,6 @@ function header(text: string, config: FormatPolicy, expected: string, template: 
   return { offset, schemaVersion: 2, strategy };
 }
 
-export function assertFormat(text: string, config: FormatPolicy = {}, expected = config.schema ?? "vinteo-v1"): number {
+export function assertFormat(text: string, config: FormatPolicy = {}, expected = config.schema ?? "enterprise"): number {
   return readHeader(text, config, expected).offset;
 }

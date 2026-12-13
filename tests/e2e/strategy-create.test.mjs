@@ -41,8 +41,8 @@ test("Создание выбирает допустимое условие сл
   assert.equal(git("branch","--format=%(refname:short)"),"main");
 });
 
-test("Vinteo требует явную стратегию, сохраняет ограничения и проверяет настройки при повторе",async()=>{
-  const {cwd:root,run,create}=project("vinteo-v1");
+test("Enterprise требует явную стратегию, сохраняет ограничения и проверяет настройки при повторе",async()=>{
+  const {cwd:root,run,create}=project("enterprise");
   const {createPlanStage}=await installed();
   const api=createPlanStage({root});
   const direct={name:"Test",slug:"test",issue:"DEMO-1",delivery:"mr",target:"next"};
@@ -68,8 +68,8 @@ test("Vinteo требует явную стратегию, сохраняет о
   assert.throws(()=>api.status("test"),/конфигурац/);
 });
 
-test("Vinteo чередует четыре стратегии без сети",async()=>{
-  const {cwd:root}=project("vinteo-v1");
+test("Enterprise чередует четыре стратегии без сети",async()=>{
+  const {cwd:root}=project("enterprise");
   const path=join(root,".planstage/config.yaml");
   const {parse,stringify}=await import("yaml");
   const config=parse(readFileSync(path,"utf8"));

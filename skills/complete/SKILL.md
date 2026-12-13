@@ -42,4 +42,4 @@ planstage doctor --json
 
 Require exit code 0 and READY before reading the receipt. Stop on a stale preview and review fresh evidence. After an interruption preserve the journal and lock. Have the owner exclude concurrent access, check the worktree Git directory and confirm the PID exited before moving the unchanged lock to a backup. Never move a live or unknown lock. Resume with the original apply arguments. Preserve conflicting edits. Report historical limits and remaining risks. Do not publish or merge as part of closure.
 
-For vinteo-v1 check both GitLab branch tips and the plan MR even for commit delivery. Keep the receipt and index changes together for the closure MR. Never reuse a digest after a change of approvals, CI or branch tips.
+For enterprise check both GitLab branch tips and the plan MR even for commit delivery. Keep the receipt and index changes together for the closure MR. Never reuse a digest after a change of approvals, CI or branch tips.

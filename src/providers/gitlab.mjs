@@ -251,7 +251,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
   return { projectId, targetSha, sources, planText, deletions, ...(strategy && {planTargetSha}) };
 }
 
-// Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Vinteo.
+// Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Enterprise.
 async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval) {
   const identity = await get('');
   known(id(identity?.id));

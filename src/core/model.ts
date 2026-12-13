@@ -111,7 +111,7 @@ function validate(plan: Plan, diagnostics: Diagnostic[]) {
 }
 
 export function parsePlan(source: string, config: FormatOptions = {}, profile?: Profile, limit = 400): ParseResult {
-  const vinteo = profile?.family === "vinteo-v1" || profile?.id === "vinteo-v1" || !profile;
+  const enterprise = profile?.family === "enterprise" || profile?.id === "enterprise" || !profile;
   let header: ReturnType<typeof readHeader>;
   try {
     header = readHeader(source, profile?.family ? {...config,family:profile.family} : config, profile?.id);
@@ -161,7 +161,7 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
     if (node.type === "heading") {
       if (node.depth === 2) {
         const key = /\{#([^}]+)\}\s*$/.exec(block)?.[1];
-        section = profile && !vinteo ? roles[key ?? ""] ?? -1 : Number(/^##\s+(\d+)\./.exec(block)?.[1]);
+        section = profile && !enterprise ? roles[key ?? ""] ?? -1 : Number(/^##\s+(\d+)\./.exec(block)?.[1]);
       }
       const match = /^#{3,4}\s+(?:[\d.]+\s+)?([A-Z]+-\d+)\s+—\s+(.+)/.exec(block);
       if (match && prefixes[section]?.test(match[1]!)) {
@@ -172,7 +172,7 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
     }
     if (node.type === "list" && section >= 0 && section <= 1) metadata += block + "\n";
     if (node.type !== "paragraph") continue;
-    if (section === 19 && !vinteo) {
+    if (section === 19 && !enterprise) {
       for (const [, requirement, stage, check] of block.matchAll(/^(?:[ \t]*)(N?FR-\d+)[ \t]*(?:→|->)[ \t]*(ST-\d+(?:\.\d+)?)[ \t]*(?:→|->)[ \t]*(CHECK-\d+)[ \t]*$/gm))
         links.push({ impact: null, scenario: null, screen: null, requirement: requirement!, stage: stage!, check: check! });
     }
@@ -213,10 +213,10 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
       if (section !== 17) add(entity, section);
       else if (cells.length !== 5) {
         const status = statuses.find((value) => value === cells[7]);
-        if (!status || (status === "Accepted" && vinteo)) diagnostics.push(diagnostic("INVALID_STATUS", id));
+        if (!status || (status === "Accepted" && enterprise)) diagnostics.push(diagnostic("INVALID_STATUS", id));
         else {
           const cost = Number(fourth) + Number(fifth);
-          if (!vinteo && status !== "Group" && status !== "Retired" &&
+          if (!enterprise && status !== "Group" && status !== "Retired" &&
             (![fourth, fifth, sixth].every(n => /^\d+$/.test(n)) || cost !== Number(sixth) || cost > limit))
             diagnostics.push(diagnostic("LIMIT_EXCEEDED", id));
           const dependencies = /^(нет|none)$/i.test(third) ? [] : third.split(/,\s*/);
@@ -243,7 +243,7 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
     title,
     source,
     status,
-    schema: profile?.id ?? "vinteo-v1", sections,
+    schema: profile?.id ?? "enterprise", sections,
     ...format,
     priority: fields.get("Приоритет") ?? "",
     risks: items(4),
@@ -259,7 +259,7 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
   if (!plan.screens.length) {
     for (const link of links) if (link.screen && /(?:нет|без|раздел 7)/i.test(link.screen)) link.screen = null;
   }
-  if (profile && !vinteo) {
+  if (profile && !enterprise) {
     if (profile.sections.some(s => s.id === "traceability" && s.required) && sections.traceability && !links.length)
       diagnostics.push(diagnostic("UNKNOWN_REFERENCE", "traceability"));
     for (const key of ["stages", "checks"] as const)

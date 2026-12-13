@@ -15,6 +15,7 @@ export function ownership(raw: string | null, file: string, agent?: string): Rec
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.5.1" &&
     data?.version !== "0.5.0" &&
     data?.version !== "0.4.2" &&
     data?.version !== "0.4.1" &&
@@ -112,7 +113,7 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
   if (list === null) change(index, null, plan.index);
   else {
     const header =
-      plan.selected.schema === "vinteo-v1" ? /^\| Приоритет.*\r?\n\|/m : /^\| (?:Priority|Приоритет).*\r?\n\|/m;
+      plan.selected.schema === "enterprise" ? /^\| Приоритет.*\r?\n\|/m : /^\| (?:Priority|Приоритет).*\r?\n\|/m;
     if (!header.test(list)) conflict(index, difference("", plan.index));
   }
   const template = plans + "/active/_feature-template.md",

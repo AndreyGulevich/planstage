@@ -23,7 +23,7 @@ const delivery = new Map([
   ["gitlab", "mr"],
   ["manual", "manual"],
 ]);
-const legacy = "vinteo-v1";
+const legacy = "enterprise";
 
 function initial(options: InitOptions) {
   const { type = "generic", schema = "standard", language = "ru", agents = ["codex"] } = options;
@@ -69,7 +69,7 @@ export function blueprint(root: string, options: InitOptions, installed: boolean
   )
     throw Error("Проверьте agents, provider и workflow.delivery");
   if (strict && (en || provider !== "gitlab"))
-    throw Error("Для vinteo-v1 нужны ru, GitLab и строгая политика поставки");
+    throw Error("Для enterprise нужны ru, GitLab и строгая политика поставки");
   const plans = strict ? "docs/exec-plans" : "docs/plans",
     assets = strict ? "docs/feature-assets" : "docs/plan-assets";
   if (storage?.plans !== plans || storage.assets !== assets || storage.template || config.scopes)

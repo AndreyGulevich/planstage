@@ -1,4 +1,4 @@
-import { branch, deliveryKinds, mergeKinds, hasLimits, integrations, vinteoKinds } from "../core/strategy.js";
+import { branch, deliveryKinds, mergeKinds, hasLimits, integrations, enterpriseKinds } from "../core/strategy.js";
 import { revision } from "../markdown/entities.mjs";
 import { profileFiles } from "../storage/profiles.mjs";
 import { resolveSchema, ProfileError, record, rules, validId, yaml, type Data } from "../schemas/registry.js";
@@ -24,15 +24,15 @@ const shape: Data = {
   contracts: { requireRevision: one(true), requireTraceability: one(true) }
 };
 
-const vinteoShape = {
+const enterpriseShape = {
   ...shape,
   planDelivery: {
-    allowed: choices(vinteoKinds),
+    allowed: choices(enterpriseKinds),
     epicMerge: (v: unknown) => Array.isArray(v) && (!v.length || choices(integrations)(v))
   }
 };
 
-function validateVinteo(selected: Data, file: string, restricted = false) {
+function validateEnterprise(selected: Data, file: string, restricted = false) {
   const { workflow, provider, git, planDelivery } = selected;
   if (selected.schemaVersion !== undefined) throw new ProfileError("schemaVersion", file);
   if (!record(provider) || provider.type !== "gitlab") throw new ProfileError("provider", file);
@@ -77,13 +77,13 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   const file = files.config;
   const raw = files.read(file);
   const local = raw === undefined ? {} : yaml(raw, file);
-  const schema = String(trusted.schema ?? overrides.schema ?? local.schema ?? "vinteo-v1");
+  const schema = String(trusted.schema ?? overrides.schema ?? local.schema ?? "enterprise");
   const { profile, portable } = resolveSchema(root, schema, files);
-  const fields = portable ? shape : vinteoShape;
+  const fields = portable ? shape : enterpriseShape;
   if ((raw === undefined ? overrides.version ?? (portable ? 2 : undefined) : local.version) !== 2)
     throw new ProfileError("planDelivery.version", file, "Нужна миграция на версию 2 (migrate-delivery)");
-  if (raw !== undefined && schema !== (local.schema ?? "vinteo-v1") &&
-      (!portable || !resolveSchema(root, String(local.schema ?? "vinteo-v1"), files).portable))
+  if (raw !== undefined && schema !== (local.schema ?? "enterprise") &&
+      (!portable || !resolveSchema(root, String(local.schema ?? "enterprise"), files).portable))
     throw new ProfileError("schema", file);
   if (!portable && !hasLimits((raw === undefined ? overrides : local).planDelivery))
     throw new ProfileError("planDelivery", file);
@@ -91,9 +91,9 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
     ...(portable && {git:{target:"refs/heads/main"},provider:{type:"local"}}),
     workflow: portable ? {delivery:"commit", ...profile.workflow} : profile.workflow };
   const disk = merge(file, defaults, local, fields);
-  if (!portable && raw !== undefined) validateVinteo(disk, file, !!profile.planDelivery);
+  if (!portable && raw !== undefined) validateEnterprise(disk, file, !!profile.planDelivery);
   const project = merge(file, disk, overrides, fields, "", !portable && raw !== undefined);
-  if (!portable) validateVinteo(project, file, raw !== undefined || !!profile.planDelivery);
+  if (!portable) validateEnterprise(project, file, raw !== undefined || !!profile.planDelivery);
   if (portable && trusted.planDelivery && !project.planDelivery)
     project.planDelivery = {allowed:["direct-" + (project.workflow as Data).delivery], epicMerge:[]};
   const config = merge(file, project, trusted, fields, "", true);
@@ -102,7 +102,7 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
     if (typeof target !== "string" || !target.startsWith("refs/heads/") || !branch(target.slice(11)))
       throw new ProfileError("git.target", file);
   }
-  if (!portable) validateVinteo(config, file, true);
+  if (!portable) validateEnterprise(config, file, true);
   if (record(config.planDelivery) && (!Array.isArray(config.planDelivery.allowed) || !Array.isArray(config.planDelivery.epicMerge) ||
       (config.planDelivery.allowed.some(key => key.startsWith("epic-")) && !config.planDelivery.epicMerge.length)))
     throw new ProfileError("planDelivery", file);

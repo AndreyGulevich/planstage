@@ -33,7 +33,7 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   const reasons = new Set<string>();
   const open = new Set<string>();
   const snapshot = await deliverySnapshot(project,config,provider,doc,evidence,current,true,operation);
-  // verifyVinteo уже сверил удаления с Git и обеими выдачами GitLab.
+  // verifyEnterprise уже сверил удаления с Git и обеими выдачами GitLab.
   // Передаём дальше только номера из общего успешного снимка этой редакции.
   const verifiedRemovals = new Set<number>();
   if (!portable && snapshot.report.status === "READY") {

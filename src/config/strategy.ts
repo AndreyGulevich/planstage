@@ -30,11 +30,11 @@ function stageSettings(settings: Data, strategy: PlanStrategy): Data {
 
 export function resolveStrategy(settings: Data, trusted: Data, input: StrategyInput): PlanStrategy {
   const mode = (settings.workflow as Data)?.delivery;
-  const vinteo = !mode;
-  if ((!vinteo && settings.schema === "vinteo-v1") || settings.version !== 2 || settings.schemaVersion === 1) reject("schema");
+  const enterprise = !mode;
+  if ((!enterprise && settings.schema === "enterprise") || settings.version !== 2 || settings.schemaVersion === 1) reject("schema");
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(k => !strategyKeys.includes(k))) reject("fields");
-  if (vinteo && !validStrategy(input, true)) reject("fields");
-  if (!vinteo && !Object.keys(input).length) input = {delivery:mode as StrategyInput["delivery"]};
+  if (enterprise && !validStrategy(input, true)) reject("fields");
+  if (!enterprise && !Object.keys(input).length) input = {delivery:mode as StrategyInput["delivery"]};
   const {delivery, epic} = input;
   const rules = settings.planDelivery as Data;
   const limits = trusted.planDelivery as Data | undefined;
@@ -56,8 +56,8 @@ export function resolveStrategy(settings: Data, trusted: Data, input: StrategyIn
     if (!mode || !choices.includes(mode)) reject("epicMerge");
     Object.assign(result, {epic, epicMerge:mode});
   } else if (input.epicMerge !== undefined) reject("epicMerge");
-  if (!validStrategy(result, vinteo)) reject("delivery");
-  if (vinteo) {
+  if (!validStrategy(result, enterprise)) reject("delivery");
+  if (enterprise) {
     const workflow = {...settings.workflow as Data, ...trusted.workflow as Data};
     if ((trusted.provider as Data)?.type !== undefined && (trusted.provider as Data).type !== "gitlab") reject("provider");
     if (delivery === "commit" && (workflow.requireStageMerge || workflow.requireSuccessfulCI)) reject("delivery");

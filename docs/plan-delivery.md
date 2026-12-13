@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-In PlanStage 0.5.1 every plan has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
+In PlanStage 0.6.0 every plan has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ In PlanStage 0.5.1 every plan has `schemaVersion: 2` and a saved `strategy`. Set
 | Several developers need review and CI per stage | One MR into epic/team | Also verify the final MR into main. Requires GitLab access |
 | One series of changes needs a single review | One commit on epic/solo | Git verifies ancestry in main. Select mr for squash |
 
-[Choose the document schema](schemas.md) once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. See [vinteo-v1](#vinteo-v1) for mandatory explicit selection.
+[Choose the document schema](schemas.md) once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. See [enterprise](#enterprise) for mandatory explicit selection.
 
 ## Review the plan first
 
@@ -138,10 +138,10 @@ BLOCKED indicates missing proof or a confirmed mismatch. Check stage statuses, b
 
 A plan cannot override mandatory rules. Explicit `trusted.provider.type: local` also forbids remote integration. A project default of local allows a final MR with the permitted strategy and a trusted provider. Protect configuration and compare plan IDs, versions and strategies against approved revisions in trusted CI. Call [checkStrategies(root, approved, trusted)](../examples/delivery/check-strategy.mjs) with `{[id]: {schemaVersion, strategy}}` for all approved feature plans. Use trusted copies of the package, script and approved list. Approve new IDs and strategy changes separately. `planstage ci` checks an individual MR.
 
-## vinteo-v1
+## enterprise
 
-In a new Git project run `planstage init --non-interactive --schema vinteo-v1 --agents none`.
-Fetch the configured target so `origin/next` resolves. For an existing installation follow the [catalog migration](migration.md#vinteo-v1) first.
+In a new Git project run `planstage init --non-interactive --schema enterprise --agents none`.
+Fetch the configured target so `origin/next` resolves. For an existing installation follow the [catalog migration](migration.md#enterprise) first.
 
 The default policy allows only the first command below. Always supply the short target and delivery mode. An epic also requires its branch and an explicit integration method. The plan MR always targets next. The stage destination is `deliveryPolicy.stageTarget`. Inspect the saved `strategy` and effective `planDelivery` separately in `status`.
 

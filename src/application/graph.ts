@@ -60,7 +60,7 @@ export function graphModel(project: Project, doc: Input[3]) {
     throw Error("Проверьте структуру плана и зависимости этапов");
   const { id, status, stages } = plan;
   const info = project.portable ? undefined : inspectPlan({ plan: text, mode: "draft" }, project);
-  // Доступность и поставка используют разбор Vinteo. Не смешиваем разные наборы этапов.
+  // Доступность и поставка используют разбор Enterprise. Не смешиваем разные наборы этапов.
   if (info && (info.errors.length || info.planId !== id || info.status !== status ||
       info.steps.size !== stages.length || stages.some(s => {
         const step = info.steps.get(s.id);

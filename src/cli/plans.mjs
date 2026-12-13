@@ -23,8 +23,8 @@ const legacy = new Set(["impact", "readiness", "mr", "diff", "review"]);
 const usage = (op) => "planstage " + op + " " + commands[op] + " [--json]";
 export const planHelp = [
   ...Object.keys(commands).map(usage),
-  "  Для vinteo-v1 обязательны --delivery и --target, с --epic укажите --epic-merge git|mr.",
-  "  impact, readiness, mr, diff, review и запись карточек требуют профиля vinteo-v1.",
+  "  Для enterprise обязательны --delivery и --target, с --epic укажите --epic-merge git|mr.",
+  "  impact, readiness, mr, diff, review и запись карточек требуют профиля enterprise.",
   "  Код 1 — ошибки документа или блокировка. Код 2 — аргументы, конфликт или UNKNOWN.",
 ];
 export const planCommand = (op) => Object.hasOwn(commands, op);
@@ -53,8 +53,8 @@ export async function runPlan(root, op, args) {
     throw Error(usage(op));
   const provider = values.project && createGitlabProvider({ project: values.project });
   const api = createPlanStage({ root, provider });
-  if (api.profile.family !== "vinteo-v1" && legacy.has(op))
-    throw Error(op + " требует профиля vinteo-v1. Для переносимых схем используйте graph и delivery.");
+  if (api.profile.family !== "enterprise" && legacy.has(op))
+    throw Error(op + " требует профиля enterprise. Для переносимых схем используйте graph и delivery.");
   switch (op) {
     case "next":
       if (values.verified) return api.verifiedNext(key,values.file);

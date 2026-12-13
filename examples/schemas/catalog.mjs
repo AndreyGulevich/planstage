@@ -6,7 +6,7 @@ import { loadSchema, version } from "planstage";
 
 // Манифест приходит по доверенному каналу, а не из проверяемого файла.
 const root = process.cwd();
-const bundled = new Set(["lightweight", "standard", "strict", "vinteo-v1"]);
+const bundled = new Set(["lightweight", "standard", "strict", "enterprise"]);
 function verify({ id, source, version: release, planstage, sha256 }) {
   if (typeof id !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(id) || bundled.has(id) ||
       source !== ".planstage/schemas/" + id + "/schema.yaml" || planstage !== version ||

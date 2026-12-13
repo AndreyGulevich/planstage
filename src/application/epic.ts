@@ -13,7 +13,7 @@ export type EpicResult = {
 
 export async function inspectEpic(root: string, strategy: PlanStrategy, stageHead: string | null,
   projectId: unknown, provider: DeliveryProvider | undefined,
-  request: DeliveryOptions["epicRequest"], vinteo = false, planTargetSha?: string): Promise<EpicResult | undefined> {
+  request: DeliveryOptions["epicRequest"], enterprise = false, planTargetSha?: string): Promise<EpicResult | undefined> {
   const { epic:source, epicMerge:mode, target } = strategy;
   if (!source || !mode || mode === "none") return;
   const fail = (reason: string, status: Status = "BLOCKED"): EpicResult => ({mode,source,target,status,reason});
@@ -24,8 +24,8 @@ export async function inspectEpic(root: string, strategy: PlanStrategy, stageHea
         if (provider?.type !== "gitlab" || !provider.branchHead) throw Error();
         return [await provider.branchHead(source),await provider.branchHead(target)];
       };
-      if (vinteo && provider && provider.project !== contractProject(root)) return fail("Другой проект GitLab");
-      const before = vinteo ? await remote() : undefined;
+      if (enterprise && provider && provider.project !== contractProject(root)) return fail("Другой проект GitLab");
+      const before = enterprise ? await remote() : undefined;
       const {head, base, included} = inspectEpicGit(root,source,target);
       if (before) {
         const after = await remote();
@@ -48,11 +48,11 @@ export async function inspectEpic(root: string, strategy: PlanStrategy, stageHea
     if (before !== stageHead) return fail("Итоговый MR не соответствует вершине эпика");
     const config = { git:{base:"origin/"+target,target:"refs/heads/"+target},
       workflow:{delivery:"mr"}, provider:{type:"gitlab"} };
-    const result = await inspectChange(provider,"check",request,{root,config,planStrategy:true,vinteo});
+    const result = await inspectChange(provider,"check",request,{root,config,planStrategy:true,enterprise});
     if (await provider.branchHead(source) !== before) return fail("Ветка изменилась во время проверки", "UNKNOWN");
     if (!result.change || result.status !== "READY") return fail(result.reason ?? "Не подтверждён MR",result.status);
     const change = result.change;
-    if (change.source !== source || ((vinteo || strategy.delivery === "mr") && projectId !== change.projectId))
+    if (change.source !== source || ((enterprise || strategy.delivery === "mr") && projectId !== change.projectId))
       return fail("Другой проект или исходная ветка итогового MR");
     return { mode, status:"READY", source, target, project:result.project, projectId:change.projectId,
       head:change.head, base:change.base, merged:request.merged, number:change.number,

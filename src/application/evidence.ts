@@ -16,7 +16,7 @@ import { inspectWitness, witness } from "../providers/manual.js";
 import { Blocked, type createGitlabProvider } from "../providers/gitlab.mjs";
 import { ids, inspectPlan, confirmed } from "../validation/plan.mjs";
 import { contractProject } from "../validation/contracts.mjs";
-import { verifyVinteo, stageHeader } from "./readiness.mjs";
+import { verifyEnterprise, stageHeader } from "./readiness.mjs";
 
 type Doc = { id: string; slug: string; text: string; path: string; revision: string };
 type Policy = { version?: number; schema?: string; workflow?: Data; provider?: Data; git?: Data };
@@ -146,7 +146,7 @@ function proof(root: string, options: DeliveryOptions | string, final: boolean, 
 function inputs(project: Project & {configRevision?: string | null}, policy: Policy, bundle: DeliveryOptions, strategy: PlanStrategy, final = false) {
   const { root, portable } = project;
   const config = fingerprint(root, configPath(root));
-  const profile = loadSchema(root, project.profile?.id ?? portable?.profile.id ?? "vinteo-v1");
+  const profile = loadSchema(root, project.profile?.id ?? portable?.profile.id ?? "enterprise");
   if ((project.configRevision !== undefined && config !== project.configRevision) ||
       (portable && snapshotDigest(json(profile)) !== snapshotDigest(json(portable.profile))))
     throw Error("Изменились правила или схема, заново откройте проект");
@@ -307,7 +307,7 @@ async function evaluate(
     if (info) {
       if (stage.declared !== input) return fail("Другой SHA этапа");
       try {
-        facts.push(json({ stage:stage.id,...await verifyVinteo(project,doc,info,provider,{
+        facts.push(json({ stage:stage.id,...await verifyEnterprise(project,doc,info,provider,{
           stage:stage.id,delivered:true,final,evidence:{records}
         }) }));
       } catch (e) {

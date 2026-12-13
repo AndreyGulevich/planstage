@@ -5,11 +5,11 @@ import {join} from "node:path";
 import {parse,stringify} from "yaml";
 import {project} from "../helpers/packed.mjs";
 import {installed} from "../helpers/scenario.mjs";
-import {fill} from "../helpers/vinteo-plan.mjs";
+import {fill} from "../helpers/enterprise-plan.mjs";
 
 for(const delivery of ["mr","commit"]) for(const format of ["feature","sdk"])
-test("Паспорт, матрица и карточки Vinteo сохраняют согласование для "+delivery+" в "+format,async()=>{
-  const {cwd:root,git}=project("vinteo-v1");
+test("Паспорт, матрица и карточки Enterprise сохраняют согласование для "+delivery+" в "+format,async()=>{
+  const {cwd:root,git}=project("enterprise");
   const {createPlanStage,markdown,agreement}=await installed();
   const config=join(root,".planstage/config.yaml");
   const settings=parse(readFileSync(config,"utf8"));

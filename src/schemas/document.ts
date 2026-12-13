@@ -23,7 +23,7 @@ function render(profile: Profile, input: PlanInput, language: Language, template
   for (const [key, text] of Object.entries(sections))
     if (!profile.sections.some(s => s.id === key) || typeof text !== "string" || fromMarkdown(text).children.some(n => n.type === "heading" && n.depth < 3))
       throw new ProfileError("sections." + key, profile.id);
-  const legacy = profile.family === "vinteo-v1" || profile.id === "vinteo-v1";
+  const legacy = profile.family === "enterprise" || profile.id === "enterprise";
   const { strategy } = input;
   if (!template && !validStrategy(strategy, legacy))
     throw new ProfileError("strategy", profile.id);
@@ -47,7 +47,7 @@ export function readSections(source: string, profile: Profile, diagnostics: Diag
   for (const [i, n] of nodes.entries()) {
     const end = n.position!.end.offset!;
     const title = source.slice(n.position!.start.offset!, end);
-    const key = /\{#([^}]+)\}\s*$/.exec(title)?.[1] ?? (profile.family === "vinteo-v1" || profile.id === "vinteo-v1" ? profile.sections[Number(/^##\s+(\d+)\./.exec(title)?.[1]) - 1]?.id : undefined);
+    const key = /\{#([^}]+)\}\s*$/.exec(title)?.[1] ?? (profile.family === "enterprise" || profile.id === "enterprise" ? profile.sections[Number(/^##\s+(\d+)\./.exec(title)?.[1]) - 1]?.id : undefined);
     if (!key || !profile.sections.some(s => s.id === key)) continue;
     if (Object.hasOwn(sections, key)) diagnostics.push(diagnostic("DUPLICATE_ID", key));
     sections[key] = source.slice(end, nodes[i + 1]?.position!.start.offset).trim();

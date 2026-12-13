@@ -7,7 +7,7 @@ export { ProfileError };
 export type Data = Record<string, unknown>;
 export type Language = "ru" | "en";
 export interface Section { id: string; required: boolean; ru: string; en: string }
-export interface Profile { planDelivery?: DeliveryLimits; family?: "vinteo-v1"; revisions?: Record<string, string>; id: string; sections: Section[]; workflow: Data }
+export interface Profile { planDelivery?: DeliveryLimits; family?: "enterprise"; revisions?: Record<string, string>; id: string; sections: Section[]; workflow: Data }
 export const record = (v: unknown): v is Data => !!v && typeof v === "object" && !Array.isArray(v);
 export const validId = (v: unknown): v is string =>
   typeof v === "string" && /^[a-z][a-z0-9-]{0,62}$/.test(v) && !(v in Object.prototype);
@@ -25,7 +25,7 @@ export function yaml(text: string | null, file: string): Data {
   throw new ProfileError("yaml", file, "Нужна корректная карта YAML до 64 КиБ без ссылок и глубокого вложения");
 }
 
-const builtins = ["vinteo-v1", "strict", "standard", "lightweight"];
+const builtins = ["enterprise", "strict", "standard", "lightweight"];
 export function loadSchema(root: string, id: string): Profile {
   return resolveSchema(root, id).profile;
 }
@@ -49,7 +49,7 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
     if (!builtin || "extends" in data) inherit(data.extends, file, "extends");
     if ("planDelivery" in data) {
       const current = data.planDelivery;
-      if (!seen.has("vinteo-v1") || !hasLimits(current)) throw new ProfileError("planDelivery", file);
+      if (!seen.has("enterprise") || !hasLimits(current)) throw new ProfileError("planDelivery", file);
       if (limits) {
         const allowed = limits.allowed.filter(key => current.allowed.includes(key));
         const epicMerge = allowed.some(key => key.startsWith("epic-"))
@@ -59,8 +59,8 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
       } else limits = current;
     }
     if (!record(data.sections)) throw new ProfileError("sections", file);
-    if (!builtin && seen.has("vinteo-v1") && Object.keys(data.sections).length)
-      throw new ProfileError("sections", file, "Структура 24 разделов vinteo-v1 фиксирована");
+    if (!builtin && seen.has("enterprise") && Object.keys(data.sections).length)
+      throw new ProfileError("sections", file, "Структура 24 разделов enterprise фиксирована");
     for (const [key, value] of Object.entries(data.sections)) {
       const prefix = "sections." + key;
       if (!validId(key) || !record(value)) throw new ProfileError(prefix, file);
@@ -80,10 +80,10 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
     }
   }
   inherit(id, files.config, "schema");
-  const portable = !seen.has("vinteo-v1");
+  const portable = !seen.has("enterprise");
   const profile: Profile = { id, sections: [...sections.values()], workflow, revisions };
   if (limits) profile.planDelivery = limits;
-  if (!portable) profile.family = "vinteo-v1";
+  if (!portable) profile.family = "enterprise";
   return { profile, portable };
 }
 export const rules = ["requirePlanApproval", "requirePlanMerge", "requireStageMerge", "requireSuccessfulCI", "requireFinalAcceptance"];

@@ -67,7 +67,7 @@ test("delivery сохраняет чтение в detached HEAD и ошибку 
   assert.equal((await api.delivery(id,"proof.json")).status,"READY");
 });
 
-test("Встроенный capture Vinteo возвращает проект, согласование плана и CI обоих MR", async () => {
+test("Встроенный capture Enterprise возвращает проект, согласование плана и CI обоих MR", async () => {
   const project = "https://git.example.test/team/project";
   const targetSha = "f".repeat(40);
   const refs = ["plan","ST-01"].map((stage,i) => ({

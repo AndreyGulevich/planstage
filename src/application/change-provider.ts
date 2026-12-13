@@ -34,7 +34,7 @@ export type ChangeResult = {
 };
 type Workspace = {
   planStrategy?: boolean;
-  vinteo?: boolean;
+  enterprise?: boolean;
   root: string;
   config: { git?: Data; workflow?: Data; provider?: Data; size?: Data; schema?: string };
 };
@@ -66,12 +66,12 @@ export async function inspectChange(
           (!workflow?.delivery || workflow.delivery === (type === "github" ? "pr" : "mr")),
         "Провайдер расходится с политикой"
       );
-      check(type !== "github" || (schema && schema !== "vinteo-v1"), "Vinteo требует GitLab");
+      check(type !== "github" || (schema && schema !== "enterprise"), "Enterprise требует GitLab");
       for (const ref of [refs?.target, refs?.base])
         if (ref) check(sha(ref) ? ref === base : branch(ref) === target, "Другая цель проекта");
     }
     const input = Object.freeze({ number, target, head, base, merged });
-    const change = await provider.inspect(input, verify, workspace?.vinteo);
+    const change = await provider.inspect(input, verify, workspace?.enterprise);
     const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
     if (
       !id(change.projectId) || !sha(change.start) ||
@@ -108,7 +108,7 @@ export async function inspectChange(
         result.reason = "Превышен размер изменения";
       }
     }
-    const again = await provider.inspect(input, verify, workspace?.vinteo);
+    const again = await provider.inspect(input, verify, workspace?.enterprise);
     if (digest(again) !== original)
       return {status:workspace?.planStrategy ? "UNKNOWN" : "BLOCKED", verified:false, reason:"Изменились данные поставки"};
     return result;

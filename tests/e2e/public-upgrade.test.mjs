@@ -47,13 +47,34 @@ test("Откат восстанавливает прежние настройк�
   if (["0.2.1","0.3.2"].includes(version)) {
     const {cwd,git,run}=emptyProject();
     const previous=(...args)=>JSON.parse(execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8",stdio:["ignore","pipe","pipe"]}));
-    previous("init","--non-interactive","--schema","vinteo-v1","--agents","none");
+    const profiles = readdirSync(resolve(old, "../../schemas"))
+      .filter(name => !["lightweight", "standard", "strict"].includes(name));
+    assert.equal(profiles.length, 1);
+    previous("init","--non-interactive","--schema",profiles[0],"--agents","none");
     const {id}=previous("create","--slug","demo","--name","Тест","--issue","TASK","--base","main");
     git("add",".");
     git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Legacy");
     const original=hashes(cwd);
     run(["update","--dry-run"],2);
     assert.deepEqual(hashes(cwd),original);
+    const base = git("rev-parse","HEAD").trim();
+    run(["migrate-delivery","--inventory"], 2);
+    assert.deepEqual(hashes(cwd), original);
+    // Подготовить отдельный снимок с новым именем до переноса формата.
+    const file = join(cwd, ".planstage/manifest.json");
+    const managed = JSON.parse(readFileSync(file, "utf8"));
+    for (const path of [".planstage/config.yaml", ...Object.keys(managed.hashes)]) {
+      const before = readFileSync(join(cwd, path), "utf8");
+      const after = before.replace("schema: " + profiles[0], "schema: enterprise");
+      if (Object.hasOwn(managed.hashes, path)) {
+        assert.equal(managed.hashes[path], hash(before));
+        managed.hashes[path] = hash(after);
+      }
+      writeFileSync(join(cwd, path), after);
+    }
+    writeFileSync(file, JSON.stringify(managed, null, 2) + "\n");
+    git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qam","Rename profile");
+    const renamed = hashes(cwd);
     const {config,plans}=run(["migrate-delivery","--inventory"]);
     assert.equal(plans[0].id,id);
     const map=join(temp,"map-"+version+".json");
@@ -67,6 +88,8 @@ test("Откат восстанавливает прежние настройк�
     assert.throws(()=>previous("list"));
     const undo=["migrate-delivery","--restore",report];
     run([...undo,"--preview-digest",run([...undo,"--dry-run"]).previewDigest]);
+    assert.deepEqual(hashes(cwd),renamed);
+    git("restore","--source",base,"--staged","--worktree",".");
     assert.deepEqual(hashes(cwd),original);
     assert.equal(previous("list").plans[0].id,id);
   }

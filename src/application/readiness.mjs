@@ -3,7 +3,7 @@ import { currentPlan } from '../markdown/directory.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
 import { git, requireRoot, resolveCommit, resolveBranch } from '../git/snapshot.mjs';
-import { activePath, approvalHistory, commitOrder, historicalApproval, stageHistory } from './vinteo-proof.mjs';
+import { activePath, approvalHistory, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
 import { confirmed, inspectPlan } from '../validation/plan.mjs';
 import { measureChanges } from '../git/size.mjs';
 import { witness } from '../providers/manual.js';
@@ -147,7 +147,7 @@ function stageAgreement(info,id) {
 }
 
 // Одни и те же ограничения действуют при запуске, зачёте поставки и приёмке.
-export async function verifyVinteo(storage, plan, info, provider, options) {
+export async function verifyEnterprise(storage, plan, info, provider, options) {
   const {root} = storage;
   const {stage,delivered,final,evidence} = options;
   const {strategy} = info;
@@ -289,7 +289,7 @@ export async function readiness(storage, plan, options, provider) {
     check(info.status === 'active' && ['Pending','In progress','InProgress','Review'].includes(step.status),
       'План или шаг вне доступного состояния.');
     check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
-    const facts = await verifyVinteo(storage,plan,info,provider,{
+    const facts = await verifyEnterprise(storage,plan,info,provider,{
       stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,
       'target-branch':options['target-branch'],
     });

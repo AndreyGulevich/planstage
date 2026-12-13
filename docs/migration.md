@@ -1,4 +1,4 @@
-# Upgrading to the 0.5.1 candidate
+# Upgrading to the 0.6.0 candidate
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -6,7 +6,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.5.1.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.6.0.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -16,12 +16,12 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.5.1`. In the same shell, run the following commands
+Confirm that the version is `0.6.0`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Catalog migration
 
-PlanStage 0.5.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+PlanStage 0.6.0 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -56,9 +56,16 @@ leaves the proposal empty. Resolve conflicting histories with the
 original tool before migrating. Rebuild evidence for changed revisions. Continue
 with the [preview](#preview-and-rollback).
 
-## vinteo-v1
+## enterprise
 
-Follow the [consumer acceptance checklist in Russian](vinteo-transition.ru.md)
+For the 24-section profile, set `schema: enterprise` in project settings and in any plan headers that name the built-in profile.
+Update references to its former name in derived schemas (`extends`), CLI scripts and API calls.
+The former identifier is no longer accepted. Keep a copy of the original settings for rollback.
+Use a fresh installation for managed templates and skills. Do not edit manifest hashes by hand.
+The migration command reads the committed Git snapshot. Commit the name change in your disposable checkout before inventory.
+For the historical MR checks, both clients must be able to read the base snapshot. Version 1 settings without an explicit schema use the 24-section profile in both clients.
+
+Follow the [consumer acceptance checklist in Russian](enterprise-transition.ru.md)
 and [inventory steps](#catalog-migration). For example, a draft
 may use `{"delivery":"mr","target":"next"}`. For previously approved work also supply
 `history` with `plan` (the original approval result SHA), short `target`, `stageTarget`,
@@ -106,7 +113,7 @@ Run `doctor` and `check --all`. Verify plan counts, IDs, manual sections, strate
 links and evidence against the saved catalog. Follow the [managed installation steps](#managed-installations)
 if applicable.
 
-For Vinteo, require fresh approval in target for every open plan, first approval for a
+For Enterprise, require fresh approval in target for every open plan, first approval for a
 draft or amendment for approved work. Preserve blocked states and all historical
 evidence. Leave completed and cancelled plans closed. Verify the approved plan in
 the stage destination and require READY before continuing. Validate real GitLab,

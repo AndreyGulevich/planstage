@@ -26,7 +26,7 @@ const invalid = path => { throw Error("Проверьте карту перен�
 export function legacyConfig(root,source) {
   const files=profileFiles(root,source), file=files.config;
   const old=yaml(files.read(file),file);
-  const schema=old.schema ?? "vinteo-v1";
+  const schema=old.schema ?? "enterprise";
   if (![1,2].includes(old.version)) throw Error("Проверьте версию конфигурации");
   const {portable}=resolveSchema(root,schema,files);
   const storage=roots(root,old);
@@ -184,7 +184,7 @@ export function prepareMap(root,head,source,inventory,map,trusted={}) {
   const issues=[],blockers=[],plans=[],ids=new Set(),changes=new Map();
   const settings=portable ? resolveProject(root,{},trusted,{
     ...files,read:path=>path===files.config ? stringify(config) : files.read(path)
-  }).config : {...config,family:"vinteo-v1"};
+  }).config : {...config,family:"enterprise"};
   const entries=catalog(storage,undefined,undefined,issues,source);
   blockers.push(...issues.map(e=>e.code+" "+e.path));
   const manifest=settingsDir(root,source.exists)+"/manifest.json";
@@ -287,7 +287,7 @@ export function prepareMap(root,head,source,inventory,map,trusted={}) {
       if (conflict) invalid("история "+path+" "+conflict);
     } else history(root,head,plan,entry);
     const after=convert(text,schema,strategy);
-    readHeader(after,portable ? effective : {...effective,family:"vinteo-v1"},schema);
+    readHeader(after,portable ? effective : {...effective,family:"enterprise"},schema);
     if (source.read(path).startsWith(marker)) for (const [part,content] of render(path,after)) update(part,content);
     else update(path,after);
     Object.assign(plan,{strategy,nextRevision:revision(after)});

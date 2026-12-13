@@ -16,7 +16,7 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
   const config=readFileSync(path,"utf8")+text.match(/```yaml\n(planDelivery:[\s\S]*?)```/)[1];
   writeFileSync(path,config);
   const api=(await installed()).createPlanStage({root:cwd});
-  const commands=text.split("## vinteo-v1")[0].match(/^planstage create .*$/gm);
+  const commands=text.split("## enterprise")[0].match(/^planstage create .*$/gm);
   const expected=[
     {delivery:"commit",target:"main"},
     {delivery:"mr",target:"main",epic:"epic/team",epicMerge:"mr"},
@@ -68,7 +68,7 @@ test("Команды руководства сочетают MR в main с тр�
   assert.equal(plan.schemaVersion,2);
   assert.deepEqual(plan.strategy,{delivery:"mr",target:"main"});
   assert.deepEqual(api.create({name:"Direct",slug:"direct",issue:"DEMO-5",delivery:"mr",target:"main",dryRun:true}).strategy,plan.strategy);
-  for (const command of options.split("## vinteo-v1")[0].match(/^planstage create .*$/gm))
+  for (const command of options.split("## enterprise")[0].match(/^planstage create .*$/gm))
     assert.ok(run(command.slice(10).split(" ")).strategy);
   assert.equal(api.list().length,4);
   assert.equal(readFileSync(file,"utf8"),config);
@@ -176,10 +176,10 @@ test("Примеры coordinate используют цель, заданную 
   assert.ok(run(bob).warnings.some(w => w.kind === "dependency"));
 });
 
-for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("Четыре явных стратегии Vinteo по "+guide,async()=>{
-  const text=readFileSync(guide,"utf8").split("## vinteo-v1")[1];
+for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("Четыре явных стратегии Enterprise по "+guide,async()=>{
+  const text=readFileSync(guide,"utf8").split("## enterprise")[1];
   assert.ok(text);
-  const {cwd,run}=project("vinteo-v1");
+  const {cwd,run}=project("enterprise");
   const file=join(cwd,".planstage/config.yaml");
   const {parse,stringify}=await import("yaml");
   const settings=parse(readFileSync(file,"utf8"));

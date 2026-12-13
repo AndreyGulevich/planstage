@@ -77,10 +77,10 @@ test("Прерванную назначенную запись нельзя пр
   assert.match(api.locate(id).text,/После сбоя/);
 });
 
-test("Карточка Vinteo сохраняет вычисляемые области в обоих форматах",async()=>{
+test("Карточка Enterprise сохраняет вычисляемые области в обоих форматах",async()=>{
   const {project}=await import("../helpers/packed.mjs");
   const {installed}=await import("../helpers/scenario.mjs");
-  const {cwd,run,create}=project("vinteo-v1");
+  const {cwd,run,create}=project("enterprise");
   const {id,revision}=run(create);
   const api=(await installed()).createPlanStage({root:cwd});
   const edit={revision,entity:"FR",input:{title:"Таймер",priority:"P1",criterion:"Раунд остановлен",links:[]}};
@@ -95,7 +95,7 @@ test("Карточка Vinteo сохраняет вычисляемые обла
 test("Снимок MR собирает документ из неизменённых и новых частей",async()=>{
   const {project}=await import("../helpers/packed.mjs");
   const {installed}=await import("../helpers/scenario.mjs");
-  const {cwd,git,run,create}=project("vinteo-v1");
+  const {cwd,git,run,create}=project("enterprise");
   const {id,path}=run(create);
   const api=(await installed()).createPlanStage({root:cwd});
   api.migrate(id,{to:"directory",revision:api.migrate(id,{to:"directory",dryRun:true}).revision});

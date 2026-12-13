@@ -29,4 +29,4 @@ Use the selected ID, stage, revision and eligibilityDigest from the first respon
 
 Preserve unrelated changes. Reproduce the expected behavior with a failing test, implement only the agreed stage and rerun the test. Follow the project’s impact analysis and verification rules. Run `planstage check --all --json` after edits. Record what ran, what failed and what remains unverified. Report the stage and changed paths without advancing another stage.
 
-For vinteo-v1 check the approved plan MR in target even for commit delivery. Require READY for this stage against deliveryPolicy.stageTarget and the current revision. Never infer approval from a local catalog.
+For enterprise check the approved plan MR in target even for commit delivery. Require READY for this stage against deliveryPolicy.stageTarget and the current revision. Never infer approval from a local catalog.

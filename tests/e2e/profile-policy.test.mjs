@@ -45,7 +45,7 @@ test("Граф API и CLI согласуют параллельные ветки
   assert.doesNotMatch(JSON.stringify(graph),/private\.log|PRIVATE_LOG/);
 });
 
-test("Для коммита Vinteo остаётся необходимым GitLab для MR плана",async()=>{
+test("Для коммита Enterprise остаётся необходимым GitLab для MR плана",async()=>{
   const {startPolicy}=await import("../../dist/config/resolve.js");
   const config={version:2,provider:{type:"gitlab"},workflow:{delivery:"commit",requirePlanApproval:true,requirePlanMerge:true}};
   assert.equal(startPolicy(config,false),undefined);

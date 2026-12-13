@@ -55,12 +55,12 @@ function preview(body: Body, path: string) {
   return hash({ action:"complete", inputDigest:body.inputDigest, reason:body.reason, date:body.date, files });
 }
 
-function parseReceipt(text: string, path: string, id: string, resultRevision: string, vinteo: boolean): Receipt {
+function parseReceipt(text: string, path: string, id: string, resultRevision: string, enterprise: boolean): Receipt {
   const receipt: Receipt = JSON.parse(text);
   const { checksum, ...signed } = receipt;
   const { observedAt, previewDigest, ...body } = signed;
   if ((body.version !== 1 && body.version !== 2) || body.rulesVersion !== body.version ||
-      (body.version === 2 && (!body.scope || !validStrategy(body.strategy,vinteo))) || body.id !== id || body.resultRevision !== resultRevision ||
+      (body.version === 2 && (!body.scope || !validStrategy(body.strategy,enterprise))) || body.id !== id || body.resultRevision !== resultRevision ||
       !valid(body.sourceRevision) || !valid(body.inputDigest) || !body.checks.length ||
       new Date(observedAt).toISOString() !== observedAt || hash(signed) !== checksum || preview(body,path) !== previewDigest)
     throw Error("Проверьте протокол приёмки " + path);

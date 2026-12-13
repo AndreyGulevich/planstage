@@ -116,7 +116,7 @@ export function createPlanStage({ root, config, provider, trusted, hooks = {} }:
   const change = (action: ChangeAction, request: ChangeRequest) => {
     if (!portable) check();
     const effective = { ...settings, size: {...settings.size as Data, classify:hooks.classify} };
-    return inspectChange(provider as DeliveryProvider, action, request, { root, config: effective, vinteo: !portable });
+    return inspectChange(provider as DeliveryProvider, action, request, { root, config: effective, enterprise: !portable });
   };
   return {
     migrate: (key: string, options: MigrationOptions) => migrate(root, settings, key, options, text => {

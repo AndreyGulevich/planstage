@@ -47,11 +47,11 @@ test("Составной план сохраняет байты заголовк
   assert.deepEqual(api.model(id).plan.strategy,strategy);
 });
 
-test("Vinteo v2 требует явный заголовок, включая потомков и SDK",async()=>{
+test("Enterprise v2 требует явный заголовок, включая потомков и SDK",async()=>{
   const {loadSchema,renderPlan,parsePlan}=await import("../../dist/index.js");
   const {assertTemplate,readHeader}=await import("../../dist/core/diagnostics.js");
   const {renderTemplate}=await import("../../dist/schemas/document.js");
-  const profile=loadSchema("","vinteo-v1");
+  const profile=loadSchema("","enterprise");
   const input={id:"PLAN-20261213-TEST",title:"Test"};
   assert.throws(()=>renderPlan(profile,input));
   const strategy={delivery:"mr",target:"next"};
@@ -66,7 +66,7 @@ test("Vinteo v2 требует явный заголовок, включая п�
     assert.deepEqual(plan.strategy,strategy);
     assert.ok(valid.slice(plan.stages[0].start).startsWith("| ST-01"));
   }
-  for(const invalid of [template,text.slice(readHeader(text).offset),text.replace("vinteo-v1","strict"),
+  for(const invalid of [template,text.slice(readHeader(text).offset),text.replace("enterprise","strict"),
     text.replace("schemaVersion: 2","schemaVersion: 1"),text.replace("kind: exec-plan","kind: guide"),
     text.replace("strategy:","other: 1\nstrategy:"),text.replace("strategy:","strategy:\n  epic: work"),
     text.replace("strategy:","strategy:\n  target: next"),text.replace("target: next","target: &t next\n  epic: *t"),
@@ -76,33 +76,33 @@ test("Vinteo v2 требует явный заголовок, включая п�
   }
 });
 
-test("Потомок Vinteo связывает профиль, выбранную цель и байты всего наследования",async()=>{
+test("Потомок Enterprise связывает профиль, выбранную цель и байты всего наследования",async()=>{
   const {project}=await import("../helpers/packed.mjs");
   const {createSchema,createPlanStage}=await installed();
   const {join}=await import("node:path");
-  const {cwd:root}=project("vinteo-v1");
-  const {path}=createSchema(root,"older","vinteo-v1");
+  const {cwd:root}=project("enterprise");
+  const {path}=createSchema(root,"older","enterprise");
   createSchema(root,"custom","older");
   const config=join(root,".planstage/config.yaml");
-  writeFileSync(config,readFileSync(config,"utf8").replace("schema: vinteo-v1","schema: custom"));
+  writeFileSync(config,readFileSync(config,"utf8").replace("schema: enterprise","schema: custom"));
   const api=createPlanStage({root});
   const strategy={delivery:"mr",target:"next"};
   const input={id:"PLAN-20261213-TEST",title:"Test",strategy};
   for(const lang of ["ru","en"]){
     const text=api.render(input,lang);
     assert.equal(api.parse(text).plan.schema,"custom");
-    assert.equal(api.parse(text.replace("schema: custom","schema: vinteo-v1")).plan,null);
+    assert.equal(api.parse(text.replace("schema: custom","schema: enterprise")).plan,null);
     assert.equal(api.parse(text.replace("target: next","target: other")).plan,null);
   }
   writeFileSync(join(root,path),readFileSync(join(root,path),"utf8")+"\n# comment\n");
   assert.throws(()=>api.render(input),/конфигурац/);
 });
 
-test("Два преобразования Vinteo сохраняют ручной текст, заголовок, BOM и CRLF",async()=>{
+test("Два преобразования Enterprise сохраняют ручной текст, заголовок, BOM и CRLF",async()=>{
   const {project}=await import("../helpers/packed.mjs");
   const {createPlanStage}=await installed();
   const {join}=await import("node:path");
-  const {cwd:root}=project("vinteo-v1");
+  const {cwd:root}=project("enterprise");
   const api=createPlanStage({root});
   const {id,path}=api.create({name:"Test",slug:"test",issue:"DEMO-1",delivery:"mr",target:"next"});
   const file=join(root,path);
@@ -116,12 +116,12 @@ test("Два преобразования Vinteo сохраняют ручной
   assert.equal(readFileSync(file,"utf8"),text);
 });
 
-test("В английском плане выбор раздела возвращает строки матрицы Vinteo",async()=>{
+test("В английском плане выбор раздела возвращает строки матрицы Enterprise",async()=>{
   const {renderPlan,loadSchema,selection}=await installed();
   const id="PLAN-20261213-TEST";
   const sections={stages:"| ST-01 | Task | Нет | 1 | 0 | 1 | - | Pending |",
     traceability:"| IM-01 | US-01 | FR-01 | UI-01 | ST-01 | CHECK-01 |"};
-  const text=renderPlan(loadSchema("","vinteo-v1"),{id,title:"Test",sections,strategy:{delivery:"mr",target:"next"}},"en");
+  const text=renderPlan(loadSchema("","enterprise"),{id,title:"Test",sections,strategy:{delivery:"mr",target:"next"}},"en");
   const selected=selection(text,"stages",{links:true});
   assert.equal(selected.id,id);
   assert.deepEqual(selected.links,[["IM-01","US-01","FR-01","UI-01","ST-01","CHECK-01"]]);

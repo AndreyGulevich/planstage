@@ -136,7 +136,7 @@ for (const repeat of ["MR","SHA"]) test("Перенос отклоняет по�
 test("Смешанный переносимый профиль сохраняет эпик v2 и переносит составной план v1 в другой области",t=>{
   const {root,files,config,write,read,save,git}=legacy(t);
   write(".planstage/schemas/team/schema.yaml","version: 1\nextends: standard\nsections: {}\n");
-  write(config,read(config).replace("vinteo-v1","team").replace("delivery: mr","delivery: commit")
+  write(config,read(config).replace("enterprise","team").replace("delivery: mr","delivery: commit")
     .replace("type: gitlab","type: local").replace("origin/next","next")+
     "planDelivery: {allowed: [direct-commit, epic-commit], epicMerge: [none]}\n");
   const part=files[1].slice(0,-3)+"/plan.md";

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync,readFileSync,writeFileSync } from "node:fs";
 import { dirname,join } from "node:path";
 import { parse,stringify } from "yaml";
-import { fill } from "../../tests/helpers/vinteo-plan.mjs";
+import { fill } from "../../tests/helpers/enterprise-plan.mjs";
 
 export async function demonstrate({root,git,library}) {
   const {createPlanStage,createGitlabProvider,revision}=library;

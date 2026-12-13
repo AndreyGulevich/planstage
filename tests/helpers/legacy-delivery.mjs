@@ -20,7 +20,7 @@ export function legacy(t) {
   git("config","user.email","test@example.invalid");
   const config = ".planstage/config.yaml";
   write(config, `version: 1
-schema: vinteo-v1
+schema: enterprise
 git: {base: origin/next, target: refs/heads/next}
 workflow: {delivery: mr}
 provider: {type: gitlab}

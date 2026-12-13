@@ -20,10 +20,18 @@ test("Разрешение обязательно и привязано к дв�
   for (const approval of [undefined,{base,head,project,mr:1},{base,head,project:"other",mr},{base,head:base,project,mr}])
     assert.throws(()=>verifyDeliveryBoundary(root,{base,head,project,mr,approval}),/разрешение/);
 });
+// Без явного имени схемы обе версии выбирают профиль с 24 разделами.
+function historicalProject(t) {
+  const project = legacy(t);
+  const { config, read, write, save } = project;
+  write(config, read(config).replace("schema: enterprise\n", ""));
+  return { ...project, head: save() };
+}
+
 for (const [oldPackage,oldPackageDigest,version] of packages) {
   const options={skip:oldPackage ? false : "Нужен закреплённый архив "+version};
   test("Переход и обратный MR с отдельным описанием CI "+version,options,t=>{
-    const {root,head:base,write,save,git}=legacy(t);
+    const {root,head:base,write,save,git}=historicalProject(t);
     const map=mapping(migrateDelivery(root,{inventory:true}));
     const {previewDigest,report}=migrateDelivery(root,{map});
     migrateDelivery(root,{map,previewDigest,apply:true});
@@ -52,7 +60,7 @@ for (const [oldPackage,oldPackageDigest,version] of packages) {
     assert.deepEqual(run(reverse).transitions,[]);
   });
   test("Архивирование одного ID сохраняет материалы и обязательства "+version,options,t=>{
-    const {root,write,read,save,files,git}=legacy(t);
+    const {root,write,read,save,files,git}=historicalProject(t);
     const incoming="guide.md",oldLink="См. [план](docs/plans/active/clients.md#test)";
     const newLink="См. [план](archive/clients.md#test)";
     write(incoming,oldLink);

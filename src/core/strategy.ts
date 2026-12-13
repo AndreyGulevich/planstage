@@ -9,8 +9,8 @@ export type PlanStrategy =
   | { delivery: "commit" | "mr" | "pr" | "manual"; target: string; epic?: never; epicMerge?: never }
   | { delivery: "commit" | "mr"; target: string; epic: string; epicMerge: EpicMerge };
 
-export const vinteoKinds = ["direct-commit", "direct-mr", "epic-commit", "epic-mr"];
-export const deliveryKinds = [...vinteoKinds, "direct-pr", "direct-manual"];
+export const enterpriseKinds = ["direct-commit", "direct-mr", "epic-commit", "epic-mr"];
+export const deliveryKinds = [...enterpriseKinds, "direct-pr", "direct-manual"];
 export const mergeKinds: EpicMerge[] = ["none", "git", "mr"];
 export const strategyKeys = ["delivery", "target", "epic", "epicMerge"];
 
@@ -21,15 +21,15 @@ export function branch(name: unknown): name is string {
     !name.split("/").some(part => !part || /^\.|\.\.|\.lock$|\.$/i.test(part));
 }
 
-export function validStrategy(value: unknown, vinteo = false): value is PlanStrategy {
+export function validStrategy(value: unknown, enterprise = false): value is PlanStrategy {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const keys = Object.keys(value);
   const { delivery, target, epic, epicMerge } = value as StrategyInput;
   if (!keys.every(k => strategyKeys.includes(k)) || !branch(target)) return false;
-  if (keys.length === 2) return (delivery === "commit" || delivery === "mr" || (!vinteo && (delivery === "pr" || delivery === "manual"))) && !("epic" in value || "epicMerge" in value);
+  if (keys.length === 2) return (delivery === "commit" || delivery === "mr" || (!enterprise && (delivery === "pr" || delivery === "manual"))) && !("epic" in value || "epicMerge" in value);
   return keys.length === 4 && (delivery === "commit" || delivery === "mr") &&
     branch(epic) && epic !== target && !epic.startsWith(target + "/") && !target.startsWith(epic + "/") &&
-    !!epicMerge && mergeKinds.includes(epicMerge) && (!vinteo || epicMerge !== "none");
+    !!epicMerge && mergeKinds.includes(epicMerge) && (!enterprise || epicMerge !== "none");
 }
 
 export function deliveryKind(strategy: StrategyInput) {
@@ -51,6 +51,6 @@ export function hasLimits(value: unknown): value is DeliveryLimits {
   const {allowed, epicMerge} = value as DeliveryLimits;
   const valid = (list: string[], choices: string[]) => Array.isArray(list) && list.length === new Set(list).size &&
     list.every(key => choices.includes(key));
-  return valid(allowed, vinteoKinds) && allowed.length > 0 && valid(epicMerge, integrations) &&
+  return valid(allowed, enterpriseKinds) && allowed.length > 0 && valid(epicMerge, integrations) &&
     allowed.some(key => key.startsWith("epic-")) === (epicMerge.length > 0);
 }

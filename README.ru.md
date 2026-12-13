@@ -14,7 +14,7 @@ CLI и библиотека ESM работают с одними файлами.
 [Порядок перехода](https://github.com/Krivega/planstage/blob/main/docs/migration.md) ·
 [Проверенные сочетания и ограничения](https://github.com/Krivega/planstage/blob/main/docs/compatibility.md) · Лицензия MIT.
 
-Здесь описан **кандидат 0.5.1**. [Установите его из локального архива](#сборка-и-установка).
+Здесь описан **кандидат 0.6.0**. [Установите его из локального архива](#сборка-и-установка).
 Ссылки на руководства и примеры ведут в ветку main. Для точного совпадения со сборкой
 открывайте файлы из той же копии исходников.
 
@@ -24,7 +24,7 @@ CLI и библиотека ESM работают с одними файлами.
 
 Для всех профилей нужны конфигурация с `version: 2` и планы с `schemaVersion: 2` и `strategy`. Если конфигурация или планы старого формата, сначала проверьте [перенос через migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) на копии. Сохраните прежний пакет и историю для возврата.
 
-**[Для vinteo-v1 и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#vinteo-v1)** укажите `--delivery` и `--target` при каждом создании. В стандартной установке GitLab используйте `--delivery mr --target next`.
+**[Для enterprise и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#enterprise)** укажите `--delivery` и `--target` при каждом создании. В стандартной установке GitLab используйте `--delivery mr --target next`.
 
 ### Переносимые схемы
 
@@ -50,7 +50,7 @@ CLI и библиотека ESM работают с одними файлами.
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.5.1.tgz"
+ARCHIVE="$PWD/planstage-0.6.0.tgz"
 ```
 
 Если архив получен от поставщика, сверьте SHA-256 с его контрольной суммой. Установите инструмент в отдельный
@@ -65,11 +65,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 ```
 
 Для постоянной установки в Node-проекте скопируйте проверенный архив в
-`vendor/planstage-0.5.1.tgz`. Из корня проекта установите его по относительному пути,
+`vendor/planstage-0.6.0.tgz`. Из корня проекта установите его по относительному пути,
 чтобы зависимость работала и в другой копии проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.5.1.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.0.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -209,7 +209,7 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
 api.delivery. В объект доказательств добавьте mergeRequests для GitLab или pullRequests
 для GitHub. Ключом служит ID этапа, значением служит объект с полями number, target,
 base, head и merged. В input укажите SHA слияния. Для GitLab можно также передать CLI доверенный адрес через
-`--project HTTPS_URL` и настроить glab. Строгий профиль vinteo-v1 сохраняет отдельную проверку слияния
+`--project HTTPS_URL` и настроить glab. Строгий профиль enterprise сохраняет отдельную проверку слияния
 плана и этапа через GitLab.
 
 В переносимых схемах история смены статусов хранится в отдельном разделе PlanStage.
@@ -233,7 +233,7 @@ for (const { id } of api.list({ type: "feature" })) {
 ```
 
 Схемы lightweight, standard и strict используют именованные разделы. В профиле
-vinteo-v1 с 24 разделами доступны также impact, readiness,
+enterprise с 24 разделами доступны также impact, readiness,
 mr, diff, review и запись карточек. Команда mr формирует описание локально. Для чтения GitLab
 в readiness задайте доверенный адрес проекта через `--project` и настройте glab.
 Проверка удалений контрактов через `--gitlab` остаётся в проектном адаптере.

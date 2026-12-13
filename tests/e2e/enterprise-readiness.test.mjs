@@ -60,7 +60,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 function repo(t) {
-  const root = mkdtempSync(join(tmpdir(),'vinteo-proof-'));
+  const root = mkdtempSync(join(tmpdir(),'enterprise-proof-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
   git('init','-q','-b','main');
@@ -92,7 +92,7 @@ for (const mode of ['merge','squash','ff']) test('Включение MR и по�
   const dep=include('dep');
   const step=include('step');
   if(mode==='merge') assert.equal(git('log','-1','--format=%H','--','plan'),plan.headSha);
-  const {inclusion}=await import('../../dist/application/vinteo-proof.mjs');
+  const {inclusion}=await import('../../dist/application/enterprise-proof.mjs');
   const target=step.mergedSha;
   assert.equal(inclusion(root,plan,target,'plan',[]),start);
   assert.equal(inclusion(root,dep,target,'dep',[plan.mergedSha]),plan.mergedSha);
@@ -110,7 +110,7 @@ test('Обычный коммит после согласования и зав�
   const old=save('old'), plan=save('plan');
   git('switch','-qc','feature');
   const dep=save('dep'), step=save('step');
-  const {commitOrder}=await import('../../dist/application/vinteo-proof.mjs');
+  const {commitOrder}=await import('../../dist/application/enterprise-proof.mjs');
   assert.equal(commitOrder(root,step,step,[plan,dep]),dep);
   assert.throws(()=>commitOrder(root,dep,step,[plan,step]),Blocked);
   assert.throws(()=>commitOrder(root,old,step,[plan]),Blocked);
@@ -139,7 +139,7 @@ for (const mode of ['первое согласование','история','в
   const id='PLAN-20261213-CLIENTS', stage='ST-01';
   git('remote','add','origin',project);
   write(config,`version: 2
-schema: vinteo-v1
+schema: enterprise
 git: {base: origin/next, target: refs/heads/next}
 workflow: {requirePlanApproval: true, requirePlanMerge: true, requireFinalAcceptance: true}
 provider: {type: gitlab}
@@ -150,7 +150,7 @@ storage: {plans: docs/plans}
   git('rm','-q',path);
   const body=original.replaceAll('\r','').replace(/^[\s\S]*?# Test/, `---
 kind: exec-plan
-schema: vinteo-v1
+schema: enterprise
 schemaVersion: 2
 strategy: {target: next, delivery: commit, epic: epic/a, epicMerge: git}
 ---

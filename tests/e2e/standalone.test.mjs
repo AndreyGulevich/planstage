@@ -132,8 +132,8 @@ test("Ошибочные аргументы и конфликт создания
   assert.deepEqual(readFileSync(path), before);
 });
 
-test("Профиль vinteo-v1 сохраняет 24 раздела и диагностику черновика", () => {
-  const { run, create } = project("vinteo-v1");
+test("Профиль enterprise сохраняет 24 раздела и диагностику черновика", () => {
+  const { run, create } = project("enterprise");
   const { id, revision } = run(create);
   assert.equal(run(["read", id, "24", "--links"]).revision, revision);
   assert.equal(run(["next", id]).revision, revision);
@@ -336,10 +336,10 @@ test("Установленный CLI перепроверяет MR через я
   assert.equal(context.status,"READY");
 });
 
-test("Установленный архив ведёт четыре плана Vinteo через один API до протокола",async()=>{
-  const {demonstrate}=await import("../../examples/delivery/vinteo.mjs");
+test("Установленный архив ведёт четыре плана Enterprise через один API до протокола",async()=>{
+  const {demonstrate}=await import("../../examples/delivery/enterprise.mjs");
   const {installed}=await import("../helpers/scenario.mjs");
-  const {cwd:root,git}=project("vinteo-v1");
+  const {cwd:root,git}=project("enterprise");
   const completed=await demonstrate({root,git,library:await installed()});
   assert.equal(completed.length,4);
 });

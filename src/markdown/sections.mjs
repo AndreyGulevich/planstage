@@ -3,7 +3,7 @@ import { rows, empty, markdown, parseDocument, passport } from "./parser.mjs";
 
 import { loadSchema } from "../schemas/registry.js";
 
-export const legacyProfile = loadSchema("", "vinteo-v1");
+export const legacyProfile = loadSchema("", "enterprise");
 const legacy = legacyProfile.sections;
 export const planTitles = Object.freeze(legacy.map((s, i) => i + 1 + ". " + s.ru));
 const translated = legacy.map((s, i) => i + 1 + ". " + s.en + " {#" + s.id + "}");

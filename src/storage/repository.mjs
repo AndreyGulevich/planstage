@@ -102,7 +102,7 @@ function create(storage, options) {
   const { name, slug, issue, base = storage.base, scope = storage.scope } = options;
   const input = Object.fromEntries(strategyKeys.filter(key => options[key] !== undefined).map(key => [key, options[key]]));
   if (!storage.portable && (!input.delivery || !input.target || base !== storage.base || options["target-branch"] !== undefined))
-    throw Error("Для vinteo-v1 укажите --delivery и --target из настроек проекта");
+    throw Error("Для enterprise укажите --delivery и --target из настроек проекта");
   if (Object.keys(input).length && !input.delivery)
     throw Error("Проверьте --delivery и схему плана");
   const strategy = storage.resolve(input);

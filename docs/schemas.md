@@ -13,14 +13,14 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 | [lightweight](../schemas/lightweight/schema.yaml) | Small task | `goal`, `scope`, `stages`, `checks` |
 | [standard](../schemas/standard/schema.yaml) | Everyday development, the `init` default | All of `lightweight` plus `architecture`, `risks`, `requirements` |
 | [strict](../schemas/strict/schema.yaml) | Linking requirements to checks | All of `standard` plus `traceability`, `evidence`, `limits` |
-| [vinteo-v1](../schemas/vinteo-v1/schema.yaml) | GitLab with mandatory plan approval | 24 numbered sections. Initialization requires Russian and GitLab |
+| [enterprise](../schemas/enterprise/schema.yaml) | GitLab with mandatory plan approval | 24 numbered sections. Initialization requires Russian and GitLab |
 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
 to `traceability` using real IDs from the plan.
 
 All profiles use `version: 2` for project configuration and `schemaVersion: 2` with `strategy` for plans. Keep the schema definition at version 1. [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
 
-For [vinteo-v1 and its descendants](plan-delivery.md#vinteo-v1), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
+For [enterprise and its descendants](plan-delivery.md#enterprise), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
 
 Run these commands from the Git project root. For a local installation, replace `planstage`
 with `./node_modules/.bin/planstage`.
@@ -129,7 +129,7 @@ Leaving `rollback` empty as well produces `MISSING_SECTION` for that section.
 
 ## Change schemas in an existing project
 
-These steps cover portable schemas in projects with a manifest. Switching from `vinteo-v1`
+These steps cover portable schemas in projects with a manifest. Switching from `enterprise`
 requires a separate migration because its directories and document format differ.
 
 1. Back up the settings, manifest and plans. Test the change in a separate checkout.
