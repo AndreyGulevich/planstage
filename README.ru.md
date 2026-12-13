@@ -10,7 +10,7 @@ PlanStage хранит планы в Markdown рядом с кодом. CLI и �
 Ссылки на руководства и примеры ведут в ветку main. Для точного совпадения со сборкой
 открывайте файлы из той же копии исходников.
 
-[Перейти к первому плану](#первый-план) · [English](README.md)
+[Перейти к первому плану](#первый-план) · [Настройка схем планов](https://github.com/Krivega/planstage/blob/main/docs/schemas.ru.md) · [English](README.md)
 
 ## Способ поставки для каждого плана
 
@@ -24,7 +24,7 @@ PlanStage хранит планы в Markdown рядом с кодом. CLI и �
 Разрешите варианты в `planDelivery`, выбирайте их при создании плана через `--delivery`.
 Флаг `--epic-merge none|git|mr` задаёт условие закрытия эпика. Без новых флагов сохраняется v1.
 
-[Выбор схемы и настройка](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md) · [Три запускаемых примера](https://github.com/Krivega/planstage/blob/main/examples/delivery/README.md)
+[Настройка способов поставки](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md) · [Три запускаемых примера](https://github.com/Krivega/planstage/blob/main/examples/delivery/README.md)
 
 ## Сборка и установка
 

@@ -2,7 +2,7 @@
 
 Keep execution plans in Markdown alongside the code they describe. Developers and coding agents can use the same Git history, stage dependencies and acceptance checks through a CLI or a JavaScript API.
 
-[Русская документация](https://github.com/Krivega/planstage/blob/main/README.ru.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
+[Русская документация](https://github.com/Krivega/planstage/blob/main/README.ru.md) · [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
 This guide covers the **0.3.2 release candidate**. Install it from the local archive below.
 Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
@@ -14,7 +14,7 @@ Initialize with `--provider gitlab --branch main`. Use plain `create` and start 
 
 Enable `planDelivery` once. Choose direct commits for small changes, one GitLab MR per stage into an epic for independent reviews, or commits on an epic for a single review. Set `--epic-merge none|git|mr` to decide when the plan can close. The original create command still writes v1.
 
-[Configuration and schema choices](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md) · [Runnable delivery examples](https://github.com/Krivega/planstage/tree/main/examples/delivery)
+[Delivery configuration](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md) · [Runnable delivery examples](https://github.com/Krivega/planstage/tree/main/examples/delivery)
 
 ## Quick start
 

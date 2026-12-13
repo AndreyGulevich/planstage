@@ -11,7 +11,7 @@ PlanStage 0.3.2 supports four workflows in one project. Use GitLab MRs into main
 | Several developers need review and CI per stage | One MR into epic/team | Also verify the final MR into main. Requires GitLab access |
 | One series of changes needs a single review | One commit on epic/solo | Git verifies ancestry in main. Select mr for squash |
 
-Choose the document schema once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. Keep the existing GitLab workflow for vinteo-v1 and its descendants.
+[Choose the document schema](schemas.md) once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. Keep the existing GitLab workflow for vinteo-v1 and its descendants.
 
 ## Review the plan first
 
