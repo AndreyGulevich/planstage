@@ -1,81 +1,63 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1080" height="400" viewBox="0 0 1080 400" role="img" aria-labelledby="title desc">
-  <title id="title">Пауза в игре</title>
-  <desc id="desc">Таймер готов. Можно добавить кнопку паузы. Проверка в игре зависит от готовности кнопки.</desc>
-  <defs>
-    <radialGradient id="sky" cx="50%" cy="48%" r="65%">
-      <stop stop-color="#27244f"/>
-      <stop offset="1" stop-color="#0b1123"/>
-    </radialGradient>
-    <radialGradient id="glow">
-      <stop stop-color="#8973ff" stop-opacity=".55"/>
-      <stop offset="1" stop-color="#6645ff" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="mint" x2="0.8" y2="1">
-      <stop stop-color="#23d8bf"/>
-      <stop offset="1" stop-color="#087b80"/>
-    </linearGradient>
-    <linearGradient id="purple" x2="0.8" y2="1">
-      <stop stop-color="#ccabff"/>
-      <stop offset=".48" stop-color="#9463ff"/>
-      <stop offset="1" stop-color="#5944f5"/>
-    </linearGradient>
-    <linearGradient id="wire" gradientUnits="userSpaceOnUse" x1="280" x2="433">
-      <stop stop-color="#53f5d6"/>
-      <stop offset="1" stop-color="#be9bff"/>
-    </linearGradient>
-    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="12" cy="12" r="1" fill="#c6caff" opacity=".14"/>
-    </pattern>
-    <path id="tile" d="M-89 -6 -11 -47 Q0 -53 11 -47 L89 -6 Q100 0 89 6 L11 47 Q0 53 -11 47 L-89 6 Q-100 0 -89 -6Z"/>
-    <path id="edge" d="M-94.5 0Q-94.5 3 -89 6L-11 47Q0 53 11 47L89 6Q94.5 3 94.5 0V14Q94.5 17 89 20L11 61Q0 67 -11 61L-89 20Q-94.5 17 -94.5 14Z"/>
-  </defs>
-
-  <rect width="1080" height="400" rx="26" fill="url(#sky)"/>
-  <rect width="1080" height="400" rx="26" fill="url(#dots)"/>
-  <ellipse cx="540" cy="180" rx="248" ry="180" fill="url(#glow)"/>
-  <g font-family="Arial, Helvetica, sans-serif" fill="#fafaff">
-    <g transform="translate(63 52)" fill="none" stroke="#bcabff" stroke-width="3" stroke-linecap="round">
-      <path d="M-10 -12H10Q17 -12 19 -3L22 10Q23 19 15 15L8 9H-8L-15 15Q-23 19 -22 10L-19 -3Q-17 -12 -10 -12Z"/>
-      <path d="M-13 0H-5M-9 -4V4M7 2h.5M12 -3h.5"/>
-    </g>
-    <text x="102" y="62" font-size="29" font-weight="700">Пауза в игре</text>
-    <text x="1036" y="60" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="23" fill="#d4d7ed"><tspan fill="#56e4c8">$</tspan><tspan dx="13">planstage next</tspan> <tspan fill="#c5aaff">--verified</tspan></text>
-
-    <path d="M186 171H540" stroke="url(#wire)" stroke-width="3"/>
-    <path d="M540 171H894" stroke="#858fae" stroke-width="3" stroke-dasharray="5 10" stroke-linecap="round"/>
-    <path d="M351 162 361 171 351 180" fill="none" stroke="#94d5ed" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-
-    <g transform="translate(186 171)">
-      <use xlink:href="#tile" y="30" fill="#113043" stroke="#22636d" stroke-width="2"/>
-      <use xlink:href="#edge" fill="#075860" stroke="#23978f" stroke-width="2"/>
-      <use xlink:href="#tile" fill="url(#mint)" stroke="#77fae6" stroke-width="2"/>
-      <path d="M-26 0 -9 14 26 -15" fill="none" stroke="#effffc" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-    </g>
-    <g transform="translate(540 171) scale(1.13)">
-      <use xlink:href="#tile" y="39" fill="#332277" stroke="#795bf5" stroke-width="2"/>
-      <use xlink:href="#tile" y="26" fill="#5442c2" stroke="#ad95ff" stroke-width="2"/>
-      <use xlink:href="#edge" fill="#4930bf" stroke="#ad95ff" stroke-width="2"/>
-      <use xlink:href="#tile" fill="url(#purple)" stroke="#ecdaff" stroke-width="2"/>
-      <path d="M-13 -17Q-13 -22 -7 -20L24 -4Q31 0 24 4L-7 20Q-13 22 -13 17Z" fill="#fff"/>
-    </g>
-    <g transform="translate(894 171)">
-      <use xlink:href="#tile" y="30" fill="#182239" stroke="#44506c" stroke-width="2"/>
-      <use xlink:href="#edge" fill="#242e47" stroke="#54607c" stroke-width="2"/>
-      <use xlink:href="#tile" fill="#33405e" stroke="#8794b1" stroke-width="2"/>
-      <path d="M-11 0V-10a11 11 0 0 1 22 0V0" fill="none" stroke="#c5cfe3" stroke-width="5"/>
-      <rect x="-18" y="-5" width="36" height="25" rx="6" fill="#c5cfe3"/>
-      <path d="M0 5v5" stroke="#33405e" stroke-width="5" stroke-linecap="round"/>
-    </g>
-
-    <g text-anchor="middle" font-size="28" font-weight="700">
-      <text x="186" y="313">Логика таймера</text>
-      <text x="540" y="313">Кнопка паузы</text>
-      <text x="894" y="313">Проверка в игре</text>
-    </g>
-    <g text-anchor="middle" font-size="25" font-weight="600">
-      <text x="186" y="353" fill="#65ebd1">01 · Готово</text>
-      <text x="540" y="353" fill="#c7afff">02 · Можно начать</text>
-      <text x="894" y="353" fill="#acb8d3">03 · Ждёт этап 02</text>
-    </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="410" viewBox="0 0 900 410" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">PlanStage</title>
+<desc id="desc">Разработчик и ИИ-агент работают с одним планом в Markdown. В нём этапы связаны с изменениями в Git, проверками CI и ревью.</desc>
+<defs>
+  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
+    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
+  </radialGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
+  </pattern>
+</defs>
+<rect width="900" height="410" rx="24" fill="url(#sky)"/>
+<rect width="900" height="410" rx="24" fill="url(#grid)"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<defs><radialGradient id="halo"><stop stop-color="#744fff" stop-opacity=".66"/><stop offset="1" stop-color="#6747ff" stop-opacity="0"/></radialGradient></defs>
+<ellipse cx="450" cy="190" rx="255" ry="206" fill="url(#halo)"/>
+<path d="M177 117V164Q177 189 207 189H450M177 261V214Q177 189 207 189" fill="none" stroke="#c3aaff" stroke-width="3"/>
+<circle cx="177" cy="189" r="6" fill="#c3aaff" stroke="none" stroke-width="2"/>
+<path d="M723 117V164Q723 189 693 189H450M723 261V214Q723 189 693 189" fill="none" stroke="#79c7ff" stroke-width="3"/>
+<circle cx="723" cy="189" r="6" fill="#79c7ff" stroke="none" stroke-width="2"/>
+<g transform="translate(450 185) scale(1.5)">
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#4932a7" stroke-width="2" transform="translate(0 26)"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#4932a7" stroke="#8653ef" stroke-width="2" transform="translate(0 14)"/>
+<path d="M-96 0V14Q-96 17 -91 19L-10 60Q0 65 10 60L91 19Q96 17 96 14V0" fill="#4932a7" stroke="#8653ef" stroke-width="1.5"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#8653ef" stroke="#c3aaff" stroke-width="2"/>
+<path d="M-91 5 -10 46Q0 51 10 46L91 5" fill="none" stroke="#c3aaff" stroke-width="2"/>
+</g>
+<g transform="translate(450 134) scale(1.5)">
+<path d="M-39 -44H18L39 -23V42Q39 48 33 48H-33Q-39 48 -39 42Z" fill="#dcd6ff" stroke="#eee8ff" stroke-width="2"/>
+<path d="M18 -44V-23H39" fill="#ab9bff" stroke="#9a8aff" stroke-width="2"/>
+<path d="M-25 -22H2M-25 23l5 5 9 -10M-25 0l5 5 9 -10" fill="none" stroke="#6541c5" stroke-width="4"/>
+<path d="M-3 0H24M-3 23H17" fill="none" stroke="#8c7cce" stroke-width="4"/>
+</g>
+<circle cx="500" cy="194" r="29" fill="#62efd2" stroke="#0c152b" stroke-width="4"/>
+<g transform="translate(500 194) scale(0.96)">
+<path d="M-14 0l10 10 20 -21" fill="none" stroke="#0c152b" stroke-width="5"/>
+</g>
+<circle cx="177" cy="78" r="36" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
+<g transform="translate(177 78) scale(1.12)">
+<path d="M-8 -9a8 8 0 1 0 16 0a8 8 0 1 0 -16 0M-16 16v-3q0 -9 16 -9t16 9v3" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
+</g>
+<rect x="55" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
+<text x="177" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Разработчик</text>
+<circle cx="177" cy="276" r="36" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
+<g transform="translate(177 276) scale(1.12)">
+<path d="M0 -10v-7m-2 -1h4M-13 -10h26q4 0 4 5v15q0 5 -5 5h-24q-5 0 -5 -5v-15q0 -5 4 -5M-6 0v5M6 0v5M-21 -1v6M21 -1v6" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
+</g>
+<text x="177" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">ИИ-агент</text>
+<circle cx="723" cy="78" r="36" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
+<g transform="translate(723 78) scale(1.12)">
+<path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
+</g>
+<rect x="601" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
+<text x="723" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Git + CI</text>
+<circle cx="723" cy="276" r="36" fill="#16223e" stroke="#ffca79" stroke-width="2"/>
+<g transform="translate(723 276) scale(1.12)">
+<path d="M-17 -4a13 13 0 1 0 26 0a13 13 0 1 0 -26 0M6 6l12 12M-10 -4l4 4 8 -8" fill="none" stroke="#ffca79" stroke-width="3.2"/>
+</g>
+<text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Ревью</text>
+<text x="450" y="325" text-anchor="middle" font-size="44" font-weight="700" fill="#f5f7ff">PlanStage</text>
+<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">План в Markdown</text>
+</g>
 </svg>

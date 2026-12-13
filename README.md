@@ -6,16 +6,36 @@ Hand off a task to an agent or pick it up a week later without digging through o
 PlanStage keeps stages, dependencies and acceptance criteria in Markdown alongside your code.
 Run `next --verified` to check dependencies and find a stage you can start.
 
-![The timer is ready. PlanStage suggests adding the pause button next. The in-game test depends on it.](assets/planstage.svg)
+[Quick start](#quick-start) · [Parallel work](#parallel-work) · [Resume work](#resume-and-close) · [Acceptance](#acceptance-and-completion) · [Русский](README.ru.md)
+
+![Developers and coding agents share a Markdown plan that links stages to Git changes, CI checks and reviews.](assets/planstage.svg)
 
 The CLI and JavaScript API work with the same files.
 
-[Русская документация](https://github.com/Krivega/planstage/blob/main/README.ru.md) · [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
+[Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
 This guide covers the **0.6.0 release candidate**. Install it from the local archive below.
 Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
 
+![Work locally, trace plan changes in Git and verify each stage against its checks.](assets/planstage-benefits.svg)
+
+## Stages and plan status
+
+Split work into stages and record which ones depend on each other. If an external dependency stalls the plan, use `block` to pause it and `resume` when you can continue.
+
+![Work through the stages of an active plan. Resume after a block, verify the results and close the plan after acceptance.](assets/planstage-lifecycle.svg)
+
+## Project schema
+
+Choose one [schema for the project](https://github.com/Krivega/planstage/blob/main/docs/schemas.md). Four sections cover a small task. Use `strict` to trace each requirement to a check.
+
+![lightweight, standard, strict require 4, 7 and 10 sections respectively. Enterprise has 24. Derive a local schema from a built-in profile.](assets/planstage-schemas.svg)
+
 ## Per-plan delivery
+
+Each plan can use a delivery strategy allowed by the project. These four examples target `main`. Your team creates branches and merge requests (MRs). PlanStage checks the result.
+
+![Send commits or merge requests to main or to an epic branch. In these examples the epic then merges into main.](assets/planstage-delivery.svg)
 
 All profiles require `version: 2` in the project configuration and `schemaVersion: 2` with a saved `strategy` in every plan. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
 
@@ -99,7 +119,23 @@ The next suggested stage is `ST-01`. A suggestion only describes the document. U
 
 For projects without npm metadata, install the CLI separately with `npm install -g --ignore-scripts "$ARCHIVE"` and run `planstage` from the project root.
 
+## Parallel work
+
+Once `ST-01` is complete, two contributors can start in separate Git branches and working copies. Use `coordinate` to [compare assignments](https://github.com/Krivega/planstage/blob/main/docs/coordination.md). It flags overlaps without reserving files.
+
+![After ST-01, a developer and an agent can take ST-02 and ST-03 on separate branches. ST-04 needs both. The coordinate command flags overlaps.](assets/planstage-parallel.svg)
+
+## Reviewing a revised stage
+
+Use `git diff BASE...HEAD` to see the full change and `git diff PRIOR HEAD` to isolate edits since the previous review. For plans with contract links, compare the same three revisions with `planstage contracts ID --from BASE --ref PRIOR --to HEAD --stage ST`. Replace `ID` and `ST` with the plan and stage IDs.
+
+![Compare the current code with the base and with the previous review. Inspect changes to requirements, code and tests.](assets/planstage-review.svg)
+
 ## Editing and verification
+
+For local delivery, add a record to `proof.json` for each stage and check pair. The record ties the result to a specific commit and plan revision.
+
+![For local delivery, link a stage and check to the plan revision, commit SHA, test result and log digest. Refresh evidence when the plan changes.](assets/planstage-evidence.svg)
 
 - Use `read timer goal --json` to get the section and the revision of the whole plan. Preview an edit with `write timer goal --file goal.md --revision SHA256 --dry-run`. Review the result and repeat without `--dry-run`. If another contributor changed the document, read it again and reconcile the edits.
 - Use `doctor` for catalog checks and `validate` for draft, review, stage and final checks. For final acceptance, both `errors` and `pending` must be empty.
@@ -109,12 +145,20 @@ For projects without npm metadata, install the CLI separately with `npm install 
 
 ## Resume and close
 
+![Use next --verified to find a ready stage. Pass its revision and eligibility digest to context for the goal, requirements and checks. Stop on BLOCKED or UNKNOWN.](assets/planstage-resume.svg)
+
 Use the full ID returned by `list`. For a first step without prerequisites, omit both file flags on selection and context. For subsequent steps supply the same evidence, including prerequisite checks. Replace ST, REV and DIGEST with the returned stage, revision and eligibilityDigest. A partial catalog, BLOCKED or UNKNOWN stops selection. Use `why ID ST` with the same evidence to investigate.
 
 ```sh
 npx planstage next ID --verified --file proof.json --json
 npx planstage context ID ST --revision REV --eligibility-digest DIGEST --file proof.json --json
 ```
+
+## Acceptance and completion
+
+Run `planstage acceptance ID --file proof.json` and proceed only with `READY` and exit code 0. Acceptance also checks the final epic merge when the plan requires it.
+
+![After READY, preview the changes, pass the preview digest to complete, then read the receipt.](assets/planstage-acceptance.svg)
 
 After updating the document, collect fresh evidence for every check. Review the file list and use the exact previewDigest as PREVIEW. Keep the reason, revision and evidence unchanged. With ordinary evidence records, review staged and unstaged source edits separately. They can leave the digest unchanged. For GitLab, pass a trusted provider or supply `--project HTTPS_URL` to the CLI and configure glab.
 
@@ -136,6 +180,12 @@ Review the listed paths and resolve any conflicts. Replace SHA256 with the lates
 `npx --offline planstage agent install --agents codex --revision SHA256 --json`.
 
 GitHub and GitLab checks require trusted provider settings. The repository includes CI examples and read-only prototypes for MCP, schema catalogs and OpenSpec comparisons.
+
+## Performance
+
+How much of the archive does it take to select a stage and retrieve its context? In the [200-plan test](https://github.com/Krivega/planstage/blob/main/tests/e2e/context.test.mjs), each request reads only the beginning of each archived file. Complex formatting or duplicate IDs may require a full read.
+
+![In the 200-plan archive test, verifiedNext and verifiedContext read no archived file in full. Each request reads at most 8 KiB per archived file.](assets/planstage-performance.svg)
 
 ## JavaScript and TypeScript
 

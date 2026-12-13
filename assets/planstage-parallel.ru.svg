@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="422" viewBox="0 0 900 422" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Какие этапы можно вести вместе?</title>
+<desc id="desc">После ST-01 разработчик и агент могут вести ST-02 и ST-03 в отдельных ветках. ST-04 ждёт оба этапа. Команда coordinate предупреждает о пересечениях.</desc>
+<defs>
+  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
+    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
+  </radialGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
+  </pattern>
+</defs>
+<rect width="900" height="422" rx="24" fill="url(#sky)"/>
+<rect width="900" height="422" rx="24" fill="url(#grid)"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(49 47) scale(0.8)">
+<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
+</g>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Какие этапы можно вести вместе?</text>
+<text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">coordinate</text>
+<path d="M180 205C264 205 245 145 318 145M582 145C664 145 630 205 719 205" fill="none" stroke="#79c7ff" stroke-width="4"/>
+<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#79c7ff" stroke-width="3.8" transform="translate(315 145) rotate(0)"/>
+<path d="M180 205C264 205 245 266 318 266M582 266C664 266 630 205 719 205" fill="none" stroke="#c3aaff" stroke-width="4"/>
+<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#c3aaff" stroke-width="3.8" transform="translate(315 266) rotate(0)"/>
+<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#79c7ff" stroke-width="3.8" transform="translate(718 205) rotate(0)"/>
+<circle cx="108" cy="205" r="53" fill="#16223e" stroke="#62efd2" stroke-width="2.5"/>
+<g transform="translate(108 205) scale(1.25)">
+<path d="M-14 0l10 10 20 -21" fill="none" stroke="#62efd2" stroke-width="5"/>
+</g>
+<text x="108" y="129" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">ST-01</text>
+<text x="108" y="299" text-anchor="middle" font-size="22" font-weight="600" fill="#f5f7ff">Готово</text>
+<rect x="325" y="97" width="250" height="96" rx="20" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
+<g transform="translate(366 145) scale(1.04)">
+<path d="M-8 -9a8 8 0 1 0 16 0a8 8 0 1 0 -16 0M-16 16v-3q0 -9 16 -9t16 9v3" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
+</g>
+<text x="402" y="139" text-anchor="start" font-size="23" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">ST-02</text>
+<text x="402" y="170" text-anchor="start" font-size="24" font-weight="600" fill="#f5f7ff">Разработчик</text>
+<rect x="325" y="218" width="250" height="96" rx="20" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
+<g transform="translate(366 266) scale(1.04)">
+<path d="M0 -10v-7m-2 -1h4M-13 -10h26q4 0 4 5v15q0 5 -5 5h-24q-5 0 -5 -5v-15q0 -5 4 -5M-6 0v5M6 0v5M-21 -1v6M21 -1v6" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
+</g>
+<text x="402" y="260" text-anchor="start" font-size="23" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">ST-03</text>
+<text x="402" y="291" text-anchor="start" font-size="24" font-weight="600" fill="#f5f7ff">ИИ-агент</text>
+<circle cx="792" cy="205" r="53" fill="#16223e" stroke="#ffca79" stroke-width="2.5"/>
+<g transform="translate(792 205) scale(1.25)">
+<path d="M-14 -2H14V17H-14ZM-9 -2v-7a9 9 0 1 1 18 0v7M0 6v4" fill="none" stroke="#ffca79" stroke-width="3.2"/>
+</g>
+<text x="792" y="129" text-anchor="middle" font-size="25" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">ST-04</text>
+<text x="792" y="299" text-anchor="middle" font-size="22" font-weight="600" fill="#f5f7ff">Ждёт оба этапа</text>
+<rect x="29" y="341" width="842" height="55" rx="14" fill="#2b2435" stroke="none" stroke-width="1.5"/>
+<g transform="translate(62 368) scale(0.74)">
+<path d="M0 -18L19 15H-19ZM0 -6v8M0 9v.5" fill="none" stroke="#ffca79" stroke-width="3.2"/>
+</g>
+<text x="94" y="377" text-anchor="start" font-size="24" font-weight="500" fill="#ffca79">Сравните назначения и проверьте общие файлы до начала работ.</text>
+</g>
+</svg>

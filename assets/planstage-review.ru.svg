@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="370" viewBox="0 0 900 370" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Что изменилось после ревью?</title>
+<desc id="desc">Сравните результат с базовой версией и отдельно с прошлым ревью. Сверьте изменения кода, требований и проверок.</desc>
+<defs>
+  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
+    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
+  </radialGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
+  </pattern>
+</defs>
+<rect width="900" height="370" rx="24" fill="url(#sky)"/>
+<rect width="900" height="370" rx="24" fill="url(#grid)"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(49 47) scale(0.8)">
+<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#ffca79" stroke-width="3.2"/>
+</g>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Что изменилось после ревью?</text>
+<text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">git diff</text>
+<path d="M119 154H779" fill="none" stroke="#344466" stroke-width="7"/>
+<path d="M448 154H779" fill="none" stroke="#ffca79" stroke-width="5"/>
+<text x="119" y="119" text-anchor="middle" font-size="26" font-weight="600" fill="#f5f7ff">База</text>
+<circle cx="119" cy="154" r="14" fill="#0c152b" stroke="#79c7ff" stroke-width="4"/>
+<circle cx="119" cy="154" r="5" fill="#79c7ff" stroke="none" stroke-width="2"/>
+<text x="119" y="205" text-anchor="middle" font-size="23" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">BASE</text>
+<text x="448" y="119" text-anchor="middle" font-size="26" font-weight="600" fill="#f5f7ff">Прошлое ревью</text>
+<circle cx="448" cy="154" r="14" fill="#0c152b" stroke="#ffca79" stroke-width="4"/>
+<circle cx="448" cy="154" r="5" fill="#ffca79" stroke="none" stroke-width="2"/>
+<text x="448" y="205" text-anchor="middle" font-size="23" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">PRIOR</text>
+<text x="779" y="119" text-anchor="middle" font-size="26" font-weight="600" fill="#f5f7ff">Сейчас</text>
+<circle cx="779" cy="154" r="14" fill="#0c152b" stroke="#62efd2" stroke-width="4"/>
+<circle cx="779" cy="154" r="5" fill="#62efd2" stroke="none" stroke-width="2"/>
+<text x="779" y="205" text-anchor="middle" font-size="23" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">HEAD</text>
+<path d="M448 220V238H779V220" fill="none" stroke="#ffca79" stroke-width="2.5"/>
+<text x="613" y="274" text-anchor="middle" font-size="24" font-weight="600" fill="#ffca79">Новые правки</text>
+<path d="M119 220V300H779V286" fill="none" stroke="#79c7ff" stroke-width="2.5"/>
+<text x="449" y="339" text-anchor="middle" font-size="25" font-weight="600" fill="#79c7ff">Все изменения этапа</text>
+</g>
+</svg>

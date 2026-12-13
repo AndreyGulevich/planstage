@@ -20,6 +20,7 @@
   "files": [
     "assets/planstage.svg",
     "assets/planstage.ru.svg",
+    "assets/planstage-{acceptance,benefits,delivery,evidence,lifecycle,parallel,performance,resume,review,schemas}{,.ru}.svg",
     "bin/planstage.mjs",
     "dist/index.{mjs,d.mts}",
     "dist/markdown/{parser,sections,entities,derived}.{mjs,d.mts}",

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="366" viewBox="0 0 900 366" role="img" aria-labelledby="title desc" xml:lang="en">
+<title id="title">Why teams use PlanStage</title>
+<desc id="desc">Work locally, trace plan changes in Git and verify each stage against its checks.</desc>
+<defs>
+  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
+    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
+  </radialGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
+  </pattern>
+</defs>
+<rect width="900" height="366" rx="24" fill="url(#sky)"/>
+<rect width="900" height="366" rx="24" fill="url(#grid)"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(49 47) scale(0.8)">
+<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
+</g>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Why teams use PlanStage</text>
+<g transform="translate(160 152) scale(0.96)">
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#4932a7" stroke-width="2" transform="translate(0 26)"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#4932a7" stroke="#8052e5" stroke-width="2" transform="translate(0 14)"/>
+<path d="M-96 0V14Q-96 17 -91 19L-10 60Q0 65 10 60L91 19Q96 17 96 14V0" fill="#4932a7" stroke="#8052e5" stroke-width="1.5"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#8052e5" stroke="#c3aaff" stroke-width="2"/>
+<path d="M-91 5 -10 46Q0 51 10 46L91 5" fill="none" stroke="#c3aaff" stroke-width="2"/>
+<g transform="translate(0 -6) scale(1.45)">
+<path d="M-19 9V-14H19V9ZM-7 16h14M0 10v5M-10 -7l5 5 -5 5M1 3h7" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
+</g>
+</g>
+<text x="160" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Local workflow</text>
+<text x="160" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">No dedicated server</text>
+<text x="160" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">required</text>
+<g transform="translate(450 152) scale(0.96)">
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#164683" stroke-width="2" transform="translate(0 26)"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#164683" stroke="#236ed4" stroke-width="2" transform="translate(0 14)"/>
+<path d="M-96 0V14Q-96 17 -91 19L-10 60Q0 65 10 60L91 19Q96 17 96 14V0" fill="#164683" stroke="#236ed4" stroke-width="1.5"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#236ed4" stroke="#79c7ff" stroke-width="2"/>
+<path d="M-91 5 -10 46Q0 51 10 46L91 5" fill="none" stroke="#79c7ff" stroke-width="2"/>
+<g transform="translate(0 -6) scale(1.45)">
+<path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
+</g>
+</g>
+<text x="450" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Git history</text>
+<text x="450" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Track plan changes</text>
+<text x="450" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">alongside your code</text>
+<g transform="translate(740 152) scale(0.96)">
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#075962" stroke-width="2" transform="translate(0 26)"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#075962" stroke="#078579" stroke-width="2" transform="translate(0 14)"/>
+<path d="M-96 0V14Q-96 17 -91 19L-10 60Q0 65 10 60L91 19Q96 17 96 14V0" fill="#075962" stroke="#078579" stroke-width="1.5"/>
+<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#078579" stroke="#62efd2" stroke-width="2"/>
+<path d="M-91 5 -10 46Q0 51 10 46L91 5" fill="none" stroke="#62efd2" stroke-width="2"/>
+<g transform="translate(0 -6) scale(1.45)">
+<path d="M0 -19L16 -13V0Q16 12 0 20Q-16 12 -16 0V-13ZM-7 -1l5 5 9 -10" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
+</g>
+</g>
+<text x="740" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Traceability</text>
+<text x="740" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Trace each check</text>
+<text x="740" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">to its evidence</text>
+</g>
+</svg>

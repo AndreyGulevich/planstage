@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="379" viewBox="0 0 900 379" role="img" aria-labelledby="title desc" xml:lang="en">
+<title id="title">Pick up where you left off</title>
+<desc id="desc">Use next --verified to find a ready stage. Pass its revision and eligibility digest to context for the goal, requirements and checks. Stop on BLOCKED or UNKNOWN.</desc>
+<defs>
+  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
+    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
+  </radialGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
+  </pattern>
+</defs>
+<rect width="900" height="379" rx="24" fill="url(#sky)"/>
+<rect width="900" height="379" rx="24" fill="url(#grid)"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(49 47) scale(0.8)">
+<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
+</g>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Pick up where you left off</text>
+<rect x="30" y="93" width="386" height="183" rx="17" fill="#0a1427" stroke="#344466" stroke-width="1.5"/>
+<rect x="484" y="93" width="386" height="183" rx="17" fill="#13223c" stroke="#4e528b" stroke-width="1.5"/>
+<text x="54" y="137" text-anchor="start" font-size="33" font-weight="600" fill="#62efd2">›</text>
+<text x="81" y="136" text-anchor="start" font-size="25" font-weight="600" fill="#f5f7ff" font-family="Menlo,Consolas,monospace">next --verified</text>
+<text x="508" y="137" text-anchor="start" font-size="33" font-weight="600" fill="#62efd2">›</text>
+<text x="535" y="136" text-anchor="start" font-size="25" font-weight="600" fill="#f5f7ff" font-family="Menlo,Consolas,monospace">context</text>
+<text x="54" y="191" text-anchor="start" font-size="30" font-weight="700" fill="#79c7ff" font-family="Menlo,Consolas,monospace">ST-02</text>
+<rect x="208" y="161" width="116" height="41" rx="11" fill="#113938" stroke="none" stroke-width="1.5"/>
+<text x="266" y="190" text-anchor="middle" font-size="23" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">READY</text>
+<text x="54" y="244" text-anchor="start" font-size="24" font-weight="500" fill="#becae1">Revision and digest</text>
+<path d="M427 185H470" fill="none" stroke="#c3aaff" stroke-width="3"/>
+<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#c3aaff" stroke-width="3.8" transform="translate(470 185) rotate(0)"/>
+<g transform="translate(519 166) scale(0.47)">
+<path d="M-14 0l10 10 20 -21" fill="none" stroke="#79c7ff" stroke-width="5"/>
+</g>
+<text x="548" y="175" text-anchor="start" font-size="24" font-weight="500" fill="#f5f7ff">Goal and scope</text>
+<g transform="translate(519 203) scale(0.47)">
+<path d="M-14 0l10 10 20 -21" fill="none" stroke="#79c7ff" stroke-width="5"/>
+</g>
+<text x="548" y="212" text-anchor="start" font-size="24" font-weight="500" fill="#f5f7ff">Stage requirements</text>
+<g transform="translate(519 240) scale(0.47)">
+<path d="M-14 0l10 10 20 -21" fill="none" stroke="#79c7ff" stroke-width="5"/>
+</g>
+<text x="548" y="249" text-anchor="start" font-size="24" font-weight="500" fill="#f5f7ff">Acceptance checks</text>
+<text x="38" y="338" text-anchor="start" font-size="23" font-weight="700" fill="#ff8da4" font-family="Menlo,Consolas,monospace">BLOCKED</text>
+<text x="160" y="338" text-anchor="start" font-size="24" font-weight="600" fill="#becae1">/</text>
+<text x="185" y="338" text-anchor="start" font-size="23" font-weight="700" fill="#ffca79" font-family="Menlo,Consolas,monospace">UNKNOWN</text>
+<text x="326" y="338" text-anchor="start" font-size="25" font-weight="500" fill="#f5f7ff">Stop and use why to investigate.</text>
+</g>
+</svg>
