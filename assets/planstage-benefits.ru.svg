@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="366" viewBox="0 0 900 366" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">Что даёт команде PlanStage</title>
-<desc id="desc">План хранится рядом с кодом. Можно работать локально, отслеживать изменения в Git и сверять результаты с проверками.</desc>
+<title id="title">Что команда видит в PlanStage</title>
+<desc id="desc">Узнайте, какой этап доступен, кто за него отвечает и чем подтверждён результат.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,7 +15,7 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Что даёт команде PlanStage</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Что команда видит в PlanStage</text>
 <g transform="translate(160 152) scale(0.96)">
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#4932a7" stroke-width="2" transform="translate(0 26)"/>
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#4932a7" stroke="#8052e5" stroke-width="2" transform="translate(0 14)"/>
@@ -26,9 +26,9 @@
 <path d="M-19 9V-14H19V9ZM-7 16h14M0 10v5M-10 -7l5 5 -5 5M1 3h7" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
 </g>
 </g>
-<text x="160" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Локально</text>
-<text x="160" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Отдельный сервер</text>
-<text x="160" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">не нужен</text>
+<text x="160" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Что дальше?</text>
+<text x="160" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Доступные этапы</text>
+<text x="160" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">и зависимости</text>
 <g transform="translate(450 152) scale(0.96)">
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#164683" stroke-width="2" transform="translate(0 26)"/>
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#164683" stroke="#236ed4" stroke-width="2" transform="translate(0 14)"/>
@@ -39,9 +39,9 @@
 <path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
 </g>
 </g>
-<text x="450" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">История в Git</text>
-<text x="450" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Изменения плана</text>
-<text x="450" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">видны рядом с кодом</text>
+<text x="450" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Кто работает?</text>
+<text x="450" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Исполнители</text>
+<text x="450" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">и занятые пути</text>
 <g transform="translate(740 152) scale(0.96)">
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#075962" stroke-width="2" transform="translate(0 26)"/>
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#075962" stroke="#078579" stroke-width="2" transform="translate(0 14)"/>
@@ -52,8 +52,8 @@
 <path d="M0 -19L16 -13V0Q16 12 0 20Q-16 12 -16 0V-13ZM-7 -1l5 5 9 -10" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
 </g>
 </g>
-<text x="740" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Приёмка</text>
-<text x="740" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Результат связан</text>
-<text x="740" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">с доказательством</text>
+<text x="740" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Что готово?</text>
+<text x="740" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Результаты проверок</text>
+<text x="740" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">для версии кода</text>
 </g>
 </svg>

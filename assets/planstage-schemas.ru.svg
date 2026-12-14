@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="443" viewBox="0 0 900 443" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">Схема задаёт структуру плана</title>
-<desc id="desc">lightweight, standard, strict требуют 4, 7 и 10 разделов соответственно. В enterprise 24 раздела. На основе встроенных схем можно создать свою.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="459" viewBox="0 0 900 459" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Два плана в одном проекте</title>
+<desc id="desc">Пример v3. Функция использует strict, до двух параллельных этапов и MR. Исправление ошибки использует standard, один этап за раз и коммиты. Ограничения проекта действуют для обоих планов.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -9,76 +9,40 @@
     <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
   </pattern>
 </defs>
-<rect width="900" height="443" rx="24" fill="url(#sky)"/>
-<rect width="900" height="443" rx="24" fill="url(#grid)"/>
+<rect width="900" height="459" rx="24" fill="url(#sky)"/>
+<rect width="900" height="459" rx="24" fill="url(#grid)"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Схема задаёт структуру плана</text>
-<text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">schema</text>
-<rect x="32" y="89" width="836" height="60" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
-<text x="50" y="128" text-anchor="start" font-size="24" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">lightweight</text>
-<rect x="236" y="105" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="243" y="105" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="250" y="105" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="257" y="105" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<text x="435" y="128" text-anchor="middle" font-size="27" font-weight="700" fill="#f5f7ff">4</text>
-<text x="477" y="127" text-anchor="start" font-size="22.5" font-weight="500" fill="#f5f7ff">Цель, границы, этапы, проверки</text>
-<rect x="32" y="159" width="836" height="60" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
-<text x="50" y="198" text-anchor="start" font-size="24" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">standard</text>
-<rect x="236" y="175" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="243" y="175" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="250" y="175" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="257" y="175" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="264" y="175" width="5" height="28" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
-<rect x="271" y="175" width="5" height="28" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
-<rect x="278" y="175" width="5" height="28" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
-<text x="435" y="198" text-anchor="middle" font-size="27" font-weight="700" fill="#f5f7ff">7</text>
-<text x="477" y="197" text-anchor="start" font-size="22.5" font-weight="500" fill="#f5f7ff">+ Архитектура, риски, требования</text>
-<rect x="32" y="229" width="836" height="60" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
-<text x="50" y="268" text-anchor="start" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">strict</text>
-<rect x="236" y="245" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="243" y="245" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="250" y="245" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="257" y="245" width="5" height="28" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
-<rect x="264" y="245" width="5" height="28" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
-<rect x="271" y="245" width="5" height="28" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
-<rect x="278" y="245" width="5" height="28" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
-<rect x="285" y="245" width="5" height="28" rx="2" fill="#c3aaff" stroke="none" stroke-width="1.5"/>
-<rect x="292" y="245" width="5" height="28" rx="2" fill="#c3aaff" stroke="none" stroke-width="1.5"/>
-<rect x="299" y="245" width="5" height="28" rx="2" fill="#c3aaff" stroke="none" stroke-width="1.5"/>
-<text x="435" y="268" text-anchor="middle" font-size="27" font-weight="700" fill="#f5f7ff">10</text>
-<text x="477" y="267" text-anchor="start" font-size="22.5" font-weight="500" fill="#f5f7ff">+ Связи, доказательства, лимиты</text>
-<rect x="32" y="299" width="836" height="60" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
-<text x="50" y="338" text-anchor="start" font-size="24" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">enterprise</text>
-<rect x="236" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="243" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="250" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="257" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="264" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="271" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="278" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="285" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="292" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="299" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="306" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="313" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="320" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="327" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="334" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="341" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="348" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="355" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="362" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="369" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="376" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="383" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="390" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<rect x="397" y="315" width="5" height="28" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
-<text x="435" y="338" text-anchor="middle" font-size="27" font-weight="700" fill="#f5f7ff">24</text>
-<text x="477" y="337" text-anchor="start" font-size="22.5" font-weight="500" fill="#f5f7ff">GitLab и согласование плана</text>
-<text x="42" y="409" text-anchor="start" font-size="24" font-weight="700" fill="#c3aaff">Своя схема</text>
-<text x="861" y="409" text-anchor="end" font-size="23" font-weight="500" fill="#becae1" font-family="Menlo,Consolas,monospace">schema create team --extends standard</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Два плана в одном проекте</text>
+<text x="856" y="57" text-anchor="end" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">v3</text>
+<rect x="31" y="91" width="406" height="269" rx="16" fill="#16223e" stroke="#7664b3" stroke-width="1.5"/>
+<text x="55" y="133" text-anchor="start" font-size="28" font-weight="700" fill="#f5f7ff">Новая функция</text>
+<text x="55" y="173" text-anchor="start" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">strict + feature</text>
+<path d="M95 237H147C177 237 151 211 192 211H261C290 211 270 237 309 237H370M147 237C177 237 151 263 192 263H261C290 263 270 237 309 237" stroke="#c3aaff" stroke-width="3" fill="none"/>
+<circle cx="95" cy="237" r="12" fill="#c3aaff"/>
+<circle cx="95" cy="237" r="5" fill="#16223e"/>
+<circle cx="223" cy="211" r="12" fill="#c3aaff"/>
+<circle cx="223" cy="211" r="5" fill="#16223e"/>
+<circle cx="223" cy="263" r="12" fill="#c3aaff"/>
+<circle cx="223" cy="263" r="5" fill="#16223e"/>
+<circle cx="370" cy="237" r="12" fill="#c3aaff"/>
+<circle cx="370" cy="237" r="5" fill="#16223e"/>
+<text x="234" y="322" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">До двух этапов сразу · MR</text>
+<rect x="463" y="91" width="406" height="269" rx="16" fill="#16223e" stroke="#366c99" stroke-width="1.5"/>
+<text x="487" y="133" text-anchor="start" font-size="28" font-weight="700" fill="#f5f7ff">Исправление ошибки</text>
+<text x="487" y="173" text-anchor="start" font-size="24" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">standard + bugfix</text>
+<path d="M528 237H804" stroke="#79c7ff" stroke-width="3" fill="none"/>
+<circle cx="528" cy="237" r="12" fill="#79c7ff"/>
+<circle cx="528" cy="237" r="5" fill="#16223e"/>
+<circle cx="620" cy="237" r="12" fill="#79c7ff"/>
+<circle cx="620" cy="237" r="5" fill="#16223e"/>
+<circle cx="712" cy="237" r="12" fill="#79c7ff"/>
+<circle cx="712" cy="237" r="5" fill="#16223e"/>
+<circle cx="804" cy="237" r="12" fill="#79c7ff"/>
+<circle cx="804" cy="237" r="5" fill="#16223e"/>
+<text x="666" y="322" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">По одному этапу · коммиты</text>
+<text x="450" y="417" text-anchor="middle" font-size="26" font-weight="600" fill="#62efd2">Оба плана соблюдают общие правила проекта.</text>
 </g>
 </svg>

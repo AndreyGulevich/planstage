@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="395" viewBox="0 0 900 395" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">Сколько данных читает PlanStage?</title>
-<desc id="desc">В тесте с 200 архивными планами verifiedNext и verifiedContext не читают целиком ни один архивный файл. На файл приходится до 8 КиБ за запрос.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="439" viewBox="0 0 900 439" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Что читается из архива?</title>
+<desc id="desc">В тесте API на обычных планах v2 выбор этапа и получение контекста прочитали до 8 КиБ на файл за запрос. Ни один из 200 архивных планов не прочитан полностью.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -9,14 +9,14 @@
     <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
   </pattern>
 </defs>
-<rect width="900" height="395" rx="24" fill="url(#sky)"/>
-<rect width="900" height="395" rx="24" fill="url(#grid)"/>
+<rect width="900" height="439" rx="24" fill="url(#sky)"/>
+<rect width="900" height="439" rx="24" fill="url(#grid)"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Сколько данных читает PlanStage?</text>
-<text x="40" y="104" text-anchor="start" font-size="24" font-weight="400" fill="#becae1">Тест выбора этапа и получения контекста через API</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Что читается из архива?</text>
+<text x="40" y="104" text-anchor="start" font-size="24" font-weight="400" fill="#becae1">Тест v2 · выбор этапа и получение контекста через API</text>
 <defs><pattern id="files" width="15" height="15" patternUnits="userSpaceOnUse" x="43" y="145"><rect width="10" height="10" rx="2" fill="#70baff"/></pattern></defs>
 <rect x="43" y="145" width="300" height="150" rx="0" fill="url(#files)" stroke="none" stroke-width="1.5"/>
 <text x="189" y="340" text-anchor="middle" font-size="24" font-weight="600" fill="#79c7ff">200 планов в архиве</text>
@@ -27,5 +27,7 @@
 <text x="742" y="222" text-anchor="middle" font-size="51" font-weight="700" fill="#c3aaff">≤ 8 КиБ</text>
 <text x="742" y="281" text-anchor="middle" font-size="23" font-weight="500" fill="#f5f7ff">на файл архива</text>
 <text x="742" y="313" text-anchor="middle" font-size="23" font-weight="500" fill="#f5f7ff">за запрос</text>
+<path d="M42 365H858" stroke="#344466" stroke-width="2" fill="none"/>
+<text x="450" y="408" text-anchor="middle" font-size="23" font-weight="500" fill="#becae1">Сложная разметка может потребовать полного чтения.</text>
 </g>
 </svg>

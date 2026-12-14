@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="422" viewBox="0 0 900 422" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">Which stages can run in parallel?</title>
-<desc id="desc">After ST-01, a developer and an agent can take ST-02 and ST-03 on separate branches. ST-04 needs both. The coordinate command flags overlaps.</desc>
+<title id="title">Two contributors, two stages</title>
+<desc id="desc">After ST-01 is accepted, a developer and an agent can claim ST-02 and ST-03 with separate paths. ST-04 needs both. The registry rejects overlapping path reservations.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,8 +15,8 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Which stages can run in parallel?</text>
-<text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">coordinate</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Two contributors, two stages</text>
+<text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">maxParallel = 2</text>
 <path d="M180 205C264 205 245 145 318 145M582 145C664 145 630 205 719 205" fill="none" stroke="#79c7ff" stroke-width="4"/>
 <path d="M-7 -8 1 0 -7 8" fill="none" stroke="#79c7ff" stroke-width="3.8" transform="translate(315 145) rotate(0)"/>
 <path d="M180 205C264 205 245 266 318 266M582 266C664 266 630 205 719 205" fill="none" stroke="#c3aaff" stroke-width="4"/>
@@ -27,7 +27,7 @@
 <path d="M-14 0l10 10 20 -21" fill="none" stroke="#62efd2" stroke-width="5"/>
 </g>
 <text x="108" y="129" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">ST-01</text>
-<text x="108" y="299" text-anchor="middle" font-size="22" font-weight="600" fill="#f5f7ff">Done</text>
+<text x="108" y="299" text-anchor="middle" font-size="22" font-weight="600" fill="#f5f7ff">Accepted</text>
 <rect x="325" y="97" width="250" height="96" rx="20" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
 <g transform="translate(366 145) scale(1.04)">
 <path d="M-8 -9a8 8 0 1 0 16 0a8 8 0 1 0 -16 0M-16 16v-3q0 -9 16 -9t16 9v3" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
@@ -50,6 +50,8 @@
 <g transform="translate(62 368) scale(0.74)">
 <path d="M0 -18L19 15H-19ZM0 -6v8M0 9v.5" fill="none" stroke="#ffca79" stroke-width="3.2"/>
 </g>
-<text x="94" y="377" text-anchor="start" font-size="24" font-weight="500" fill="#ffca79">Compare assignments and check for shared files before you start.</text>
+<text x="94" y="377" text-anchor="start" font-size="24" font-weight="500" fill="#ffca79">If a path is already reserved, claim returns BLOCKED.</text>
+<text x="232" y="122" text-anchor="middle" font-size="20" font-weight="500" fill="#79c7ff" font-family="Menlo,Consolas,monospace">src/api.ts</text>
+<text x="232" y="301" text-anchor="middle" font-size="20" font-weight="500" fill="#c3aaff" font-family="Menlo,Consolas,monospace">src/ui.ts</text>
 </g>
 </svg>

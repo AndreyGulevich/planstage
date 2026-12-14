@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="410" viewBox="0 0 900 410" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">PlanStage</title>
-<desc id="desc">Developers and coding agents share a Markdown plan that links stages to Git changes, CI checks and reviews.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="508" viewBox="0 0 900 508" role="img" aria-labelledby="title desc" xml:lang="en">
+<title id="title">PlanStage · working from a shared plan</title>
+<desc id="desc">Developers and agents share a Markdown plan. In a managed project, the registry tracks assignments and Git tracks changes to code and plans.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -9,8 +9,8 @@
     <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
   </pattern>
 </defs>
-<rect width="900" height="410" rx="24" fill="url(#sky)"/>
-<rect width="900" height="410" rx="24" fill="url(#grid)"/>
+<rect width="900" height="508" rx="24" fill="url(#sky)"/>
+<rect width="900" height="508" rx="24" fill="url(#grid)"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
 <defs><radialGradient id="halo"><stop stop-color="#744fff" stop-opacity=".66"/><stop offset="1" stop-color="#6747ff" stop-opacity="0"/></radialGradient></defs>
 <ellipse cx="450" cy="190" rx="255" ry="206" fill="url(#halo)"/>
@@ -51,13 +51,20 @@
 <path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
 </g>
 <rect x="601" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
-<text x="723" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Git + CI</text>
+<text x="723" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Code in Git</text>
 <circle cx="723" cy="276" r="36" fill="#16223e" stroke="#ffca79" stroke-width="2"/>
 <g transform="translate(723 276) scale(1.12)">
 <path d="M-17 -4a13 13 0 1 0 26 0a13 13 0 1 0 -26 0M6 6l12 12M-10 -4l4 4 8 -8" fill="none" stroke="#ffca79" stroke-width="3.2"/>
 </g>
-<text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Review</text>
+<text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Review and CI</text>
 <text x="450" y="325" text-anchor="middle" font-size="44" font-weight="700" fill="#f5f7ff">PlanStage</text>
-<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">Plan in Markdown</text>
+<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">Markdown plan</text>
+<rect x="34" y="400" width="832" height="79" rx="16" fill="#101d37" stroke="#414678" stroke-width="1.5"/>
+<text x="58" y="448" text-anchor="start" font-size="24" font-weight="600" fill="#becae1">Stage owner</text>
+<text x="315" y="448" text-anchor="start" font-size="25" font-weight="700" fill="#79c7ff" font-family="Menlo,Consolas,monospace">ST-02</text>
+<text x="506" y="448" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff" font-family="Menlo,Consolas,monospace">alice</text>
+<path d="M574 440h144m-8 -8 8 8 -8 8" stroke="#c3aaff" stroke-width="3" fill="none"/>
+<text x="647" y="428" text-anchor="middle" font-size="19" font-weight="500" fill="#c3aaff" font-family="Menlo,Consolas,monospace">handoff</text>
+<text x="792" y="448" text-anchor="middle" font-size="24" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">bot</text>
 </g>
 </svg>

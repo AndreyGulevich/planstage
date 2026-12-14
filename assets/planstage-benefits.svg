@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="366" viewBox="0 0 900 366" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">Why teams use PlanStage</title>
-<desc id="desc">Work locally, trace plan changes in Git and verify each stage against its checks.</desc>
+<title id="title">What PlanStage tells your team</title>
+<desc id="desc">See which stage can start, who owns it and which checks support the result.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,7 +15,7 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Why teams use PlanStage</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">What PlanStage tells your team</text>
 <g transform="translate(160 152) scale(0.96)">
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#4932a7" stroke-width="2" transform="translate(0 26)"/>
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#4932a7" stroke="#8052e5" stroke-width="2" transform="translate(0 14)"/>
@@ -26,9 +26,9 @@
 <path d="M-19 9V-14H19V9ZM-7 16h14M0 10v5M-10 -7l5 5 -5 5M1 3h7" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
 </g>
 </g>
-<text x="160" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Local workflow</text>
-<text x="160" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">No dedicated server</text>
-<text x="160" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">required</text>
+<text x="160" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">What’s next?</text>
+<text x="160" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Available stages</text>
+<text x="160" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">and dependencies</text>
 <g transform="translate(450 152) scale(0.96)">
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#164683" stroke-width="2" transform="translate(0 26)"/>
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#164683" stroke="#236ed4" stroke-width="2" transform="translate(0 14)"/>
@@ -39,9 +39,9 @@
 <path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
 </g>
 </g>
-<text x="450" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Git history</text>
-<text x="450" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Track plan changes</text>
-<text x="450" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">alongside your code</text>
+<text x="450" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Who owns it?</text>
+<text x="450" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Assigned people</text>
+<text x="450" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">and reserved paths</text>
 <g transform="translate(740 152) scale(0.96)">
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#075962" stroke-width="2" transform="translate(0 26)"/>
 <path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#075962" stroke="#078579" stroke-width="2" transform="translate(0 14)"/>
@@ -52,8 +52,8 @@
 <path d="M0 -19L16 -13V0Q16 12 0 20Q-16 12 -16 0V-13ZM-7 -1l5 5 9 -10" fill="none" stroke="#f5f7ff" stroke-width="3.2"/>
 </g>
 </g>
-<text x="740" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">Traceability</text>
-<text x="740" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Trace each check</text>
-<text x="740" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">to its evidence</text>
+<text x="740" y="262" text-anchor="middle" font-size="28" font-weight="700" fill="#f5f7ff">What’s ready?</text>
+<text x="740" y="302" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">Check results</text>
+<text x="740" y="332" text-anchor="middle" font-size="24" font-weight="400" fill="#becae1">for a code revision</text>
 </g>
 </svg>
