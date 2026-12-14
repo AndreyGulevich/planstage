@@ -96,7 +96,7 @@
 **Несовместимое изменение при переходе с 0.6.1.** Команды `update` и `agent update` отклоняют манифесты 0.6.1. До смены версии [создайте управляемые файлы и манифесты заново](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Планы v2 можно оставить в прежнем формате.
 
 Здесь описан PlanStage 0.10.0. Нужны Node.js от 22.12, Git и npm.
-После публикации установите выпуск из корня Git-проекта с `package.json`.
+Установите выпуск из корня Git-проекта с `package.json`.
 
 ```sh
 npm install --ignore-scripts --save-dev --save-exact planstage@0.10.0
