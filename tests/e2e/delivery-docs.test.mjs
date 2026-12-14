@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { resolve, join, dirname } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, resolve, join, dirname } from "node:path";
 import { emptyProject, manifest, project, temp } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { sections } from "../helpers/sections.mjs";
@@ -142,6 +142,53 @@ async function pendingPlan() {
     sections: { goal, scope, stages, checks, architecture, risks, requirements } }));
   return { cwd, id, run };
 }
+
+test("Настройки из руководства допускают обновление реестра и создание v4", async () => {
+  const guide = readFileSync("docs/coordination.md", "utf8");
+  const { cwd, git, run } = project("standard", "local");
+  const config = join(cwd, ".planstage/config.yaml");
+  const composition = guide.match(/```yaml\n(composition:[\s\S]*?)```/)[1];
+  writeFileSync(config, readFileSync(config, "utf8") + composition);
+
+  const draft = {
+    actor: "alice",
+    name: "Clock",
+    slug: "clock",
+    issue: "TASK-1",
+    composition: { preset: "pair" },
+    sections: JSON.parse(guide.match(/--sections '([^']+)'/)[1]),
+    stageFiles: JSON.parse(guide.match(/--stage-files '([^']+)'/)[1]),
+  };
+  const previewDraft = () => run(["builder", "preview"], 0, JSON.stringify(draft));
+  const before = previewDraft();
+  assert.equal(before.status, "READY");
+  assert.equal(before.canCreate, false);
+  assert.deepEqual(before.restrictions, ["ENROLL_REQUIRED"]);
+
+  const enroll = ["enroll", "--project", "clock", "--actor", "alice", "--mode", "declared"];
+  run([...enroll, "--digest", run([...enroll, "--dry-run"]).digest, "--operation-id", "enroll-1"]);
+  const upgrade = ["upgrade-registry", "--actor", "alice"];
+  const { status, digest, previousDigest } = run([...upgrade, "--dry-run"]);
+  assert.equal(status, "READY");
+  assert.notEqual(digest, previousDigest);
+  run([...upgrade, "--digest", digest, "--operation-id", "upgrade-1"]);
+
+  const gitCommon = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const backup = readdirSync(gitCommon, { recursive: true })
+    .find(path => basename(path) === "snapshot.json." + previousDigest + ".backup");
+  assert.ok(backup);
+  const oldSnapshot = JSON.parse(readFileSync(join(gitCommon, backup), "utf8"));
+  assert.equal(oldSnapshot.digest, previousDigest);
+  assert.equal(oldSnapshot.protocol, 1);
+
+  const preview = previewDraft();
+  assert.equal(preview.status, "READY");
+  assert.equal(preview.canCreate, true);
+  const { id } = run(["builder", "create"], 0,
+    JSON.stringify({ ...draft, digest: preview.digest, operationId: "create-clock" }));
+  const api = (await installed()).createPlanStage({ root: cwd });
+  assert.equal(api.locate(id).schemaVersion, 4);
+});
 
 for (const guide of ["docs/plan-delivery.md", "docs/plan-delivery.ru.md"]) {
   test("Первый этап без proof.json по " + guide, async () => {

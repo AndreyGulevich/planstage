@@ -19,4 +19,4 @@ Treat unknown coverage as missing data. A file hint alone cannot prove conflict.
 
 Compare schemaVersion and strategy by full plan ID with the approved revision. Flag removed plans, changed targets and weaker integration requirements. Check each delivery reference against its stage branch.
 
-For enterprise check target for the plan MR and stageTarget for each delivery. Require approval and dependencies before each integration. Reject mixed formats and unapproved migration or archive exceptions.
+For enterprise check target for the plan MR and stageTarget for each delivery. Require approval and dependencies before each integration. An enrolled catalog can contain registered v2, v3 and v4 plans. Check each plan against its policy and flag format changes or archive exceptions that lack approval.

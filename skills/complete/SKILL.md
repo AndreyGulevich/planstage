@@ -13,7 +13,7 @@ planstage contracts ID --json
 planstage check --all --json
 ```
 
-Set EVIDENCE to the project-approved evidence JSON path relative to the repository root. Stop if it is unavailable. Use the same trusted provider throughout. For GitHub use the API. For GitLab configure glab and set PROJECT to the trusted HTTPS project URL. For a fully local or manual workflow omit `--project "$PROJECT"` from all four commands.
+Set EVIDENCE to the project-approved evidence JSON path relative to the repository root. Stop if it is unavailable. Use the same trusted provider throughout. For GitHub use the API. For GitLab configure glab and set PROJECT to the trusted HTTPS project URL. For a fully local or manual workflow omit `--project "$PROJECT"` from the delivery, acceptance and completion commands.
 
 ```sh
 planstage delivery ID --file "$EVIDENCE" --project "$PROJECT" --json
@@ -26,9 +26,9 @@ Match every required check, delivery, approval and CI result to the correct revi
 
 Check `git status --short`, `git diff` and `git diff --cached` separately. With ordinary records, a matching preview digest can coexist with unrelated edits in the working tree or index. Confirm that the checks cover the recorded commits.
 
-## Enrolled projects (registered v2 and v3)
+## Enrolled projects (registered v2, v3 and v4)
 
-Use the full ID, current REV and authorized ACTOR. For v3 confirm the current basis and resolve active assignments before closure. Use the API when an external registry or authority is required. With local CLI access retain the same provider flags as above. For local or manual delivery omit --project.
+Use the full ID, current REV and authorized ACTOR. For managed v3 and v4, confirm that the published basis matches the current revision. Check `assignments ID --json` and resolve every active assignment, including stale ones, before closure. Recover outstanding writes first. Use the API when an external registry or authority is required. With local CLI access retain the same provider flags as above. For local or manual delivery omit `--project`.
 
 ```sh
 planstage complete ID --actor ACTOR --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --dry-run --json

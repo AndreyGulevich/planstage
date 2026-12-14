@@ -39,6 +39,7 @@ Run `planstage ui` from the configured project root. Open the single-use link pr
 - **Migration (Миграция).** Inspect the changes your project needs. This diagnostic leaves files untouched.
 
 In the terminal, use `planstage create --interactive` for the wizard and `planstage catalog --json` to list schemas and presets. Automate the same preview with `planstage builder preview --json < input.json` or `api.builder.preview(input)`.
+Confirm creation only when the preview reports `READY` and `canCreate: true`.
 
 **To write v4 plans**, enroll the project and [upgrade to registry protocol 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Start with `planstage migration-report --json`. Existing v2 and v3 plans retain their rules until you migrate them separately.
 
@@ -83,8 +84,14 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-This guide covers the **0.9.2 release candidate**. Install it from the local archive below.
-Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
+This guide covers [PlanStage 0.9.2](https://www.npmjs.com/package/planstage/v/0.9.2). Use Node.js 22.12 or later, Git and npm. In the root of your Git project, install the published release and verify the version.
+
+```sh
+npm install --ignore-scripts --save-dev --save-exact planstage@0.9.2
+npx --offline planstage@0.9.2 --version
+```
+
+Guides and examples follow the main branch. When testing a local build, use the source checkout that produced the archive.
 
 The walkthrough below creates, edits and closes a local v2 plan without a registry. [Before enrollment](https://github.com/Krivega/planstage/blob/main/docs/migration.md#before-enrollment), update write commands even for existing v2 plans.
 
@@ -93,7 +100,9 @@ For v3 and v4, run `init`, then follow the [enrollment and assignment guide](htt
 Upgrading from 0.1.0? The `complete` command now requires evidence and a preview digest.
 Read the [migration guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) before upgrading.
 
-Use Node.js 22.12 or later, Git and npm. In the source checkout build the archive.
+### Install from an archive
+
+To test a local build, build the archive in the source checkout.
 
 ```sh
 npm ci --ignore-scripts
@@ -104,7 +113,7 @@ ARCHIVE="$PWD/planstage-0.9.2.tgz"
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
-at least one commit. Substitute your local target branch for `main` if needed.
+at least one commit.
 Copy the verified archive to `vendor/planstage-0.9.2.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
@@ -112,6 +121,14 @@ Keep the archive, package.json and package-lock.json together.
 ```sh
 npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.2.tgz
 npx --offline planstage@0.9.2 --version
+```
+
+### Create your first plan
+
+Preview initialization from the root of the project where you installed PlanStage.
+Use a project with at least one commit and substitute the target branch for `main` if needed.
+
+```sh
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 
@@ -282,7 +299,7 @@ The tests install the packed CLI in temporary Git projects. They do not need a G
 
 ### npm release
 
-Prepare the version in the package manifests, pinned examples, READMEs and changelog. Build the archive for review.
+Choose an unpublished version. Update the package manifests, pinned examples, READMEs and changelog. Build the archive for review.
 
 ```sh
 npm run release
