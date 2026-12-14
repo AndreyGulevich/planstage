@@ -28,10 +28,10 @@ export function describe(path: string, text: string, scope: string, state: strin
   const type = fields.get("Вид плана") || undefined;
   let composed = false;
   if (type !== "feature") {
-    try { composed = readSelector(text).schemaVersion === 3; }
+    try { composed = readSelector(text).schemaVersion !== 2; }
     catch {
       const header = text.replace(/^\uFEFF/, "").split(/^---[ \t]*\r?$/m, 3);
-      composed = header[0] === "" && /^schemaVersion:[ \t]*3[ \t]*(?:#.*)?$/m.test(header[1] ?? "");
+      composed = header[0] === "" && /^schemaVersion:[ \t]*[34][ \t]*(?:#.*)?$/m.test(header[1] ?? "");
     }
   }
   const supported = type === "feature" || composed;

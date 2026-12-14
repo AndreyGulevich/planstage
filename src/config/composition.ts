@@ -1,7 +1,7 @@
 import { resolveStrategy } from "./strategy.js";
 import type { StrategyInput } from "../core/strategy.js";
 import { record, type Data } from "../schemas/registry.js";
-import { actorId, allowedShapes, check, fail, map, one, planShape, positive, requiredShape, text, validId, type Composition } from "../core/composition.js";
+import { v4Shape, checkComposition, actorId, allowedShapes, check, fail, map, one, planShape, positive, requiredShape, text, validId, type Composition } from "../core/composition.js";
 export type { ActorCategory, ActorMode, Composition, Requirement } from "../core/composition.js";
 
 const localFields = ["projectId", "actors", "defaults", "presets", "allowed", "required", "maxParallel"];
@@ -57,10 +57,11 @@ export function mergeCompositionSettings(base: unknown, patch: unknown): Data {
 }
 
 function selection(settings: Data, input: Data, stored = false) {
-  const { preset, ...fields } = map(input, "input");
+  const { preset, schemaVersion, ...fields } = map(input, "input");
   const presets = (settings.presets ?? {}) as Data;
   if (preset !== undefined && (stored || !validId(preset) || !Object.hasOwn(presets, preset))) fail("preset");
-  check(fields, planShape);
+  if (schemaVersion !== undefined && schemaVersion !== 4) fail("schemaVersion");
+  check(fields, schemaVersion===4?v4Shape:planShape);
   return stored ? fields : overlay(overlay(settings.defaults as Data, preset === undefined ? {} : presets[preset as string] as Data), fields);
 }
 
@@ -82,12 +83,12 @@ export function compose(project: Data, trusted: Data, input: Data, stored = fals
   const plan = overlay({
     schema: project.schema, type: "feature",
     execution: { mode: "sequential", maxParallel: 1 },
-    actors: { mode: "mixed", requireAssignment: true },
+    actors: input.schemaVersion===4 ? { count:"multiple", assignment:"self", requireAssignment:true } : { mode: "mixed", requireAssignment: true },
     review: { plan: "optional", stage: "optional", independent: false },
     acceptance: { automated: "optional", manual: "optional" }
   }, selected) as unknown as Omit<Composition, "strategy">;
   const allowed = settings.allowed as Data;
-  for (const [key, value] of Object.entries({ schemas: plan.schema, types: plan.type, execution: plan.execution.mode, actors: plan.actors.mode })) {
+  for (const [key, value] of Object.entries({ schemas: plan.schema, types: plan.type, execution: plan.execution.mode, actors: "mode" in plan.actors ? plan.actors.mode : "mixed" })) {
     const list = allowed[key];
     if (Array.isArray(list) && !list.includes(value)) fail("allowed." + key);
   }
@@ -96,5 +97,6 @@ export function compose(project: Data, trusted: Data, input: Data, stored = fals
   const cap = Math.min(plan.execution.maxParallel, Number(settings.maxParallel ?? Infinity));
   plan.execution.maxParallel = plan.execution.mode === "sequential" ? 1 : cap;
   const strategy = resolveStrategy(project, trusted, (selected.strategy ?? {}) as StrategyInput);
+  if(input.schemaVersion===4) checkComposition({...plan,strategy},true);
   return { ...plan, strategy };
 }

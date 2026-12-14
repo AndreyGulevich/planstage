@@ -15,6 +15,10 @@ export function ownership(raw: string | null, file: string, agent?: string): Rec
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.9.1" &&
+    data?.version !== "0.9.0" &&
+    data?.version !== "0.8.0" &&
+    data?.version !== "0.7.2" &&
     data?.version !== "0.7.1" &&
     data?.version !== "0.7.0" &&
     data?.version !== "0.6.0" &&

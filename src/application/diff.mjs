@@ -50,7 +50,7 @@ export function snapshotPlans(root, ref, config = {}, baselineHeader, includeCon
     if (!record.supported) continue;
     const header = check?.(text);
     plans.push({ id: record.id, slug: match[2], status: match[1], path, text, state: record.status,
-      type: header?.type ?? record.type, schema: header?.schema, schemaVersion:header?.schemaVersion });
+      type: header?.type ?? record.type, family:header?.family, schema: header?.schema, schemaVersion:header?.schemaVersion });
   }
   return { sha, plans, ...(includeConfig && { config: check?.config }) };
 }

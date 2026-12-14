@@ -8,10 +8,12 @@ export function checkedRegistry(registry: Registry, source = registry.source): R
       throw Error("Проверьте источник и протокол реестра");
   };
   return {
-    protocol, source,
+    protocol, source, supportsV4: registry.supportsV4,
     async read(project) {
       check();
-      return checkSnapshot(structuredClone(await registry.read(project)), project);
+      const snap=checkSnapshot(structuredClone(await registry.read(project)), project);
+      if (snap.protocol===2 && !registry.supportsV4) throw Error("UNSUPPORTED_PROTOCOL");
+      return snap;
     },
     async lookup(project, id) {
       check();

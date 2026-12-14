@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="459" viewBox="0 0 900 459" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">Two plans in one project</title>
-<desc id="desc">Example v3 plans. A feature uses strict, two parallel stages at most and merge requests. A bug fix uses standard, one stage at a time and commits. Both follow project restrictions.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="449" viewBox="0 0 900 449" role="img" aria-labelledby="title desc" xml:lang="en">
+<title id="title">Four schemas in one project</title>
+<desc id="desc">In v4, permitted lightweight, standard, strict and enterprise plans can coexist. Projects that require plan approval or merge only allow writes using the enterprise family.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -9,40 +9,34 @@
     <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
   </pattern>
 </defs>
-<rect width="900" height="459" rx="24" fill="url(#sky)"/>
-<rect width="900" height="459" rx="24" fill="url(#grid)"/>
+<rect width="900" height="449" rx="24" fill="url(#sky)"/>
+<rect width="900" height="449" rx="24" fill="url(#grid)"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Two plans in one project</text>
-<text x="856" y="57" text-anchor="end" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">v3</text>
-<rect x="31" y="91" width="406" height="269" rx="16" fill="#16223e" stroke="#7664b3" stroke-width="1.5"/>
-<text x="55" y="133" text-anchor="start" font-size="28" font-weight="700" fill="#f5f7ff">New feature</text>
-<text x="55" y="173" text-anchor="start" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">strict + feature</text>
-<path d="M95 237H147C177 237 151 211 192 211H261C290 211 270 237 309 237H370M147 237C177 237 151 263 192 263H261C290 263 270 237 309 237" stroke="#c3aaff" stroke-width="3" fill="none"/>
-<circle cx="95" cy="237" r="12" fill="#c3aaff"/>
-<circle cx="95" cy="237" r="5" fill="#16223e"/>
-<circle cx="223" cy="211" r="12" fill="#c3aaff"/>
-<circle cx="223" cy="211" r="5" fill="#16223e"/>
-<circle cx="223" cy="263" r="12" fill="#c3aaff"/>
-<circle cx="223" cy="263" r="5" fill="#16223e"/>
-<circle cx="370" cy="237" r="12" fill="#c3aaff"/>
-<circle cx="370" cy="237" r="5" fill="#16223e"/>
-<text x="234" y="322" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">Up to two at once · MRs</text>
-<rect x="463" y="91" width="406" height="269" rx="16" fill="#16223e" stroke="#366c99" stroke-width="1.5"/>
-<text x="487" y="133" text-anchor="start" font-size="28" font-weight="700" fill="#f5f7ff">Bug fix</text>
-<text x="487" y="173" text-anchor="start" font-size="24" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">standard + bugfix</text>
-<path d="M528 237H804" stroke="#79c7ff" stroke-width="3" fill="none"/>
-<circle cx="528" cy="237" r="12" fill="#79c7ff"/>
-<circle cx="528" cy="237" r="5" fill="#16223e"/>
-<circle cx="620" cy="237" r="12" fill="#79c7ff"/>
-<circle cx="620" cy="237" r="5" fill="#16223e"/>
-<circle cx="712" cy="237" r="12" fill="#79c7ff"/>
-<circle cx="712" cy="237" r="5" fill="#16223e"/>
-<circle cx="804" cy="237" r="12" fill="#79c7ff"/>
-<circle cx="804" cy="237" r="5" fill="#16223e"/>
-<text x="666" y="322" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">One at a time · commits</text>
-<text x="450" y="417" text-anchor="middle" font-size="26" font-weight="600" fill="#62efd2">Project rules apply to both plans.</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Four schemas in one project</text>
+<text x="859" y="57" text-anchor="end" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">v4</text>
+<rect x="30" y="87" width="840" height="61" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
+<rect x="30" y="98" width="5" height="39" rx="2" fill="#62efd2" stroke="none" stroke-width="1.5"/>
+<text x="54" y="126" text-anchor="start" font-size="23" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">lightweight</text>
+<text x="260" y="126" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Small task</text>
+<text x="493" y="126" text-anchor="start" font-size="22" font-weight="500" fill="#becae1">Goal, scope, stages, checks</text>
+<rect x="30" y="158" width="840" height="61" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
+<rect x="30" y="169" width="5" height="39" rx="2" fill="#79c7ff" stroke="none" stroke-width="1.5"/>
+<text x="54" y="197" text-anchor="start" font-size="23" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">standard</text>
+<text x="260" y="197" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Development</text>
+<text x="493" y="197" text-anchor="start" font-size="22" font-weight="500" fill="#becae1">Requirements, design, risks</text>
+<rect x="30" y="229" width="840" height="61" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
+<rect x="30" y="240" width="5" height="39" rx="2" fill="#c3aaff" stroke="none" stroke-width="1.5"/>
+<text x="54" y="268" text-anchor="start" font-size="23" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">strict</text>
+<text x="260" y="268" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Traceability</text>
+<text x="493" y="268" text-anchor="start" font-size="22" font-weight="500" fill="#becae1">FR-01 → ST-01 → CHECK-01</text>
+<rect x="30" y="300" width="840" height="61" rx="12" fill="#16223e" stroke="none" stroke-width="1.5"/>
+<rect x="30" y="311" width="5" height="39" rx="2" fill="#ffca79" stroke="none" stroke-width="1.5"/>
+<text x="54" y="339" text-anchor="start" font-size="23" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">enterprise</text>
+<text x="260" y="339" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Approval</text>
+<text x="493" y="339" text-anchor="start" font-size="22" font-weight="500" fill="#becae1">24 sections · GitLab · feature</text>
+<text x="450" y="409" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2">Project rules determine which schemas you can use.</text>
 </g>
 </svg>

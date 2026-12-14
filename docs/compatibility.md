@@ -1,12 +1,12 @@
-# Совместимость PlanStage 0.7.2
+# Совместимость PlanStage 0.9.2
 
 Версия проверена локально на синтетических проектах. Переход работающих проектов требует отдельной приёмки.
 Для проверки кандидата без реестра подготовьте кеш зависимостей. Скопируйте
 [локальный архив](../README.ru.md#сборка-и-установка) в каталог `vendor/` пустого проекта с package.json.
-Из корня проекта выполните `npm install --offline --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.7.2.tgz`,
-затем выполните `npx --offline planstage@0.7.2 --version` там же. Проверьте версию в
+Из корня проекта выполните `npm install --offline --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.2.tgz`,
+затем выполните `npx --offline planstage@0.9.2 --version` там же. Проверьте версию в
 `node_modules/planstage/package.json` и `integrity` в `package-lock.json`.
-В `devDependencies` и поле `resolved` пакета в `package-lock.json` проверьте путь `file:vendor/planstage-0.7.2.tgz`.
+В `devDependencies` и поле `resolved` пакета в `package-lock.json` проверьте путь `file:vendor/planstage-0.9.2.tgz`.
 Храните неизменный архив и lock-файл вместе.
 
 **Переход с 0.6.1 требует ручной миграции.** Даже при одинаковом `format: 1` версия установщика проверяется отдельно. Манифест проекта и каждый манифест навыков 0.6.1 нужно [пересоздать вместе с управляемыми файлами](migration.md#from-061). Для проекта без таких манифестов этот шаг не нужен. Существующие планы v2 не требуют перехода на v3.

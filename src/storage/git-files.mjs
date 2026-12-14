@@ -117,6 +117,26 @@ function claim(directory) {
   };
 }
 
+// Резерв исходного снимка создаётся под блокировкой самого реестра.
+// До атомарной замены основного файла исходник остаётся доступен для повтора.
+export function backupSnapshot(entry,snapshot) {
+  const {identity:{common},file}=entry;
+  const name=file+"."+snapshot.digest+".backup";
+  const text=JSON.stringify(snapshot);
+  const old=load(common,name);
+  if(old!==null) {
+    if(old!==text)throw Error("BACKUP_CONFLICT");
+    return;
+  }
+  const path=safe(common,name);
+  const temp=path+"."+randomUUID();
+  durable(temp,text);
+  try {
+    renameSync(temp,path);
+    syncDirectory(dirname(path));
+  } finally { if(stat(temp))unlinkSync(temp); }
+}
+
 export function changeSlot(root, entry, change) {
   const {identity:{common,clone},file,anchor,seal} = entry;
   const directory = dirname(safe(common,file));

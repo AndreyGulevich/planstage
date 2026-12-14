@@ -7,7 +7,7 @@ import {checkTransition,verifiedResult} from "./managed-transition.mjs";
 export function document(env,id) {
   const doc=env.api.locate(id);
   const {plan,diagnostics}=env.api.parse(doc.text);
-  if (!plan || plan.id!==id || plan.schemaVersion!==3 || diagnostics.length || plan.status!==doc.status)
+  if (!plan || plan.id!==id || plan.schemaVersion===2 || diagnostics.length || plan.status!==doc.status)
     throw Error("INVALID_DOCUMENT");
   return {doc,plan};
 }
@@ -31,7 +31,7 @@ export function describeBasis(env,plan,revision,draft=false) {
       result:hash(cells[6]),dependencies:s.dependencies});
   }
   if ((!draft && !stages.length) || Object.keys(plan.stageFiles).some(id=>!seen.has(id))) throw Error("STAGES");
-  return {revision,rules:rules(env,plan),status:plan.status,...execution,actors:actors.mode,stages};
+  return {revision,rules:rules(env,plan),status:plan.status,...execution,actors:plan.schemaVersion===4?actors:actors.mode,stages};
 }
 
 export function publishBasis(env,input) {
@@ -39,6 +39,7 @@ export function publishBasis(env,input) {
     const {state}=snap, id=input.plan;
     if (!state.tracked.includes(id) || pending(state,id)) return blocked("UNAVAILABLE");
     const {doc,plan}=document(env,id);
+    if(plan.schemaVersion===4 && snap.protocol!==2) return blocked("UPGRADE_REQUIRED");
     if (input.revision!==doc.revision) return blocked("STALE_REVISION");
     const allowed=await permission(env,input,"coordinator","publish",doc.revision);
     if (allowed.status!=="READY") return allowed;

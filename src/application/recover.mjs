@@ -9,12 +9,15 @@ import { resolveType } from "../schemas/types.js";
 
 export function inputState(env,{paths,definition,delivery}) {
   const {root,settings,trusted,storage} = env;
+  let portable = !!storage?.portable;
   if (definition) {
     const {schema,type,expected} = definition;
-    if (resolveType(loadSchema(root,schema),type,profileFiles(root)).definitionsSha256 !== expected)
+    const profile = loadSchema(root,schema);
+    portable = profile.family !== "enterprise";
+    if (resolveType(profile,type,profileFiles(root)).definitionsSha256 !== expected)
       throw Error("DEFINITIONS_CHANGED");
   }
-  const position = delivery && deliveryPosition(storage,delivery.strategy,delivery.final);
+  const position = delivery && deliveryPosition({root,portable},delivery.strategy,delivery.final);
   return hash({settings,trusted,position,config:storage?.configRevision,profile:storage?.profile,
     proof:paths.map(path=>[path,fingerprint(root,path)])});
 }

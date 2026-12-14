@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="437" viewBox="0 0 900 437" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">Ревью плана и этапа</title>
-<desc id="desc">Сравните все изменения с базовой версией и новые правки с прошлым ревью. При независимом ревью автор результата не может его одобрить.</desc>
+<title id="title">Что изменилось с прошлого ревью?</title>
+<desc id="desc">Сравните текущую версию с базовой и с прошлым ревью. В плане можно потребовать независимую проверку отдельных этапов и согласование всего плана.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,7 +15,7 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#ffca79" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Ревью плана и этапа</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Что изменилось с прошлого ревью?</text>
 <text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">contracts</text>
 <path d="M119 154H779" fill="none" stroke="#344466" stroke-width="7"/>
 <path d="M448 154H779" fill="none" stroke="#ffca79" stroke-width="5"/>
@@ -36,6 +36,6 @@
 <path d="M119 220V300H779V286" fill="none" stroke="#79c7ff" stroke-width="2.5"/>
 <text x="449" y="339" text-anchor="middle" font-size="25" font-weight="600" fill="#79c7ff">Весь объём изменений</text>
 <rect x="34" y="362" width="832" height="53" rx="16" fill="#2b2435" stroke="none" stroke-width="1.5"/>
-<text x="450" y="397" text-anchor="middle" font-size="24" font-weight="600" fill="#ffca79">Независимое ревью исключает одобрение собственной работы.</text>
+<text x="450" y="397" text-anchor="middle" font-size="24" font-weight="600" fill="#ffca79">В конструкторе можно включить независимое ревью.</text>
 </g>
 </svg>

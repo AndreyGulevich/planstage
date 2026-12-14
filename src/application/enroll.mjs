@@ -47,7 +47,7 @@ function inventory({root,settings,api}) {
   const issues=[], legacy={}, documents=[];
   for(const {record:r,validStatus} of catalog(roots(root,settings),undefined,undefined,issues)) {
     if (!r.feature) {
-      if (/schemaVersion:\s*[23]/.test(r.text)) throw Error("INVALID_PLAN");
+      if (/schemaVersion:\s*[234]/.test(r.text)) throw Error("INVALID_PLAN");
       continue;
     }
     const {plan}=api.parse(r.text);
@@ -57,6 +57,26 @@ function inventory({root,settings,api}) {
   }
   if (issues.length) throw Error("INCOMPLETE_CATALOG");
   return {legacy,documents};
+}
+
+export async function upgrade(env,input) {
+  if(!env.registry.supportsV4) return unknown("UNSUPPORTED_PROTOCOL");
+  return mutate(env,"upgrade",input.dryRun?{...input,operationId:"preview-"+hash(input)}:input,async snap=>{
+    if(snap.protocol!==1) return blocked("ALREADY_UPGRADED");
+    if(snap.state.assignments.length || Object.keys(snap.state.open).length) return blocked("ACTIVE_ASSIGNMENTS");
+    const config=env.settings.composition??{};
+    const conflicts=[];
+    if(config.allowed?.actors && !config.allowed.actors.includes("mixed")) conflicts.push("allowed.actors");
+    if(config.defaults?.actors?.mode) conflicts.push("defaults.actors.mode");
+    for(const [name,preset] of Object.entries(config.presets??{}))
+      if(preset.actors?.mode) conflicts.push("presets."+name+".actors.mode");
+    if(conflicts.length) return {...blocked("POLICY_CONFLICT"),fields:conflicts};
+    const digest=hash([snap.digest,env.settings,env.trusted,input.actor]);
+    const decision=await permission(env,{actor:input.actor},"coordinator","upgrade",digest);
+    if(decision.status!=="READY") return decision;
+    if(!input.dryRun && digest!==input.digest) return blocked("STALE_PREVIEW");
+    return success({digest,previousDigest:snap.digest,protocol:2,plans:snap.state.tracked.length});
+  });
 }
 
 export async function enroll(base,input) {

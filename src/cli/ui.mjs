@@ -1,0 +1,88 @@
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { createPlanStage } from "../index.js";
+import { migrationReport } from "../application/builder.mjs";
+
+const secret = () => randomBytes(32).toString("hex");
+const assets = new Map([
+  ["/", "text/html"],
+  ["/stages.mjs", "text/javascript"],
+  ["/app.js", "text/javascript"],
+  ["/style.css", "text/css"],
+]);
+const actions = new Set(["catalog", "sections", "preview", "create", "previewPreset", "savePreset"]);
+export async function startUI(root) {
+  let key = secret(),
+    token,
+    host;
+  const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
+    const send = (status, value) => {
+      res.writeHead(status);
+      res.end(JSON.stringify(value));
+    };
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    );
+    try {
+      if (req.headers.host !== host) return send(403, {});
+      if (req.method === "GET" && assets.has(req.url)) {
+        const asset = req.url === "/" ? "/index.html" : req.url;
+        const file = readFileSync(
+          new URL(asset === "/stages.mjs" ? "./stages.mjs" : "../../ui" + asset, import.meta.url),
+        );
+        res.setHeader("Content-Type", assets.get(req.url) + "; charset=utf-8");
+        return res.end(file);
+      }
+      if (req.method !== "POST" || !req.url.startsWith("/api/")) return send(404, {});
+      if (req.headers.origin !== "http://" + host || req.headers["content-type"] !== "application/json")
+        return send(403, {});
+      const action = req.url.slice(5);
+      if (action !== "session" && (!token || req.headers.authorization !== "Bearer " + token))
+        return send(403, {});
+      let size = 0;
+      const chunks = [];
+      for await (const part of req) {
+        size += part.length;
+        if (size > 1048576) return send(413, {});
+        chunks.push(part);
+      }
+      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (!input || typeof input !== "object" || Array.isArray(input)) return send(400, {});
+      if (action === "session") {
+        if (!key || input.key !== key) return send(403, {});
+        key = null;
+        token = secret();
+        return send(200, { token });
+      }
+      if (action === "migration") return send(200, await migrationReport(root));
+      if (!actions.has(action)) return send(404, {});
+      const api = createPlanStage({ root });
+      return send(200, await api.builder[action](input));
+    } catch (error) {
+      return send(400, {
+        message: error.field
+          ? "Проверьте поле " + error.field
+          : "Проверьте настройки проекта и входные данные",
+      });
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  host = "127.0.0.1:" + server.address().port;
+  return {
+    url: "http://" + host + "/#" + key,
+    close: () => {
+      key = null;
+      token = null;
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}

@@ -30,12 +30,13 @@ function digest(value: unknown) {
 }
 
 function requested(base: Data, input: Data) {
-  if (Object.hasOwn(input, "preset")) return input;
   const selection = { ...base };
   for (const [field, value] of Object.entries(input)) {
     const current = selection[field];
     selection[field] = field !== "strategy" && record(value) && record(current) ? { ...current, ...value } : value;
   }
+  if (record(input.actors) && (input.actors.assignment === "self" || input.actors.assignment === "coordinator") &&
+      !Object.hasOwn(input.actors,"owners") && record(selection.actors)) delete selection.actors.owners;
   return selection;
 }
 
@@ -93,13 +94,27 @@ export function prepareComposition(env: Environment, input: MigrationRequest, re
     throw Error("Проверьте паспорт и идентификаторы плана");
 
   const migrated = plan.schemaVersion === 2;
-  const base = plan.schemaVersion === 3 ? { ...plan.composition } : { schema:plan.schema, strategy:plan.strategy };
-  const selection = requested(base, structuredClone(input.composition));
+  const base = plan.schemaVersion !== 2 ? { ...plan.composition } : { schema:plan.schema, strategy:plan.strategy };
+  const upgrade=plan.schemaVersion===3 && input.composition.schemaVersion===4;
+  if(upgrade && "actors" in base && "mode" in base.actors) {
+    base.actors={count:["agent","human"].includes(base.actors.mode)?"single":"multiple",assignment:"self",requireAssignment:true};
+  }
+  const patch = structuredClone(input.composition);
+  let selection: Data;
+  if (Object.hasOwn(patch, "preset") && !upgrade && plan.schemaVersion !== 4) {
+    selection = patch;
+  } else {
+    const presets = (env.settings.composition as Data | undefined)?.presets;
+    const preset = typeof patch.preset === "string" && record(presets) && Object.hasOwn(presets, patch.preset)
+      ? presets[patch.preset] : undefined;
+    selection = requested(record(preset) ? requested(base, preset) : base, patch);
+  }
+  if(plan.schemaVersion===4) selection.schemaVersion=4;
   const next = api.resolveComposition(selection);
   if (digest(plan.strategy) !== digest(next.composition.strategy) &&
       plan.stages.some(stage => ["Committed", "Merged", "Accepted"].includes(stage.status)))
     throw Error("Сохраните стратегию с подтверждениями поставки");
-  const stageFiles = structuredClone(input.stageFiles ?? (plan.schemaVersion === 3 ? plan.stageFiles : {}));
+  const stageFiles = structuredClone(input.stageFiles ?? (plan.schemaVersion !== 2 ? plan.stageFiles : {}));
   const { body, language } = passport(text.slice(old.header.offset), next.composition.type, old.profile.family === "enterprise");
   const newline = text.slice(0, old.header.offset).includes("\r\n") ? "\r\n" : "\n";
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";

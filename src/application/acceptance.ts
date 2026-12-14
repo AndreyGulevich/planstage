@@ -27,6 +27,7 @@ export interface AcceptanceReport {
 export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], provider: Inputs[2], doc: Inputs[3],
                                          evidence: Inputs[4], current?: Inputs[5], source: Source = live(project.root),
                                          operation?: Inputs[7]) {
+  project = project.forDocument?.(doc.text) ?? project;
   const { portable } = project;
   const state = doc.path.split("/").at(-2)!;
   const { validStatus, record } = describe(doc.path, doc.text, "", state);

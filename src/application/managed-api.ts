@@ -3,6 +3,7 @@ import type { DeliveryOptions } from "../core/delivery.js";
 import type { CreateOptions,WriteOptions,MigrationOptions } from "../index.js";
 import type { Action,Options } from "../core/lifecycle.js";
 import type { CompleteOptions } from "./complete.js";
+import type { StrategyInput } from "../core/strategy.js";
 import type { StageFiles } from "../core/diagnostics.js";
 import type { Data } from "../schemas/registry.js";
 
@@ -21,14 +22,30 @@ export interface ManagedAssignment {
   basis:number;stale:boolean;branch:string;head:string;target:{ref:string;sha:string};
 }
 export type ManagedResult = Decision & Partial<Omit<Outcome,"status"|"reasons">> & {
-  version?:number;scope?:string;operationId?:string;assignmentVersion?:number;localRevision?:string;
+  field?:string;message?:string;version?:number;scope?:string;operationId?:string;assignmentVersion?:number;localRevision?:string;
   id?:string;path?:string;digest?:string;previewDigest?:string;
 };
+type Draft=Omit<CreateOptions,keyof StrategyInput | "schemaVersion" | "dryRun"> &
+  {actor:string;schemaVersion?:4};
+type Confirmation={digest:string;operationId:string};
+type Preset={key:string;composition:Data};
+export interface Builder {
+  catalog(): Promise<{presets:(Preset & {label:string})[];schemas:string[];enterpriseSchemas:string[];types:string[];actors:string[];
+    deliveryKinds:string[];scopes:string[];scope:string;schema:string;protocol:number;target:string;base:string;delivery:string;
+    defaults:Data;required:Data;maxParallel?:number}>;
+  sections(input:{schema:string;type:string}):import("../schemas/registry.js").Section[];
+  preview(input:Draft):Promise<ManagedResult & {text?:string;canCreate?:boolean;files?:Data[];restrictions?:string[]}>;
+  create(input:Draft & Confirmation):Promise<ManagedResult>;
+  previewPreset(input:Preset & {actor:string}):Promise<ManagedResult & {preset?:Preset}>;
+  savePreset(input:Preset & Confirmation & {actor:string}):Promise<ManagedResult>;
+}
 export interface ManagedApi {
+  upgrade(input:{actor:string;operationId?:string;dryRun?:boolean;digest?:string}):Promise<ManagedResult>;
   enroll(input:{actor:string;mode:"verified"|"declared";project?:string;operationId?:string;dryRun?:boolean;digest?:string}):Promise<ManagedResult>;
   available(input:Query):Promise<ManagedResult & Selection & {remaining?:number;stages?:(Decision & {stage:string})[]}>;
   assignments(input:Partial<Query>):Promise<ManagedResult & {assignments?:ManagedAssignment[]}>;
   publishBasis(input:Mutation & {revision:string}):Promise<ManagedResult>;
+  assign(input:Mutation & {stage:string;to:string;assignmentVersion?:number}):Promise<ManagedResult>;
   claim(input:Mutation & {stage:string;assignmentVersion?:number}):Promise<ManagedResult>;
   handoff(input:Stage & {to:string}):Promise<ManagedResult>;
   release(input:Stage & {reason?:string}):Promise<ManagedResult>;

@@ -201,8 +201,15 @@ export function prepareMap(root,head,source,inventory,map,trusted={},checkRoot) 
     const plan={id,path,scope,status,feature,revision:revision(text)};
     plans.push(plan);
     try {
-      if (!id || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || ids.has(id) || !validStatus ||
-          !["feature","legacy"].includes(fields.get("Вид плана"))) throw Error("Проверьте паспорт и уникальность ID");
+      const problems=[];
+      if (!id || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id)) problems.push("Проверьте паспорт и формат ID");
+      else if(ids.has(id)) problems.push("Повтор ID");
+      if (!validStatus) problems.push("Проверьте статус плана");
+      if (!["feature","legacy"].includes(fields.get("Вид плана"))) problems.push("Проверьте поле «Вид плана»");
+      if (problems.length) {
+        if(id)ids.add(id);
+        throw Error(problems.join(". "));
+      }
       ids.add(id);
       plan.diagnostics=planLinkIssues(source,path,text,[]);
       if (!feature) continue;

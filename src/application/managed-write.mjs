@@ -26,7 +26,7 @@ function inputs(env,ready,evidence,kind) {
   if (kind==="complete" || result?.stageDigest) {
     context.delivery={strategy:env.api.locate(plan).strategy,final:kind==="complete"};
   }
-  if (selector?.schemaVersion === 3) {
+  if (selector && selector.schemaVersion !== 2) {
     const header = readHeader(text,{},selector.schema);
     context.definition = {schema:selector.schema,type:selector.type,expected:header.definitionsSha256};
   }

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="432" viewBox="0 0 900 432" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">Trace a check to a commit</title>
-<desc id="desc">A local evidence record links a stage and check to a plan revision, commit SHA, result and log digest. Refresh evidence when the plan changes.</desc>
+<title id="title">How to verify a stage result</title>
+<desc id="desc">Local delivery example. Link each stage and check to a plan revision, commit SHA, result and log digest. Refresh evidence when the plan changes.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,7 +15,7 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#62efd2" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Trace a check to a commit</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">How to verify a stage result</text>
 <text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">proof.json</text>
 <path d="M285 134H320Q349 134 349 189H406" fill="none" stroke="#c3aaff" stroke-width="3"/>
 <rect x="30" y="91" width="255" height="86" rx="15" fill="#16223e" stroke="#344466" stroke-width="1.5"/>
@@ -54,6 +54,6 @@
 </g>
 <text x="479" y="273" text-anchor="start" font-size="25" font-weight="500" fill="#f5f7ff">Log SHA-256</text>
 <text x="450" y="357" text-anchor="middle" font-size="26" font-weight="600" fill="#62efd2">A new plan revision needs fresh evidence.</text>
-<text x="450" y="399" text-anchor="middle" font-size="23" font-weight="500" fill="#becae1">In v3, the coordinator verifies the result with publish-basis.</text>
+<text x="450" y="399" text-anchor="middle" font-size="23" font-weight="500" fill="#becae1">For v3 and v4, the coordinator verifies results with publish-basis.</text>
 </g>
 </svg>

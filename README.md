@@ -1,49 +1,62 @@
 # PlanStage
 
-**Share work with coding agents in Git**
+**Build a plan in your browser. Keep it with your code in Git.**
 
-You take the API, your agent takes the interface. A Markdown plan lives alongside your code. PlanStage shows which stages can run in parallel, who owns them and which checks will verify the result.
+Split a task into stages and use the graph to see what can run in parallel. For example, agree on a search contract first. Then a developer can build the API while a coding agent builds the interface.
 
-With managed v3 plans, you can hand off a stage with its requirements and acceptance criteria. Choose a workflow for each plan in the same repository. Review a new feature stage by stage and ship a small fix in one commit.
+Preview the Markdown plan and proposed file changes before saving. When you return, PlanStage shows who owns each stage and which checks have passed.
 
-[Quick start](#quick-start) · [Managed plans](#project-schema) · [Parallel work](#parallel-work) · [Resume work](#resume-and-close) · [Acceptance](#acceptance-and-completion) · [Русский](README.ru.md)
+[Quick start](#quick-start) · [Web UI](#plan-builder-for-v4) · [Schemas](#project-schema) · [Parallel work](#parallel-work) · [Resume work](#resume-and-close) · [Acceptance](#acceptance-and-completion) · [Русский](README.ru.md)
 
-![Developers and agents share a Markdown plan. In a managed project, the registry tracks assignments and Git tracks changes to code and plans.](assets/planstage.svg)
+![Illustration of the local Web UI. The API and interface stages depend on the same contract. Switch between the graph and YAML. The actual controls are in Russian.](assets/planstage-ui.svg)
 
-The CLI and JavaScript API work with the same files. You can start locally with Git, Node.js and npm. Independent clones need a shared registry to coordinate assignments.
+The Web UI is currently in Russian. The illustration shows translated labels. [Install PlanStage](#quick-start) with Node.js 22.12 or later, Git and npm.
 
 [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
-**Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
+## Plan builder for v4
 
-This guide covers the **0.7.2 release candidate**. Install it from the local archive below.
-Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
+Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-![See which stage can start, who owns it and which checks support the result.](assets/planstage-benefits.svg)
+- **Builder (Конструктор).** Define stages, dependencies, paths and checks. Select a stage on the graph to edit it. Switch to YAML to inspect the settings. Choose **Просмотреть** to review the plan text and proposed file changes before creating it.
+- **Catalog (Каталог).** Apply an existing preset. You can also save your own presets in the builder.
+- **Migration (Миграция).** Inspect the changes your project needs. This diagnostic leaves files untouched.
 
-The quick start, editing and completion commands below assume a project without enrollment. [Before enrollment](https://github.com/Krivega/planstage/blob/main/docs/migration.md#before-enrollment), update write commands even for existing v2 plans. For v3 use the [assignment workflow](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) and [managed completion](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md#завершение-через-реестр).
+In the terminal, use `planstage create --interactive` for the wizard and `planstage catalog --json` to list schemas and presets. Automate the same preview with `planstage builder preview --json < input.json` or `api.builder.preview(input)`.
+
+**To write v4 plans**, enroll the project and [upgrade to registry protocol 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Start with `planstage migration-report --json`. Existing v2 and v3 plans retain their rules until you migrate them separately.
+
+![Teams and coding agents share a Markdown plan in Git. Build it in a browser, in the terminal or with the JavaScript API.](assets/planstage.svg)
+
+## Bringing in a teammate or coding agent
+
+To pick up work in a new session, give a teammate or a coding agent the plan ID in your shared project. They can look up available stages, the files they need and the checks that will verify their work.
+
+![Preview the plan, assign stages and verify the result against a code revision and its check logs.](assets/planstage-benefits.svg)
 
 ## Stages and plan status
 
 Split work into stages and record which ones depend on each other. If an external dependency stalls the plan, use `block` to pause it and `resume` when you can continue.
 
-![Pause and resume an active plan, then verify and close it. Handing off a stage keeps the overall plan status unchanged.](assets/planstage-lifecycle.svg)
+![Block a plan and resume it later. This example moves from active work to verification and closes the plan after acceptance.](assets/planstage-lifecycle.svg)
 
 ## Project schema
 
 The schema defines the plan sections. The task type adds its own requirements. A `bugfix` needs reproduction steps, a root cause and a regression check. A `migration` needs the current state, target state and a rollback procedure.
 
-Plans in v2 use the project schema. In v3, [choose a permitted schema and workflow for each plan](https://github.com/Krivega/planstage/blob/main/docs/schemas.md#two-plans-in-one-project). Portable projects can mix `lightweight`, `standard` and `strict`. Enterprise projects use only the `enterprise` family and the `feature` type.
+In v4 you can use `enterprise` alongside `lightweight`, `standard` and `strict` in one project, subject to project and trusted policies. Enterprise plans require the `feature` type, 24 Russian sections, and commit or MR delivery with an explicit target. Stage eligibility requires proof of plan approval and merge in GitLab. If the project requires plan approval or merge, portable v4 schemas are preview-only. Choose the `enterprise` family to create a plan. The API reports `PLAN_APPROVAL_UNKNOWN`.
 
-![Example v3 plans. A feature uses strict, two parallel stages at most and merge requests. A bug fix uses standard, one stage at a time and commits. Both follow project restrictions.](assets/planstage-schemas.svg)
+![In v4, permitted lightweight, standard, strict and enterprise plans can coexist. Projects that require plan approval or merge only allow writes using the enterprise family.](assets/planstage-schemas.svg)
+
+Plans in v2 use the project schema. In v3, [choose a permitted schema and workflow for each plan](https://github.com/Krivega/planstage/blob/main/docs/schemas.md#two-plans-in-one-project). Portable projects can mix `lightweight`, `standard` and `strict`. In v3 the two schema families remain separate.
 
 ## Per-plan delivery
 
 Each plan can use a delivery strategy allowed by the project. These four examples target `main`. Your team creates branches and merge requests (MRs). PlanStage checks the result.
 
-![Four examples. Commits or merge requests go directly to main or through an epic branch. The plan strategy sets the final integration requirement.](assets/planstage-delivery.svg)
+![Four Git and GitLab examples. Send commits or MRs to main, or combine stages on an epic branch before integration.](assets/planstage-delivery.svg)
 
-All profiles use project configuration `version: 2`. Plans store their strategy in v2 or in the managed v3 format. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
+All profiles use project configuration `version: 2`. Plans store their strategy in v2 or in managed v3 and v4 plans. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
 
 **[Enterprise and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#enterprise)** require an explicit strategy. For the default GitLab setup use `--delivery mr --target next` in v2 or `--composition '{"strategy":{"delivery":"mr","target":"next"}}'` in v3.
 
@@ -60,7 +73,14 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 ## Quick start
 
-The walkthrough creates a local v2 plan without a registry. To use v3 assignments, follow the [enrollment guide](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) after `init`.
+**Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
+
+This guide covers the **0.9.2 release candidate**. Install it from the local archive below.
+Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
+
+The walkthrough below creates, edits and closes a local v2 plan without a registry. [Before enrollment](https://github.com/Krivega/planstage/blob/main/docs/migration.md#before-enrollment), update write commands even for existing v2 plans.
+
+For v3 and v4, run `init`, then follow the [enrollment and assignment guide](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) and [managed completion](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md#завершение-через-реестр).
 
 Upgrading from 0.1.0? The `complete` command now requires evidence and a preview digest.
 Read the [migration guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) before upgrading.
@@ -71,19 +91,19 @@ Use Node.js 22.12 or later, Git and npm. In the source checkout build the archiv
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.7.2.tgz"
+ARCHIVE="$PWD/planstage-0.9.2.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit. Substitute your local target branch for `main` if needed.
-Copy the verified archive to `vendor/planstage-0.7.2.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.9.2.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.7.2.tgz
-npx --offline planstage@0.7.2 --version
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.2.tgz
+npx --offline planstage@0.9.2 --version
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 
@@ -129,31 +149,41 @@ The next suggested stage is `ST-01`. A suggestion only describes the document. U
 
 For projects without npm metadata, install the CLI separately with `npm install -g --ignore-scripts "$ARCHIVE"` and run `planstage` from the project root.
 
+## Stage assignments in v4
+
+People and coding agents follow the same eligibility rules. Choose one or multiple contributors, then decide who assigns stages. Set the execution order and parallel stage limit independently.
+
+![In self mode contributors use claim. In coordinator mode the coordinator uses assign. In planned mode only the named owner can claim a stage.](assets/planstage-assignments.svg)
+
+For example, in `coordinator` mode run `planstage assign ID --stage ST-01 --actor alice --to bob --operation-id assign-1`. Substitute the full plan ID and use a unique operation ID for each new action.
+
+In `coordinator` mode, you can refresh a stale assignment after publishing a new revision without releasing the stage. Repeat `assign` for the same owner with a new `--operation-id` and the current `--assignment-version N` from `planstage assignments ID --json`.
+
 ## Parallel work
 
-Once the coordinator accepts `ST-01`, a developer can take `ST-02` and an agent can take `ST-03` in separate Git branches and working copies. Here `maxParallel` allows two assignments on this plan. On `claim`, the registry checks the declared `stageFiles` against paths reserved across all project plans.
+Once the coordinator accepts `ST-01`, a developer can take `ST-02` and an agent can take `ST-03` in separate Git branches and working copies. Here `maxParallel` allows two assignments on this plan. On assignment, the registry checks the declared `stageFiles` against paths reserved across all project plans.
 
-![After ST-01 is accepted, a developer and an agent can claim ST-02 and ST-03 with separate paths. ST-04 needs both. The registry rejects overlapping path reservations.](assets/planstage-parallel.svg)
+![Two contributors can take ST-02 and ST-03 once ST-01 is accepted. ST-04 waits for both results. The registry blocks conflicting path reservations.](assets/planstage-parallel.svg)
 
-**Handing off a stage.** In an [enrolled project](https://github.com/Krivega/planstage/blob/main/docs/coordination.md), `handoff` changes the assigned contributor. Sync files through Git when switching working copies. Inspect ownership with `assignments` and free a stage with `release`.
+**Handing off a stage.** In v4, the current owner runs `handoff` in `self` mode and the coordinator runs it in `coordinator` mode. The `planned` policy disallows handoffs. Inspect assignments with `assignments` and free a stage with `release`. Sync files through Git when switching working copies.
 
 Linked Git worktrees share the local registry. Independent clones need the same registry to coordinate assignments. The `coordinate` command compares reports without reserving paths.
 
 ## Reviewing a revised stage
 
-In v3 you can require review of the plan, its stages or both. Independent review needs a trusted provider to attest to the reviewer and the authors. Missing evidence yields `UNKNOWN`.
+In v3 and v4 you can require review of the plan, its stages or both. Independent review needs a trusted provider to attest to the reviewer and the authors. Missing evidence yields `UNKNOWN`.
 
 Use `git diff BASE...HEAD` to see the full change and `git diff PRIOR HEAD` to isolate edits since the previous review. For plans with contract links, compare the same three revisions with `planstage contracts ID --from BASE --ref PRIOR --to HEAD --stage ST`. Replace `ID` and `ST` with the plan and stage IDs.
 
-![Compare the full change against the base and recent edits against the last review. Independent review excludes the authors of the result.](assets/planstage-review.svg)
+![Compare the current revision with both the base and the last review. A plan can require independent stage reviews and approval of the plan itself.](assets/planstage-review.svg)
 
 ## Editing and verification
 
 For local delivery, add a record to `proof.json` for each stage and check pair. The record ties the result to a specific commit and plan revision.
 
-![A local evidence record links a stage and check to a plan revision, commit SHA, result and log digest. Refresh evidence when the plan changes.](assets/planstage-evidence.svg)
+![Local delivery example. Link each stage and check to a plan revision, commit SHA, result and log digest. Refresh evidence when the plan changes.](assets/planstage-evidence.svg)
 
-In v3 the coordinator publishes a verified revision with `publish-basis`. Acceptance of a result unlocks dependent stages. Refresh stale assignments or release them after the published revision changes.
+In v3 and v4 the coordinator publishes a verified revision with `publish-basis`. Acceptance of a result unlocks dependent stages. Refresh stale assignments or release them after the published revision changes.
 
 **Local v2 example without enrollment**
 
@@ -165,9 +195,9 @@ In v3 the coordinator publishes a verified revision with `publish-basis`. Accept
 
 ## Resume and close
 
-**Starting a v3 stage.** After the coordinator publishes the plan, pass the same `--actor` to `next --verified`, `context` and `claim`. In the API, use `await plans.next(id, {actor: "alice"})` to select a stage and `plans.managed.claim` to reserve it.
+**Self-assignment in v4.** After the coordinator publishes the plan, pass the same `--actor` to `next --verified`, `context` and `claim`. In the API, use `await plans.next(id, {actor: "alice"})` to select a stage and `plans.managed.claim` to reserve it. In `planned` mode, only the named owner can claim a stage. In `coordinator` mode, wait for the coordinator to use `assign`.
 
-![For a new v3 assignment, use the same actor for next, context and claim. Only a successful claim reserves the stage. Check assignments before resuming existing work.](assets/planstage-resume.svg)
+![Example for v4 self-assignment. Find a stage with next, read its context and reserve it with claim. In coordinator mode the coordinator assigns the stage.](assets/planstage-resume.svg)
 
 **Resuming an assigned stage.** Check ownership and freshness with `assignments`. Keep the current `localRevision` and `assignmentVersion` for writes. Stop and investigate on `BLOCKED` or `UNKNOWN`.
 
@@ -184,9 +214,9 @@ npx planstage context ID ST --revision REV --eligibility-digest DIGEST --file pr
 
 Run `planstage acceptance ID --file proof.json` and proceed only with `READY` and exit code 0. Acceptance also checks the final epic merge when the plan requires it.
 
-![In v3 the published revision must be current and assignments cleared. Check acceptance, preview changes, complete with the preview digest and read the receipt.](assets/planstage-acceptance.svg)
+![For v3 and v4, verify the published revision and release all assignments. Check acceptance, preview the files, confirm completion and read the receipt.](assets/planstage-acceptance.svg)
 
-**Enrolled projects.** For v3, confirm the published revision is current and all assignments are released. For registered v2 and v3 plans, include `--actor` in both the preview and the final command. Apply with `--digest` set to `previewDigest` and a fresh `--operation-id`. See [completion and recovery](https://github.com/Krivega/planstage/blob/main/skills/complete/SKILL.md).
+**Enrolled projects.** For v3 and v4, confirm the published revision is current and all assignments are released. For all registered plans, include `--actor` in both the preview and the final command. Apply with `--digest` set to `previewDigest` and a fresh `--operation-id`. See [completion and recovery](https://github.com/Krivega/planstage/blob/main/skills/complete/SKILL.md).
 
 **Closing a local v2 plan without enrollment**
 
@@ -215,7 +245,7 @@ GitHub and GitLab checks require trusted provider settings. The repository inclu
 
 In the [200-plan v2 archive test](https://github.com/Krivega/planstage/blob/main/tests/e2e/context.test.mjs), `verifiedNext` and `verifiedContext` each read at most 8 KiB per archived file. This measures bytes read for ordinary documents. Complex formatting or duplicate IDs may require a full read.
 
-![In the v2 API test, stage selection and context retrieval each read at most 8 KiB per archived file. None of the 200 archived plans was read in full.](assets/planstage-performance.svg)
+![In the 200-plan v2 test, stage selection and context retrieval each read at most 8 KiB per archived file, with zero full archive reads. This is an API measurement.](assets/planstage-performance.svg)
 
 ## JavaScript and TypeScript
 

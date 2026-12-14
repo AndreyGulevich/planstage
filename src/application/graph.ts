@@ -54,6 +54,7 @@ export function review(doc: Input[3], status: string) {
 }
 
 export function graphModel(project: Project, doc: Input[3]) {
+  project = project.forDocument?.(doc.text) ?? project;
   const { text } = doc;
   const { plan, diagnostics } = project.parse?.(text) ?? project.portable?.parse(text) ?? parsePlan(text, project.format, legacyProfile);
   if (!plan || plan.id !== doc.id || diagnostics.length || !plan.stages.length)
@@ -71,6 +72,7 @@ export function graphModel(project: Project, doc: Input[3]) {
 
 export async function decisionsFor(project: Project, config: Input[1], provider: Input[2], doc: Input[3],
                                    options?: Input[4], only?: string) {
+  project = project.forDocument?.(doc.text) ?? project;
   const { plan, info } = graphModel(project, doc);
   const { report, inputDigest, guard } = await delivery(project, config, provider, doc, options).catch(() => {
     throw Error("Проверьте доказательства и перечитайте редакцию плана");

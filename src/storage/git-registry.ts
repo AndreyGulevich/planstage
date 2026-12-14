@@ -1,7 +1,7 @@
 import { checkSnapshot, emptySnapshot, protocol, transition, unavailable,
   type Registry, type Snapshot } from "../core/registry.js";
 import { snapshotDigest, type JsonValue } from "../core/delivery.js";
-import { changeSlot, gitIdentity, hash, loadSlot, marker, slot } from "./git-files.mjs";
+import { backupSnapshot, changeSlot, gitIdentity, hash, loadSlot, marker, slot } from "./git-files.mjs";
 
 export { gitIdentity };
 export interface Binding {
@@ -54,7 +54,7 @@ export function localRegistry(root: string, projectId: string): Registry {
   };
   const read = async (project: string) => { check(project); return decode(loadSlot(entry)); };
   return {
-    source,protocol,read,
+    source,protocol,read,supportsV4:true,
     async lookup(project,id) {
       const {operations} = await read(project);
       return Object.hasOwn(operations,id) ? operations[id]! : null;
@@ -65,6 +65,9 @@ export function localRegistry(root: string, projectId: string): Registry {
         return changeSlot(root,entry,(raw: Snapshot | null) => {
           const current = decode(raw);
           const {snapshot,outcome} = transition(current,op);
+          if (current.version && current.protocol===1 && snapshot.protocol===2) {
+            backupSnapshot(entry,current);
+          }
           return {value:snapshot === current ? raw : snapshot,result:outcome};
         });
       } catch {

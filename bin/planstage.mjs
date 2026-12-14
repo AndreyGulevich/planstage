@@ -15,6 +15,9 @@ const [command = "--help"] = args;
 const help = [
   "PlanStage " + version,
   "planstage [--help | --version] [--json]",
+  "planstage create --interactive",
+  "planstage catalog | migration-report | builder preview|create|previewPreset|savePreset < input.json",
+  "planstage ui",
   ...planHelp,
   ...managedHelp,
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
@@ -60,9 +63,13 @@ const coordinate = command === "coordinate";
 const proof = command === "acceptance" || command === "delivery" || command === "graph";
 const audit = command === "doctor" || command === "check";
 const managed = managedCommand(process.cwd(), command, args.slice(1));
-if (managed || planCommand(command)) {
+const wizard = ["catalog","builder","migration-report"].includes(command) || command==="create" && args.includes("--interactive");
+if (command==="ui" && args.length===1 && !json) {
+  const ui=await (await import("../dist/cli/ui.mjs")).startUI(process.cwd());
+  console.log("PlanStage · "+ui.url+"\nДля остановки нажмите Ctrl+C");
+} else if (wizard || managed || planCommand(command)) {
   try {
-    const result = await (managed ? runManaged : runPlan)(process.cwd(), command, args.slice(1));
+    const result = wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) : await (managed ? runManaged : runPlan)(process.cwd(), command, args.slice(1));
     console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
     if (["READY","BLOCKED","UNKNOWN"].includes(result.status))
       process.exitCode = {READY:0,BLOCKED:1,UNKNOWN:2}[result.status];

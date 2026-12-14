@@ -10,6 +10,7 @@ export const destinations = { block: "blocked", resume: "active", verify: "verif
 export type Action = keyof typeof destinations;
 export type Options = { reason: string; revision: string; to?: string; dryRun?: boolean };
 export type Project = Storage & {
+  forDocument?(text:string): Project;
   profile?: { id: string; family?: string };
   policy(plan: Pick<Plan, "schemaVersion" | "strategy">): import("../schemas/registry.js").Data;
   parse?(text: string): ParseResult;
@@ -59,7 +60,7 @@ export function changeStatus(project: Project, record: ReturnType<typeof planRec
   const portable = project.portable;
   if (project.resolveDocument && portable) {
     const {parsed} = project.resolveDocument(text);
-    if (!parsed.plan || parsed.plan.schemaVersion===3 && parsed.diagnostics.length) throw Error("Проверьте документ");
+    if (!parsed.plan || parsed.plan.schemaVersion !== 2 && parsed.diagnostics.length) throw Error("Проверьте документ");
   } else assertFormat(text, project.format, portable?.profile.id);
   const nodes = fromMarkdown(text).children;
   const header = /^(- \*\*(?:Статус|Состояние работы|Status):\*\*[ \t]*\x60?)([a-z]+)\b/;

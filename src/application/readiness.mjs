@@ -153,7 +153,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const {strategy} = info;
   const parsed = storage.parse(plan.text);
   check(parsed.plan?.id === plan.id && !parsed.diagnostics.length,'Нарушена структура плана.');
-  const {deliveryPolicy:{target,stageTarget}} = storage.policy({schemaVersion:2,strategy});
+  const {deliveryPolicy:{target,stageTarget}} = storage.policy(parsed.plan);
   const project = contractProject(root);
   requireRoot(root,true);
   if (!project || provider?.type !== 'gitlab' || !provider.capture) throw Error();

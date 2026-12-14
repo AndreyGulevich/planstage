@@ -7,7 +7,8 @@ import { delivery } from "../application/evidence.js";
 import { finalIssues } from "../core/lifecycle.js";
 import { transition } from "../application/transition.js";
 import { stringify } from "yaml";
-import { readHeader, assertTemplate, PlanFormatError } from "../core/diagnostics.js";
+import { loadSchema } from "../schemas/registry.js";
+import { readSelector, readHeader, assertTemplate, PlanFormatError } from "../core/diagnostics.js";
 
 
 import { readiness } from "../application/readiness.mjs";
@@ -26,7 +27,7 @@ import { validate } from "../application/validate.mjs";
 import { revision } from "../markdown/entities.mjs";
 import { write } from "../application/write.mjs";
 import { candidates, catalog } from "./catalog.js";
-import { workspace } from "../validation/workspace.js";
+import { validDate, workspace } from "../validation/workspace.js";
 import { roots } from "../config/roots.mjs";
 import { markdown } from "../markdown/parser.mjs";
 import { planTitles, selection } from "../markdown/sections.mjs";
@@ -110,7 +111,14 @@ function create(storage, options) {
     throw Error("Для enterprise укажите --delivery и --target из настроек проекта");
   if (Object.keys(input).length && !input.delivery) throw Error("Проверьте --delivery и схему плана");
   const strategy = composed?.composition.strategy ?? storage.resolve(input);
-  const params = { schema:composed?.profile.id ?? storage.profile.id, name, slug, issue, base, scope, strategy, configRevision: storage.configRevision,
+  const passport = options.passport && structuredClone(options.passport);
+  if (passport !== undefined && (composed?.profile.family !== "enterprise" ||
+      !("count" in composed.composition.actors) || !passport || typeof passport !== "object" || Array.isArray(passport) ||
+      Object.entries(passport).some(([k,v]) => !["owner","participants","reviewDate"].includes(k) ||
+        typeof v !== "string" || /[\r\n|]/.test(v)) ||
+      (passport.reviewDate && !validDate(passport.reviewDate))))
+    throw Error("Проверьте параметры плана — паспорт и дату пересмотра YYYY-MM-DD");
+  const params = { ...(passport && {passport}), schema:composed?.profile.id ?? storage.profile.id, name, slug, issue, base, scope, strategy, configRevision: storage.configRevision,
     ...(composed && { composition:composed.composition, definitionsSha256:composed.definitionsSha256, stageFiles, sections }) };
   const owner = owners.get(scope);
   if (!owner || typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
@@ -149,9 +157,18 @@ function create(storage, options) {
     let text;
     if (composed) {
       const content = { ...sections };
-      if (!storage.portable) {
-        const original = render(owner, params, id, date, pos, sha, branch);
-        const first = markdown(original)[1].body.replace(/^- \*\*(?:Вид плана|ID|Статус|Приоритет):\*\*.*\n/gm, "");
+      if (composed.profile.family === "enterprise") {
+        const original = render({...owner, owner:passport?.owner || owner.owner}, params, id, date, pos, sha, branch);
+        let first = markdown(original)[1].body.replace(/^- \*\*(?:Вид плана|ID|Статус|Приоритет):\*\*.*\n/gm, "");
+        if ("count" in composed.composition.actors) {
+          // Неизвестные реквизиты оставляем для заполнения до ревью.
+          first = first.replace(/^- \*\*Владелец:\*\* \{\{владелец\}\}\n/m, "")
+            .replace(/^- \*\*Следующий пересмотр:\*\* .*\n/m, () => passport?.reviewDate
+              ? "- **Следующий пересмотр:** " + passport.reviewDate + "\n" : "")
+            .replace("| Автор и участники приёмки | {{участники}} |", () =>
+              "| Автор и участники приёмки | " + (passport?.participants ?? "") + " |")
+            .replace("\n| Поле |", "\n\n| Поле |");
+        }
         content.passport = first.trim() + (content.passport ? "\n\n" + content.passport : "");
       }
       text = storage.render({ id, title: name, composition: compositionInput, stageFiles, sections: content });
@@ -210,18 +227,28 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     document.verifyStrategy(strategy);
   }};
   storage.portable = portable && { ...portable, checkRules, delivery: config.workflow?.delivery };
+  // Корень и индексы общие. Контекст проверки создаётся отдельно для каждого документа.
+  storage.forDocument = (text) => {
+    const selector = readSelector(text);
+    if (selector.schemaVersion !== 4 || selector.schema === document.profile.id) return storage;
+    const profile = loadSchema(storage.root, selector.schema);
+    const format = { schema:profile.id, family:profile.family, version:2 };
+    const portable = profile.family === "enterprise" ? undefined : { ...document, profile, checkRules };
+    return { ...storage, profile, format, portable };
+  };
   function metadata(text) {
     const { header, parsed, policy, profile: selected } = document.resolveDocument(text);
     if (header.schemaVersion === 2) checkRules();
     const { offset, ...format } = header;
     return { schema:selected.id, ...format, deliveryPolicy:policy?.deliveryPolicy, planDelivery:structuredClone(policy?.planDelivery),
-      ...(header.schemaVersion === 3 && { diagnostics:parsed.diagnostics }) };
+      ...(header.schemaVersion !== 2 && { diagnostics:parsed.diagnostics }) };
   }
   storage.metadata = metadata;
   onStorage?.(storage);
-  function card(key, inspect) {
+  function card(key, stage, inspect) {
     const doc = get(key);
-    return {...inspect(doc), ...metadata(doc.text)};
+    const selected = storage.forDocument(doc.text);
+    return selected.portable ? overview(key, stage, doc) : {...inspect(doc, selected), ...metadata(doc.text)};
   }
   const compare = ({ base = storage.base, head }, inspect) =>
     compareSnapshot(storage.root, { base, head }, inspect);
@@ -231,8 +258,12 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     const { title, ...plan } = previous;
     return { ...plan, ...metadata(plan.text), revision: revision(plan.text) };
   };
+  function withPlan(key, action) {
+    const doc = get(key);
+    return action(storage.forDocument(doc.text), doc);
+  }
   function overview(key, stage, doc = get(key)) {
-    const { plan, diagnostics } = portable.parse(doc.text);
+    const { plan, diagnostics } = document.parse(doc.text);
     if (!plan) throw Error(diagnostics[0].message);
     const steps = plan.stages.filter(s => s.status !== "Retired");
     if (stage && !steps.some(s => s.id === stage)) throw Error("Неизвестный шаг " + stage);
@@ -247,7 +278,11 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
   const contracts = (key, options = {}) =>
     contractHistory(storage.root, key, options, snapshot, () => scan(storage).filter(p => p.supported));
   function review(plan, options, snapshotConfig) {
-    const report = planReview(storage.root, plan, options, snapshotConfig ? { ...storage, ...roots(storage.root, snapshotConfig, () => undefined) } : storage);
+    const selected = snapshotConfig ? {
+      ...storage, ...roots(storage.root, snapshotConfig, () => undefined),
+      format: {schema:plan.schema, family:plan.family, version:2},
+    } : storage.forDocument(plan.text);
+    const report = planReview(storage.root, plan, options, selected);
     const history = contractHistory(storage.root, plan.id, {
       from:report.comparison.base, to:options.head, stage:options.stage
     }, snapshot, () => [plan]);
@@ -258,7 +293,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     doctor: checkAll,
     checkAll,
     readiness: (key, options = {}) =>
-      readiness(storage, get(key), options, provider),
+      withPlan(key, (selected, doc) => readiness(selected, doc, options, provider)),
     mr: (key, options) => mr(storage, config, key, options),
     checkMr: (key, options) => mr(storage, config, key, options, true),
     inventory: (files) => inventory(files, documentPaths(storage)),
@@ -287,14 +322,15 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {import("../index.js").ValidationOptions} [options] */
     validate: (key, options) => {
       const plan = get(key);
-      if (!portable) {
-        const result = validate(storage, plan, options);
+      const selected = storage.forDocument(plan.text);
+      if (!selected.portable) {
+        const result = validate(selected, plan, options);
         result.errors.push(...(plan.diagnostics ?? []));
         return result;
       }
       const { mode = "review", stage } = options ?? {};
       if (!["draft", "review", "stage", "final"].includes(mode) || (mode === "stage") !== Boolean(stage)) throw Error("Проверьте режим проверки");
-      const result = portable.parse(plan.text);
+      const result = document.parse(plan.text);
       const { plan: model, diagnostics } = result;
       if (stage && !model?.stages.some(s => s.id === stage)) throw Error("Проверьте ID этапа");
       const { pending, errors } = mode === "final"
@@ -303,11 +339,12 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     },
     /** @param {string} key @param {{stage?: string}} [options] */
     status: (key, { stage } = {}) =>
-      portable ? overview(key, stage) : card(key, doc => stage ? projectStage(doc, stage, storage) : summary(doc, false, storage)),
+      card(key, stage, (doc, storage) => stage ? projectStage(doc, stage, storage) : summary(doc, false, storage)),
     /** @param {string} key @returns {{id: string, revision: string, next: string|null, steps?: {id:string,available:boolean,blocked:string[]}[]}} */
     next: (key) => {
       const doc = get(key);
-      if (!portable) return summary(doc, true, storage);
+      const selected = storage.forDocument(doc.text);
+      if (!selected.portable) return summary(doc, true, selected);
       // Подсказка по одному снимку документа. Подтверждение поставки выполняет delivery.
       const result = overview(key, undefined, doc);
       const next = result.status === "active" && !result.missing.length
@@ -315,14 +352,14 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
         : null;
       return { id: doc.id, revision: doc.revision, next: next?.id ?? null };
     },
-    stage: (key, id) => portable ? overview(key, id) : card(key, doc => view(doc, "stage", id, storage)),
+    stage: (key, id) => card(key, id, (doc, storage) => view(doc, "stage", id, storage)),
     /** @param {string} key @param {{stage?: string}} [options] */
-    impact: (key, { stage } = {}) => view(get(key), "impact", stage, storage),
+    impact: (key, { stage } = {}) => withPlan(key, (selected, doc) => view(doc, "impact", stage, selected)),
     /** @param {string} key @param {{stage?: string}} [options] */
     roadmap: (key, { stage } = {}) =>
-      portable ? overview(key, stage) : card(key, doc => stage ? projectStage(doc, stage, storage) : view(doc, "roadmap", undefined, storage)),
+      card(key, stage, (doc, storage) => stage ? projectStage(doc, stage, storage) : view(doc, "roadmap", undefined, storage)),
     /** @param {string} key @param {string} id @param {{full?:boolean,revision?:string}} [options] */
-    context: (key, id, options) => relatedStage(storage, get(key), id, options),
+    context: (key, id, options) => withPlan(key, (selected, doc) => relatedStage(selected, doc, id, options)),
     /** @param {{scope?: string, status?: string, type?: string, search?: string}} [options] @returns {import("../index.js").CatalogPlan[]} */
     list: (options) => list(storage, options),
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
@@ -336,7 +373,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
     graph: async (key, options) => graph(storage, config, provider, get(key), options),
     /** @param {string} key @param {import("../application/coordination.js").CoordinationOptions} options */
-    coordinate: (key, options) => coordinate(storage, get(key), options),
+    coordinate: (key, options) => withPlan(key, (selected, doc) => coordinate(selected, doc, options)),
     /** @param {string} key @param {import("../core/conflicts.js").Assignment} assignment @param {import("../application/coordination.js").AssignedEdit} options */
     writeAssigned: (key, assignment, options) => writeAssigned(storage, () => get(key), assignment, options),
     locate: get,

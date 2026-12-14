@@ -15,11 +15,12 @@ export interface Operation {
   payload: { state: Record<string, any>; result?: Partial<Outcome> };
 }
 export interface Snapshot {
-  protocol: typeof protocol; project: string; scope: string; version: number;
+  protocol: 1 | 2; project: string; scope: string; version: number;
   state: Operation["payload"]["state"]; operations: Record<string, StoredOutcome>;
   digest: string;
 }
 export interface Registry {
+  readonly supportsV4?: boolean;
   readonly protocol: typeof protocol;
   readonly source: string;
   read(project: string): Promise<Snapshot>;
@@ -48,7 +49,7 @@ export function validOutcome(o: Outcome, id: string, stored: boolean) {
 
 export function checkSnapshot(s: Snapshot, project: string) {
   const {digest: checksum, ...data} = s;
-  if (s.protocol !== protocol || !identifier(project) || s.project !== project || !identifier(s.scope) ||
+  if ((s.protocol !== protocol && s.protocol !== 2) || !identifier(project) || s.project !== project || !identifier(s.scope) ||
       !validVersion(s.version) || !record(s.state) || !record(s.operations) || checksum !== hash(data) ||
       Object.keys(s.operations).length !== s.version ||
       Object.entries(s.operations).some(([id,o]) => !validOutcome(o,id,true) || o.scope !== s.scope || o.version > s.version))
@@ -109,10 +110,16 @@ export function reduce(current: Snapshot, op: Operation): Snapshot {
         hash({...state,phase}) !== hash(current.state)) ||
       phase === "drain" && !(op.kind === "transfer:freeze" && state.phase === "freeze" &&
         !assignments.length && !Object.keys(open).length && hash({...state,phase}) === hash(current.state) ||
+        op.kind === "transfer:abort" && state.phase === "active" && current.state.transfer &&
+        hash(state.transfer ?? null) === hash(current.state.transfer.previous ?? null) &&
+        hash({...state,phase,transfer:current.state.transfer}) === hash(current.state) ||
         state.phase === "drain" && (op.kind === "release" || Object.hasOwn(open,op.id))))
     throw new Conflict("REGISTRY_FROZEN");
   protectOpen(current,op,state,result);
-  return seal({protocol,project,scope,version,state,operations:{...current.operations,[op.id]:outcome}});
+  if(op.kind==="upgrade" && (current.protocol!==1 || phase!=="active" || assignments.length ||
+      Object.keys(open).length || hash(state)!==hash(current.state))) throw new Conflict("UPGRADE_DENIED");
+  const importV4=op.kind==="transfer:import" && !current.version && state.phase==="import" && state.transfer?.protocol===2;
+  return seal({protocol:op.kind==="upgrade" || importV4?2:current.protocol,project,scope,version,state,operations:{...current.operations,[op.id]:outcome}});
 }
 
 export function transition(current: Snapshot, op: Operation): {snapshot: Snapshot; outcome: Outcome} {

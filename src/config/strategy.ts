@@ -59,6 +59,7 @@ export function resolveStrategy(settings: Data, trusted: Data, input: StrategyIn
   if (!validStrategy(result, enterprise)) reject("delivery");
   if (enterprise) {
     const workflow = {...settings.workflow as Data, ...trusted.workflow as Data};
+    if ((trusted.workflow as Data)?.delivery && (trusted.workflow as Data).delivery !== delivery) reject("delivery");
     if ((trusted.provider as Data)?.type !== undefined && (trusted.provider as Data).type !== "gitlab") reject("provider");
     if (delivery === "commit" && (workflow.requireStageMerge || workflow.requireSuccessfulCI)) reject("delivery");
     if (workflow.requireSuccessfulCI && result.epicMerge === "git") reject("epicMerge");
@@ -76,6 +77,6 @@ export function resolveStrategy(settings: Data, trusted: Data, input: StrategyIn
 }
 
 export function policyFor(settings: Data, trusted: Data, plan: Pick<Plan, "schemaVersion" | "strategy">): Data {
-  if (![2, 3].includes(plan.schemaVersion) || !validStrategy(plan.strategy, !(settings.workflow as Data)?.delivery)) reject("schema");
+  if (![2, 3, 4].includes(plan.schemaVersion) || !validStrategy(plan.strategy, !(settings.workflow as Data)?.delivery)) reject("schema");
   return stageSettings(settings, resolveStrategy(settings, trusted, plan.strategy));
 }

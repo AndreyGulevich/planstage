@@ -64,9 +64,9 @@ export function validStageFiles(value: unknown): value is StageFiles {
         part && !/^(?:\.\.?|\.git)$/i.test(part) && !/[\\:\x00-\x1f\x7f]|[. ]$/.test(part))));
 }
 
-type Selector = { schemaVersion: 2 | 3; schema: string; type: string };
+type Selector = { schemaVersion: 2 | 3 | 4; schema: string; type: string };
 type ComposedHeader = {
-  schemaVersion: 3; type: string; definitionsSha256: string; stageFiles: StageFiles; composition: Composition;
+  schemaVersion: 3 | 4; type: string; definitionsSha256: string; stageFiles: StageFiles; composition: Composition;
 };
 type Header = { offset: number; strategy: PlanStrategy } & ({ schemaVersion: 2 } | ComposedHeader);
 
@@ -93,10 +93,10 @@ function frontMatter(text: string) {
 function selector(data: Record<string, unknown>): Selector {
   const { schemaVersion, schema } = data;
   if (!Object.hasOwn(data, "schemaVersion") || schemaVersion === 1) throw new PlanFormatError("MIGRATION_REQUIRED");
-  if (schemaVersion !== 2 && schemaVersion !== 3) throw new PlanFormatError("UNSUPPORTED_SCHEMA_VERSION");
+  if (schemaVersion !== 2 && schemaVersion !== 3 && schemaVersion !== 4) throw new PlanFormatError("UNSUPPORTED_SCHEMA_VERSION");
   if (!validId(schema))
     throw new PlanFormatError("UNSUPPORTED_SCHEMA");
-  if (schemaVersion === 3) return { schemaVersion, schema, type: composed(data).type };
+  if (schemaVersion !== 2) return { schemaVersion, schema, type: composed(data).type };
   if (["type", "execution", "actors", "review", "acceptance", "definitionsSha256", "stageFiles", "preset"]
        .some(key => Object.hasOwn(data, key))) throw new PlanFormatError("INVALID_METADATA");
   return { schemaVersion, schema, type: "feature" };
@@ -106,7 +106,7 @@ function composed(data: Record<string, unknown>): Omit<ComposedHeader, "schemaVe
   const { kind, schemaVersion, definitionsSha256, stageFiles, ...composition } = data;
   if (kind !== "exec-plan" || typeof definitionsSha256 !== "string" || !/^[a-f0-9]{64}$/.test(definitionsSha256) ||
       !validStageFiles(stageFiles)) throw new PlanFormatError("INVALID_METADATA");
-  try { checkComposition(composition); }
+  try { checkComposition(composition, schemaVersion === 4); }
   catch (error) {
     if (error instanceof ProfileError) throw new PlanFormatError("INVALID_METADATA");
     throw error;
@@ -156,7 +156,7 @@ function header(text: string, config: FormatPolicy, expected: string, template: 
     if (error instanceof ProfileError) throw new PlanFormatError("INVALID_STRATEGY");
     throw error;
   }
-  if (schemaVersion === 3) {
+  if (schemaVersion !== 2) {
     if (enterprise && data.type !== "feature") throw new PlanFormatError("INVALID_METADATA");
     return { offset, schemaVersion, strategy, ...composed(data) };
   }

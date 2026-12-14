@@ -33,14 +33,14 @@ function render(profile: Profile, input: PlanInput | ComposedPlanInput, language
   let properties: string;
   if ("composition" in input) {
     const { composition, definitionsSha256, stageFiles = {} } = input;
-    checkComposition({ ...composition });
+    checkComposition({ ...composition }, "count" in composition.actors);
     if (composition.schema !== profile.id || (legacy && composition.type !== "feature"))
       throw new ProfileError("composition", profile.id);
     if (!validStrategy(composition.strategy, legacy)) throw new ProfileError("strategy", profile.id);
     if (!/^[a-f0-9]{64}$/.test(definitionsSha256)) throw new ProfileError("definitionsSha256", profile.id);
     if (!validStageFiles(stageFiles)) throw new ProfileError("stageFiles", profile.id);
     type = composition.type;
-    properties = stringify({ kind: "exec-plan", schemaVersion: 3, ...composition, definitionsSha256, stageFiles }).trimEnd();
+    properties = stringify({ kind: "exec-plan", schemaVersion: "count" in composition.actors ? 4 : 3, ...composition, definitionsSha256, stageFiles }).trimEnd();
   } else {
     const { strategy } = input;
     if (!template && !validStrategy(strategy, legacy)) throw new ProfileError("strategy", profile.id);

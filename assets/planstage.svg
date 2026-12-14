@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="508" viewBox="0 0 900 508" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">PlanStage · working from a shared plan</title>
-<desc id="desc">Developers and agents share a Markdown plan. In a managed project, the registry tracks assignments and Git tracks changes to code and plans.</desc>
+<title id="title">PlanStage · one plan in Git</title>
+<desc id="desc">Teams and coding agents share a Markdown plan in Git. Build it in a browser, in the terminal or with the JavaScript API.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -58,13 +58,11 @@
 </g>
 <text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Review and CI</text>
 <text x="450" y="325" text-anchor="middle" font-size="44" font-weight="700" fill="#f5f7ff">PlanStage</text>
-<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">Markdown plan</text>
+<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">Markdown in Git</text>
 <rect x="34" y="400" width="832" height="79" rx="16" fill="#101d37" stroke="#414678" stroke-width="1.5"/>
-<text x="58" y="448" text-anchor="start" font-size="24" font-weight="600" fill="#becae1">Stage owner</text>
-<text x="315" y="448" text-anchor="start" font-size="25" font-weight="700" fill="#79c7ff" font-family="Menlo,Consolas,monospace">ST-02</text>
-<text x="506" y="448" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff" font-family="Menlo,Consolas,monospace">alice</text>
-<path d="M574 440h144m-8 -8 8 8 -8 8" stroke="#c3aaff" stroke-width="3" fill="none"/>
-<text x="647" y="428" text-anchor="middle" font-size="19" font-weight="500" fill="#c3aaff" font-family="Menlo,Consolas,monospace">handoff</text>
-<text x="792" y="448" text-anchor="middle" font-size="24" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">bot</text>
+<text x="166" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#c3aaff">Web UI</text>
+<text x="447" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#79c7ff">CLI</text>
+<text x="725" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#62efd2">JavaScript API</text>
+<path d="M299 419v41M590 419v41" stroke="#424968" stroke-width="2" fill="none"/>
 </g>
 </svg>

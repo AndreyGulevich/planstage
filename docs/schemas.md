@@ -228,7 +228,15 @@ Both plans are drafts. Before the first assignment, fill the required sections a
 2. The schema, project and trusted source restrict the choices. Use `composition.allowed` for permitted values, `composition.required` for mandatory checks and `composition.maxParallel` for the per-plan cap. Sequential execution always allows one stage. `planDelivery.allowed` governs delivery modes and `git.target` sets the final branch.
 3. Plans store resolved values and a SHA-256 digest of the definitions. Editing a preset affects new plans. If definitions change, inspect the differences and explicitly update affected plans with `migrate-composition`. When tightening policy, check that saved settings still qualify.
 
-Portable projects can mix `lightweight`, `standard`, `strict` and their permitted descendants. Built-in types are `feature`, `bugfix`, `migration`, `refactoring` and `research`. Enterprise projects stay within the enterprise family with 24 sections and type `feature`.
+Portable projects can mix `lightweight`, `standard`, `strict` and their permitted descendants. Built-in types are `feature`, `bugfix`, `migration`, `refactoring` and `research`. In v3, enterprise projects stay within the enterprise family with 24 sections and type `feature`.
+
+## Mixed v4 catalog
+
+Choose a schema per plan in `planstage ui` or `planstage create --interactive`. All four schemas can share a catalog. The project schema supplies the default. Trusted settings and `composition.allowed` still apply.
+
+Enterprise uses 24 Russian sections and the `feature` type. Supply the plan owner, acceptance participants and review date (YYYY-MM-DD) before review. The API fields are `passport.owner`, `passport.participants` and `passport.reviewDate`. Supply a permitted delivery mode (`commit` or `mr`) and target branch in `composition.strategy`. Local stage commits still require proof of plan approval and merge in GitLab.
+
+If the project requires plan approval or merge, portable v4 schemas are preview-only. Choose the `enterprise` family to create a plan. The API reports `PLAN_APPROVAL_UNKNOWN`. Choosing a schema leaves existing documents unchanged.
 
 To require independent stage review and manual acceptance for one plan, use `--composition '{"review":{"stage":"required","independent":true},"acceptance":{"manual":"required"}}'`. The corresponding check returns `UNKNOWN` without [trusted attestations](coordination.md#доверие-и-восстановление).
 

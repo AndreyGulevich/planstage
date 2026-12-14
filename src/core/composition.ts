@@ -14,7 +14,10 @@ export interface Composition {
   schema: string;
   type: string;
   execution: { mode: "sequential" | "parallel"; maxParallel: number };
-  actors: { mode: ActorMode; requireAssignment: true };
+  actors: { mode: ActorMode; requireAssignment: true } | {
+    count: "single" | "multiple"; assignment: "self" | "coordinator" | "planned";
+    owners?: Record<string,string>; requireAssignment: true;
+  };
   review: { plan: Requirement; stage: Requirement; independent: boolean };
   strategy: PlanStrategy;
   acceptance: { automated: Requirement; manual: Requirement };
@@ -63,8 +66,18 @@ export function check(value: Data, shape: Data, prefix = "", all = false) {
   if (all) for (const key of Object.keys(shape)) if (!Object.hasOwn(value, key)) fail(prefix + key);
 }
 
-export function checkComposition(value: Data): void {
-  check(value, planShape, "", true);
+export const v4Shape = {...planShape, actors: {
+  count: one("single","multiple"), assignment: one("self","coordinator","planned"),
+  requireAssignment: one(true),
+  owners: (v:unknown)=>record(v) && Object.entries(v).every(([id,a])=>/^ST-\d+(?:\.\d+)?$/.test(id) && actorId(a))
+}};
+export function checkComposition(value: Data, v4=false): void {
+  if (v4) {
+    const actors=map(value.actors,"actors");
+    const {owners,...basic}=v4Shape.actors;
+    check(value,{...v4Shape,actors:actors.assignment==="planned"?v4Shape.actors:basic},"",true);
+    if (actors.count==="single" && new Set(Object.values(actors.owners ?? {})).size>1) fail("actors.owners");
+  } else check(value, planShape, "", true);
   if (!Object.hasOwn(value.strategy as Data, "delivery") || !Object.hasOwn(value.strategy as Data, "target")) fail("strategy");
   const { mode, maxParallel } = value.execution as Composition["execution"];
   if (mode === "sequential" && maxParallel !== 1) fail("execution.maxParallel");

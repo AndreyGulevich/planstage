@@ -14,6 +14,23 @@ type Frozen = {registry: Registry; snapshot: Snapshot};
 type State = Snapshot["state"];
 class Refused extends Error {}
 
+async function settle<T>(tasks: Promise<T>[]) {
+  const results = await Promise.allSettled(tasks);
+  return results.map(result => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+}
+
+function agree(rows: State[]) {
+  const seen = new Map<string,unknown>();
+  for (const row of rows) for (const [id,value] of Object.entries(row)) {
+    if (seen.has(id) && hash(seen.get(id)) !== hash(value)) throw new Refused("CONFLICTING_HISTORY");
+    seen.set(id,value);
+  }
+  return Object.fromEntries(seen);
+}
+
 function merge(frozen: Frozen[]) {
   const sources = frozen.map(({snapshot}) => snapshot.state);
   const first = sources[0]!;
@@ -22,14 +39,6 @@ function merge(frozen: Frozen[]) {
   const legacy = Object.fromEntries(Object.entries(first.legacy).filter(([id,entry]) =>
     !migrated.includes(id) && !tracked.includes(id) &&
     sources.every(s => Object.hasOwn(s.legacy,id) && hash(s.legacy[id]) === hash(entry))));
-  function agree(rows: State[]) {
-    const seen = new Map<string,unknown>();
-    for (const row of rows) for (const [id,value] of Object.entries(row)) {
-      if (seen.has(id) && hash(seen.get(id)) !== hash(value)) throw new Refused("CONFLICTING_HISTORY");
-      seen.set(id,value);
-    }
-    return Object.fromEntries(seen);
-  }
   const imported = agree(frozen.flatMap(({snapshot:s}) => [s.state.imported ?? {},s.operations]));
   const bases = agree(sources.map(s=>s.bases));
   const migratedRows = agree(sources.map(s=>s.migratedRows ?? {}));
@@ -39,7 +48,8 @@ function merge(frozen: Frozen[]) {
     for (const [key,value] of Object.entries<number>(s.counters))
       counters.set(key,Math.max(value,counters.get(key) ?? 0));
   }
-  return {project:first.project,mode:first.mode,legacy,migrated,tracked,migratedRows,imported,bases,
+  const builderPresets=agree(sources.map(s=>s.builderPresets??{}));
+  return {...(Object.keys(builderPresets).length && {builderPresets}),project:first.project,mode:first.mode,legacy,migrated,tracked,migratedRows,imported,bases,
     clones:all("clones"),history:sources.flatMap(s=>s.history),counters:Object.fromEntries(counters),
     open:{},assignments:[]};
 }
@@ -87,7 +97,8 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
     const key = (source:string,phase:string) => "transfer:"+hash([project,source,id,phase]);
     async function apply(registry: Registry, snap: Snapshot, phase: string, state: State) {
       const kind = "transfer:"+phase;
-      const outcome = await registry.apply({project,id:key(registry.source,phase),kind,expectedVersion:snap.version,
+      const attempt = phase==="drain" || phase==="abort" ? phase+":"+snap.version : phase;
+      const outcome = await registry.apply({project,id:key(registry.source,attempt),kind,expectedVersion:snap.version,
         inputDigest:hash({kind,transfer,before:snap.digest,state}),payload:{state}});
       if (outcome.status !== "READY") throw Error();
       return outcome;
@@ -100,19 +111,59 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       return {...saved,operationId:id};
     }
 
+    async function abortDrain(snapshots: Snapshot[]) {
+      if (next.version || !snapshots.every(({state}) => state.phase === "active" ||
+          state.phase === "drain" && matches(state))) return;
+      await settle(snapshots.map(async (snapshot,i) => {
+        if (snapshot.state.phase !== "drain") return;
+        const {transfer:pending,...state} = snapshot.state;
+        if (pending.previous) state.transfer = pending.previous;
+        await apply(sources.get(participants[i]!)!,snapshot,"abort",{...state,phase:"active"});
+      }));
+    }
+
+    // Проверяем совместимость до первой блокировки. Недоступные источники
+    // обрабатываются прежним протоколом восстановления ниже.
+    const probes = await Promise.allSettled(participants.map(async source => sources.get(source)!.read(project)));
+    const protocols = new Set(probes.flatMap(p=>p.status==="fulfilled"?[p.value.protocol]:[]));
+    const protocol=protocols.has(2)?2:1;
+    if (protocols.size>1 || protocol===2 && !target.supportsV4 ||
+        next.version && next.protocol!==protocol) {
+      // До общей заморозки можно отменить только собственный drain.
+      // При неполной описи запрет записи сохраняется до повтора.
+      if (probes.every(p=>p.status==="fulfilled"))
+        await abortDrain(probes.map(p=>p.value));
+      throw new Refused("UNSUPPORTED_PROTOCOL");
+    }
+
     // Доступные источники останавливаем и при отказе одного участника.
-    const results = await Promise.allSettled(participants.map(async source => {
+    const drained = await settle(participants.map(async source => {
       const registry = sources.get(source);
       if (!registry) throw Error();
       let snapshot = await registry.read(project);
+      if (snapshot.protocol!==protocol) throw Error("UNSUPPORTED_PROTOCOL");
       if (!snapshot.version || snapshot.state.project !== project) throw Error();
       if (snapshot.state.phase === "active") {
-        await apply(registry,snapshot,"drain",{...snapshot.state,phase:"drain",transfer});
+        const previous = snapshot.state.transfer;
+        await apply(registry,snapshot,"drain",{...snapshot.state,phase:"drain",
+          transfer:previous ? {...transfer,previous} : transfer});
         snapshot = await registry.read(project);
       }
       if (!matches(snapshot.state)) throw new Refused("TRANSFER_CONFLICT");
       if (snapshot.state.assignments.length || Object.keys(snapshot.state.open).length)
         throw new Refused("DRAIN_REQUIRED");
+      return {registry,snapshot};
+    }));
+    // После остановки наборы уже не меняются, а заморозку отменить нельзя.
+    const snapshots = drained.map(({snapshot}) => snapshot);
+    try {
+      agree(snapshots.map(s => s.state.builderPresets ?? {}));
+    } catch (error) {
+      if (error instanceof Refused) await abortDrain(snapshots);
+      throw error;
+    }
+    // После drain всех участников upgrade уже не может изменить протокол.
+    const frozen = await settle(drained.map(async ({registry,snapshot})=>{
       if (snapshot.state.phase === "drain") {
         await apply(registry,snapshot,"freeze",{...snapshot.state,phase:"freeze"});
         snapshot = await registry.read(project);
@@ -120,18 +171,14 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       if (!matches(snapshot.state) || snapshot.state.phase !== "freeze") throw Error();
       return {registry,snapshot};
     }));
-    const frozen = results.map(result=>{
-      if (result.status === "rejected") throw result.reason;
-      return result.value;
-    });
     const manifest = Object.fromEntries(frozen.map(({registry:r,snapshot:s})=>
       [r.source,{version:s.version,digest:s.digest}]));
-    const state = {...merge(frozen),phase:"import",transfer:{...transfer,manifest}};
+    const state = {...merge(frozen),phase:"import",transfer:{...transfer,manifest,...(protocol===2 && {protocol})}};
     if (!next.version) {
       await apply(target,next,"import",state);
       next = await target.read(project);
     }
-    if (hash(next.state) !== hash(state)) throw Error();
+    if (next.protocol!==protocol || hash(next.state) !== hash(state)) throw Error();
     switchBindings(input,frozen,state.mode);
     for (const {registry,snapshot} of frozen)
       if ((await registry.read(project)).digest !== snapshot.digest) throw Error();

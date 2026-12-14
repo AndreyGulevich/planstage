@@ -1,3 +1,6 @@
+import {creationRestriction} from "./document.js";
+import {readSelector} from "../core/diagnostics.js";
+import {builder,buildInput} from "./builder.mjs";
 import {readFileSync} from "node:fs";
 import {readBinding} from "../storage/git-registry.js";
 import {captureChanges} from "../storage/managed-files.js";
@@ -7,7 +10,7 @@ import {orderedEntries,checkBundle} from "./next.js";
 import {catalog,verifiedCatalog} from "../storage/catalog.js";
 import {marker,folder} from "../markdown/render.js";
 import {revision} from "../markdown/entities.mjs";
-import {enroll,environment,hash,blocked,unknown,success,permission,classifyPlan,pending} from "./enroll.mjs";
+import {upgrade,enroll,environment,hash,blocked,unknown,success,permission,classifyPlan,pending} from "./enroll.mjs";
 import {publishBasis,document,stageDigest,rules,describeBasis} from "./basis.mjs";
 import {assign,query,assignment,owns,stale,inspect} from "./assignments.mjs";
 import {writeManaged} from "./managed-write.mjs";
@@ -47,15 +50,36 @@ async function prepareOne(env,kind,input,snap,lock) {
   const {api}=env,{state}=snap;
   const {plan:id,stage}=input;
   if (kind==="createComposed") {
+    if(input.schemaVersion!==undefined && input.composition?.schemaVersion!==undefined &&
+        input.schemaVersion!==input.composition.schemaVersion) return blocked("VERSION_CONFLICT");
+    const requested=input.schemaVersion??input.composition?.schemaVersion;
+    if (snap.protocol===2) {
+      if ((requested!==undefined && requested!==4) || input.composition?.actors?.mode!==undefined)
+        return blocked("V4_REQUIRED");
+      input={...input,composition:buildInput(input,snap,env.settings).composition};
+    } else if (requested!==undefined && requested!==3) return blocked("UPGRADE_REQUIRED");
     const change=await captureChanges(lock,()=>operation(api,kind,input));
     const {id,path,revision:localRevision,slug}=change.result;
+    const text=afterText(change,path);
+    if (snap.protocol===1) {
+      // Готовая композиция хранит версию только в заголовке документа.
+      if (readSelector(text).schemaVersion!==3) return blocked("UPGRADE_REQUIRED");
+    } else {
+      const resolved=api.resolveDocument(text);
+      if (resolved.parsed.plan?.schemaVersion!==4 ||
+          resolved.parsed.diagnostics.some(d=>d.code==="INVALID_METADATA"))
+        return blocked("INVALID_DOCUMENT");
+      const restriction=creationRestriction(resolved);
+      if (restriction) return blocked(restriction);
+    }
     if (state.tracked.includes(id) || state.legacy[id] || state.migrated.includes(id)) return blocked("DUPLICATE_ID");
-    const allowed=await permission(env,{...input,plan:id},"coordinator","create",localRevision);
+    const allowed=await permission(env,{actor:input.actor,plan:id},"coordinator","create",localRevision);
     if (allowed.status!=="READY") return allowed;
     return {change,plan:id,localRevision,exclusive:true,effect:{track:true},result:{id,path,slug}};
   }
   const doc=api.locate(id);
   if (doc.id!==id || (kind!=="migrate" && doc.revision!==input.revision)) return blocked("STALE_REVISION");
+  if(doc.schemaVersion===4 && snap.protocol!==2)return blocked("UPGRADE_REQUIRED");
   if (doc.schemaVersion===2) {
     if (classifyPlan(snap,id,doc.path)!=="legacy" || state.legacy[id].scope!==doc.scope) return unknown("LEGACY_DENIED");
     if (kind==="complete" && input.dryRun) return api.complete(id,input);
@@ -76,7 +100,7 @@ async function prepareOne(env,kind,input,snap,lock) {
   if (kind==="write" && stage) {
     const owner=assignment(state,input);
     if (!owns(owner,input) || stale(state,owner) || owner.localRevision!==doc.revision) return blocked("NOT_OWNER");
-    const eligibility=await inspect(env,{...input,action:"write"},snap,{replace:true,target:stage});
+    const eligibility=await inspect(env,{...input,action:"write"},snap,{replace:true,target:stage,coordinated:true});
     const choice=eligibility.stages?.find(s=>s.stage===stage);
     if (choice?.status!=="READY") return choice?{status:choice.status,reasons:choice.reasons}:eligibility;
     const change=await captureChanges(lock,()=>operation(api,kind,input));
@@ -141,22 +165,29 @@ async function migrate(env,input,preview) {
     const {state}=snap,id=input.plan;
     if (state.phase!=="active" || pending(state,id) || state.assignments.some(a=>a.plan===id))
       return blocked("ACTIVE_ASSIGNMENTS");
+    const doc=env.api.locate(id);
+    const requested=input.composition?.schemaVersion;
+    if (doc.schemaVersion===4 && requested!==undefined && requested!==4)
+      return blocked("VERSION_CONFLICT");
     const result=prepareComposition(env,input,snap);
     const {change,digest,migrated,localRevision,text}=result;
-    const doc=env.api.locate(id);
     if (id!==doc.id || (migrated ? classifyPlan(snap,id,doc.path)!=="legacy" : !state.tracked.includes(id)))
       return unknown("MIGRATION_DENIED");
     const allowed=await permission(env,input,"coordinator","migrate",digest);
     if (allowed.status!=="READY") return allowed;
-    const parsed=env.api.parse(text);
+    const resolved=env.api.resolveDocument(text);
+    const {parsed}=resolved;
+    const restriction=creationRestriction(resolved);
+    if (restriction) return blocked(restriction);
     if (!parsed.plan || parsed.plan.id!==id) return blocked("INVALID_MIGRATION");
+    if (parsed.plan.schemaVersion===4 && (snap.protocol!==2 || doc.schemaVersion===2)) return blocked("UPGRADE_REQUIRED");
     const original=state.bases[id];
     const proposed=describeBasis(env,parsed.plan,localRevision,true);
     if (original && (original.status!==proposed.status || original.stages.some(s=>
       ["Committed","Merged","Accepted"].includes(s.status) &&
       !proposed.stages.some(t=>t.id===s.id && t.digest===s.digest)))) return blocked("DELIVERY_HISTORY");
     if (preview) return success({scope:snap.scope,version:snap.version,digest,localRevision,
-      files:change.files.map(f=>f.path),composition:parsed.plan.composition,text});
+      categoryRestrictionRemoved:doc.schemaVersion===3 && parsed.plan.schemaVersion===4,files:change.files.map(f=>f.path),composition:parsed.plan.composition,text});
     if (digest!==input.digest) return blocked("STALE_PREVIEW");
     const review=await checkTransition(env,input,parsed.plan,"publish",localRevision);
     if (review.status!=="READY") return review;
@@ -186,9 +217,10 @@ export function service(base) {
       const env=environment(base);
       scope=env.binding.source;
       if (input.project && input.project!==env.project) return blocked("WRONG_PROJECT");
+      if (kind==="upgrade") return await upgrade(env,input);
       if (kind==="available" || kind==="assignments") return await query(env,input,kind);
       if (kind==="publishBasis") return await publishBasis(env,input);
-      if (["claim","handoff","release"].includes(kind)) return await assign(env,kind,input);
+      if (["claim","assign","handoff","release"].includes(kind)) return await assign(env,kind,input);
       if (kind==="recover") return await (await import("./managed-write.mjs")).recover(env,input);
       if (kind==="previewComposition" || kind==="applyComposition") return await migrate(env,input,kind==="previewComposition");
       const data=kind==="write"?normalized(input):input;
@@ -198,7 +230,7 @@ export function service(base) {
       return {scope,...unknown(code)};
     }
   }
-  const methods=["enroll","assignments","available","publishBasis","claim","handoff","release","write","recover",
+  const methods=["upgrade","enroll","assignments","available","publishBasis","claim","assign","handoff","release","write","recover",
     "transition","complete","createComposed","previewComposition","applyComposition","migrate"];
   return Object.fromEntries(methods.map(kind=>[kind,input=>run(kind,input)]));
 }
@@ -212,7 +244,7 @@ export function connectApi(base) {
   }
   function mutation(kind,key,options,execute) {
     if (bound()) return managed[kind]({...options,plan:key});
-    if (options?.composition) return blocked("ENROLL_REQUIRED");
+    if (options?.composition || kind==="createComposed" && options?.schemaVersion!==undefined) return blocked("ENROLL_REQUIRED");
     return execute();
   }
   async function legacyRead(doc,read) {
@@ -248,7 +280,7 @@ export function connectApi(base) {
         for (const {entry:{record:{id}}} of orderedEntries(before.entries)) {
           const evidence=input?.byPlan?input.byPlan[id]??{}:input;
           const doc=api.locate(id);
-          const choice=doc.schemaVersion===3
+          const choice=doc.schemaVersion !== 2
             ? await inspect(env,{...opts,plan:id,evidence,action:"claim"},snap,{guards})
             : await legacyRead(doc,()=>api.verifiedNext(id,evidence));
           if ((await env.registry.read(env.project)).digest!==snap.digest) return failed("STALE_SNAPSHOT");
@@ -264,7 +296,7 @@ export function connectApi(base) {
       } catch { return failed("INCOMPLETE_CATALOG"); }
     }
     const doc=key && api.locate(key);
-    if (doc?.schemaVersion===3) return {next:null,...await managed.available({...opts,plan:doc.id})};
+    if (doc && doc.schemaVersion !== 2) return {next:null,...await managed.available({...opts,plan:doc.id})};
     const read=()=>verified?api.verifiedNext(key,opts.evidence):api.next(key);
     return bound() && doc?legacyRead(doc,read):read();
   }
@@ -302,7 +334,7 @@ export function connectApi(base) {
       return await managedAcceptance(env,model.doc,model.plan,evidence);
     } catch { return unknown("ACCEPTANCE_UNAVAILABLE"); }
   }
-  return {...api,managed,acceptance,
+  return {...api,builder:builder(base),managed,acceptance,
     next:(key,options)=>selection(key,options),
     verifiedNext:(key,evidence,options)=>selection(key,{...options,evidence},true),
     eligibility:(key,stage,evidence,options)=>bound()

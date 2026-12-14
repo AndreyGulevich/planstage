@@ -66,7 +66,7 @@ interface PlanModel {
   decisions: Decision[];
 }
 export type Plan = PlanModel & Omit<Extract<ReturnType<typeof readHeader>, {schemaVersion: 2}>, "offset"> |
-  PlanModel & Omit<Extract<ReturnType<typeof readHeader>, {schemaVersion: 3}>, "offset">;
+  PlanModel & Omit<Extract<ReturnType<typeof readHeader>, {schemaVersion: 3 | 4}>, "offset">;
 
 export interface ParseResult {
   plan: Plan | null;
@@ -92,7 +92,7 @@ function validate(plan: Plan, diagnostics: Diagnostic[]) {
     if (status === "Retired") continue;
     const deps = pending.get(id)!;
     for (const dep of dependencies) {
-      if (!targets.has(dep) || deps.has(dep) || (plan.schemaVersion === 3 &&
+      if (!targets.has(dep) || deps.has(dep) || (plan.schemaVersion !== 2 &&
           plan.composition.execution.mode === "sequential" && order.get(dep)! >= order.get(id)!)) {
         diagnostics.push(diagnostic("UNKNOWN_DEPENDENCY", id));
         continue;
@@ -270,8 +270,14 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
     for (const key of ["stages", "checks"] as const)
       if (!plan[key].length && !diagnostics.some(d => d.entityId === key)) diagnostics.push(diagnostic("MISSING_SECTION", key));
   }
-  if (plan.schemaVersion === 3) {
+  if (plan.schemaVersion !== 2) {
     const stageIds = new Set(plan.stages.map(stage => stage.id));
+    const actors = plan.composition.actors;
+    if ("count" in actors && actors.assignment === "planned") {
+      const expected = new Set(plan.stages.filter(s => !["Retired","Group"].includes(s.status)).map(s=>s.id));
+      for (const stage of new Set([...expected,...Object.keys(actors.owners ?? {})]))
+        if (!expected.has(stage) || !actors.owners?.[stage]) diagnostics.push(diagnostic("INVALID_METADATA",stage));
+    }
     for (const stage of Object.keys(plan.stageFiles))
       if (!stageIds.has(stage)) diagnostics.push(diagnostic("INVALID_METADATA", stage));
   }

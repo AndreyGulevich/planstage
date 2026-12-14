@@ -1,6 +1,6 @@
 {
   "name": "planstage",
-  "version": "0.7.2",
+  "version": "0.9.2",
   "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
   "license": "MIT",
   "type": "module",
@@ -20,7 +20,7 @@
   "files": [
     "assets/planstage.svg",
     "assets/planstage.ru.svg",
-    "assets/planstage-{acceptance,benefits,delivery,evidence,lifecycle,parallel,performance,resume,review,schemas}{,.ru}.svg",
+    "assets/planstage-{acceptance,assignments,benefits,delivery,evidence,lifecycle,parallel,performance,resume,review,schemas,ui}{,.ru}.svg",
     "bin/planstage.mjs",
     "dist/index.{mjs,d.mts}",
     "dist/markdown/{parser,sections,entities,derived}.{mjs,d.mts}",
@@ -68,7 +68,10 @@
     "dist/storage/git-files.{mjs,d.mts}",
     "dist/application/{authority,stage-edit,document,transfer,migrate-composition,managed-api}.{js,d.ts}",
     "dist/application/{managed,enroll,assignments,basis,managed-write,recover,managed-transition}.{mjs,d.mts}",
-    "dist/cli/managed.{js,d.ts}"
+    "dist/cli/managed.{js,d.ts}",
+    "dist/application/builder.{mjs,d.mts}",
+    "dist/cli/{builder,ui,stages}.{mjs,d.mts}",
+    "ui/{index.html,app.js,style.css}"
   ],
   "dependencies": {
     "mdast-util-from-markdown": "2.1.0",
@@ -89,7 +92,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "npm run build && node --test --test-concurrency=4 tests/e2e/acceptance.test.mjs tests/e2e/completion.test.mjs tests/e2e/consumer-profile.test.mjs tests/e2e/context.test.mjs tests/e2e/contracts.test.mjs tests/e2e/coordination.test.mjs tests/e2e/delivery-docs.test.mjs tests/e2e/delivery-examples.test.mjs tests/e2e/directory-lifecycle.test.mjs tests/e2e/directory-write.test.mjs tests/e2e/eligibility.test.mjs tests/e2e/manifest-upgrade.test.mjs tests/e2e/next.test.mjs tests/e2e/mixed-delivery.test.mjs tests/e2e/epic-merge.test.mjs tests/e2e/epic-gitlab.test.mjs tests/e2e/strategy.test.mjs tests/e2e/strategy-format.test.mjs tests/e2e/strategy-create.test.mjs tests/e2e/profile-policy.test.mjs tests/e2e/public-api.test.mjs tests/e2e/public-upgrade.test.mjs tests/e2e/receipt.test.mjs tests/e2e/standalone.test.mjs tests/e2e/enterprise-readiness.test.mjs tests/e2e/enterprise-migration.test.mjs tests/e2e/enterprise-recovery.test.mjs tests/e2e/enterprise-boundary.test.mjs tests/e2e/enterprise-approval.test.mjs tests/e2e/enterprise-plan.test.mjs tests/e2e/enterprise-mr.test.mjs tests/e2e/managed-files.test.mjs tests/e2e/composition-01.test.mjs tests/e2e/composition-02.test.mjs tests/e2e/composition-03.test.mjs tests/e2e/composition-04.test.mjs tests/e2e/composition-05.test.mjs tests/e2e/composition-06.test.mjs tests/e2e/composition-07.test.mjs tests/e2e/composition-08.test.mjs tests/e2e/composition-09.test.mjs tests/e2e/composition-10.test.mjs tests/e2e/composition-11.test.mjs tests/e2e/composition-12.test.mjs tests/e2e/composition-13.test.mjs tests/e2e/composition-14.test.mjs tests/e2e/composition-15.test.mjs tests/e2e/composition-16.test.mjs tests/e2e/composition-17.test.mjs tests/e2e/composition-18.test.mjs tests/e2e/composition-19.test.mjs tests/e2e/composition-20.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=4 tests/e2e/acceptance.test.mjs tests/e2e/completion.test.mjs tests/e2e/consumer-profile.test.mjs tests/e2e/context.test.mjs tests/e2e/contracts.test.mjs tests/e2e/coordination.test.mjs tests/e2e/delivery-docs.test.mjs tests/e2e/delivery-examples.test.mjs tests/e2e/directory-lifecycle.test.mjs tests/e2e/directory-write.test.mjs tests/e2e/eligibility.test.mjs tests/e2e/manifest-upgrade.test.mjs tests/e2e/next.test.mjs tests/e2e/mixed-delivery.test.mjs tests/e2e/epic-merge.test.mjs tests/e2e/epic-gitlab.test.mjs tests/e2e/strategy.test.mjs tests/e2e/strategy-format.test.mjs tests/e2e/strategy-create.test.mjs tests/e2e/profile-policy.test.mjs tests/e2e/public-api.test.mjs tests/e2e/public-upgrade.test.mjs tests/e2e/receipt.test.mjs tests/e2e/standalone.test.mjs tests/e2e/enterprise-readiness.test.mjs tests/e2e/enterprise-migration.test.mjs tests/e2e/enterprise-recovery.test.mjs tests/e2e/enterprise-boundary.test.mjs tests/e2e/enterprise-approval.test.mjs tests/e2e/enterprise-plan.test.mjs tests/e2e/enterprise-mr.test.mjs tests/e2e/managed-files.test.mjs tests/e2e/composition-01.test.mjs tests/e2e/composition-02.test.mjs tests/e2e/composition-03.test.mjs tests/e2e/composition-04.test.mjs tests/e2e/composition-05.test.mjs tests/e2e/composition-06.test.mjs tests/e2e/composition-07.test.mjs tests/e2e/composition-08.test.mjs tests/e2e/composition-09.test.mjs tests/e2e/composition-10.test.mjs tests/e2e/composition-11.test.mjs tests/e2e/composition-12.test.mjs tests/e2e/composition-13.test.mjs tests/e2e/composition-14.test.mjs tests/e2e/composition-15.test.mjs tests/e2e/composition-16.test.mjs tests/e2e/composition-17.test.mjs tests/e2e/composition-18.test.mjs tests/e2e/composition-19.test.mjs tests/e2e/composition-20.test.mjs tests/e2e/v4-format.test.mjs tests/e2e/v4-upgrade.test.mjs tests/e2e/v4-assignments.test.mjs tests/e2e/builder.test.mjs tests/e2e/builder-cli.test.mjs tests/e2e/ui.test.mjs",
     "test:upgrade": "node --test tests/e2e/upgrade.test.mjs"
   },
   "author": "Krivega",

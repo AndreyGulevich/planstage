@@ -432,5 +432,5 @@ export function withSetupLock(root, prepare) {
 // При вызове из управляемой операции подготовка идёт под блокировкой копии.
 // Проверяем версию по реальному документу, включая восстановленный из журнала.
 export function assertWriteMode(root, schemaVersion) {
-  if (schemaVersion===3 && !preparation(root)) throw Error("Нужен управляемый режим");
+  if ((schemaVersion===3 || schemaVersion===4) && !preparation(root)) throw Error("Нужен управляемый режим");
 }

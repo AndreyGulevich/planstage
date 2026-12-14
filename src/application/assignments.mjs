@@ -11,11 +11,12 @@ export const stale=(state,a)=>state.bases[a.plan]?.version!==a.basis;
 export function owns(current,input) {
   return current && current.actor===input.actor && current.assignmentVersion===input.assignmentVersion;
 }
-export async function inspect(env,input,snapshot,{replace=false,guards,target}={}) {
+export async function inspect(env,input,snapshot,{replace=false,guards,target,coordinated=false}={}) {
   const {plan:id,actor}=input;
   const {state,scope,version}=snapshot, basis=state.bases[id];
   if (!basis || basis.suspended || state.phase!=="active") return unknown("NO_ACTIVE_BASIS");
   const {plan,doc}=document(env,id);
+  if(plan.schemaVersion===4 && snapshot.protocol!==2) return blocked("UPGRADE_REQUIRED");
   const own=assignment(state,input);
   const expected=replace && own && !stale(state,own)?own.localRevision:basis.revision;
   if (doc.revision!==expected || rules(env,plan)!==basis.rules) return unknown("STALE_BASIS");
@@ -33,7 +34,7 @@ export async function inspect(env,input,snapshot,{replace=false,guards,target}={
   const {verified,guard}=await decisionsFor(env.storage,env.settings,env.provider,doc,input.evidence);
   const stages=candidates.map(s=>{
     const choice=verified.get(s.id);
-    let status=admit({plan:id,stage:s.id,basis,actor,category,files:s.files,replace:replace&&s.id===input.stage},snapshot);
+    let status=admit({plan:id,stage:s.id,basis,actor,category,coordinated,files:s.files,replace:replace&&s.id===input.stage},snapshot);
     if (permissions.get(s.id).status!=="READY") status=permissions.get(s.id);
     else if (pending(state,id,s.id)) status=blocked("WRITE_IN_PROGRESS");
     else if (!choice) status=unknown("STAGE_UNKNOWN");
@@ -71,13 +72,26 @@ export function assign(env,kind,input) {
     const {state}=snap, {actor,stage,plan}=input;
     const current=assignment(state,input), key=plan+"/"+stage;
     if (pending(state,plan,stage)) return blocked("WRITE_IN_PROGRESS");
-    if (current || kind!=="claim") {
+    const policy=state.bases[plan]?.actors;
+    const coordinated=policy?.assignment==="coordinator" && kind!=="release";
+    // Обновление сохраняет владельца и резерв. Для передачи нужен handoff.
+    if (kind==="assign" && (!coordinated || current &&
+        (!stale(state,current) || current.actor!==input.to))) return blocked("INVALID_ASSIGNMENT");
+    if(kind==="handoff" && policy?.assignment==="planned") return blocked("PLANNED_OWNER");
+    if(coordinated) {
+      if(kind==="claim") return blocked("COORDINATOR_REQUIRED");
+      const allowed=await permission(env,input,"coordinator",kind,state.bases[plan].revision);
+      if(allowed.status!=="READY") return allowed;
+    }
+    if (current || !["claim","assign"].includes(kind)) {
       if (!current || input.assignmentVersion!==current.assignmentVersion) return blocked("VERSION");
-      const forced=current.actor!==actor;
-      if (forced && (kind!=="release" || typeof input.reason!=="string" || !input.reason.trim()))
-        return blocked("NOT_OWNER");
-      const allowed=await permission(env,input,forced?"coordinator":"executor",kind,current.localRevision);
-      if (allowed.status!=="READY") return allowed;
+      if(!coordinated) {
+        const forced=current.actor!==actor;
+        if (forced && (kind!=="release" || typeof input.reason!=="string" || !input.reason.trim()))
+          return blocked("NOT_OWNER");
+        const allowed=await permission(env,input,forced?"coordinator":"executor",kind,current.localRevision);
+        if (allowed.status!=="READY") return allowed;
+      }
     } else if (input.assignmentVersion!==undefined) return blocked("VERSION");
     if (kind==="release") {
       state.assignments.splice(state.assignments.indexOf(current),1);
@@ -85,9 +99,9 @@ export function assign(env,kind,input) {
         reasonDigest:input.reason?hash(input.reason):null});
       return success({assignmentVersion:current.assignmentVersion});
     }
-    const nextActor=kind==="handoff"?input.to:actor;
-    if (kind==="handoff" && (stale(state,current)||nextActor===actor)) return blocked("INVALID_HANDOFF");
-    const result=await inspect(env,{...input,actor:nextActor,action:kind==="handoff"?"receive":"claim"},snap,{replace:!!current,target:stage});
+    const nextActor=kind==="handoff" || kind==="assign"?input.to:actor;
+    if (kind==="handoff" && (stale(state,current)||nextActor===current.actor)) return blocked("INVALID_HANDOFF");
+    const result=await inspect(env,{...input,actor:nextActor,action:kind==="handoff"?"receive":"claim"},snap,{replace:!!current,target:stage,coordinated});
     if (!result.stages) return result;
     const choice=result.stages.find(s=>s.stage===stage);
     if (choice?.status!=="READY") return choice?{status:choice.status,reasons:choice.reasons}:blocked("INVALID_STAGE");
@@ -95,7 +109,7 @@ export function assign(env,kind,input) {
     if (current && kind==="handoff" && current.localRevision!==doc.revision) return blocked("SYNC_REQUIRED");
     const target="refs/heads/"+(model.strategy.epic??model.strategy.target);
     const assignmentVersion=(state.counters[key]??0)+1;
-    const entry={plan,stage,actor:nextActor,category:env.settings.composition.actors[nextActor],
+    const entry={plan,stage,actor:nextActor,category:env.settings.composition?.actors?.[nextActor]??null,
       files:state.bases[plan].stages.find(s=>s.id===stage).files,basis:state.bases[plan].version,
       localRevision:doc.revision,assignmentVersion,...position(env.root),
       target:{ref:target,sha:resolveBranch(env.root,target)}};

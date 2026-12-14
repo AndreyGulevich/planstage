@@ -58,7 +58,6 @@ export function transitionSteps(project: Project, key: string, action: Action, o
     throw Error("Проверьте команду и укажите для verify --to verifying");
   const status = destinations[action];
   function prepare(source: Source, date: string, rollback = false) {
-    const archive = project.portable ? new Set<string>() : protectedArchive(root);
     const all = catalog(project, undefined, undefined, undefined, source);
     const matches = all.filter(({ record: r }) => r.id === key || r.slug === key);
     const found = matches[0];
@@ -67,6 +66,8 @@ export function transitionSteps(project: Project, key: string, action: Action, o
     const { record, validStatus, fields } = found;
     if (!validStatus) throw Error("Проверьте каталог и статус плана");
     const { path: from, text: original, id } = record;
+    project = project.forDocument?.(original) ?? project;
+    const archive = project.portable ? new Set<string>() : protectedArchive(root);
     assertWriteMode(root,project.parse?.(original).plan?.schemaVersion);
     const split = source.read(from)?.startsWith(marker) ?? false;
     const beforeParts = split ? render(from,original) : new Map([[from,original]]);

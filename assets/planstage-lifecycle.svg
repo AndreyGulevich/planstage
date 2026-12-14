@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="452" viewBox="0 0 900 452" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">How a plan changes state</title>
-<desc id="desc">Pause and resume an active plan, then verify and close it. Handing off a stage keeps the overall plan status unchanged.</desc>
+<title id="title">From active to complete</title>
+<desc id="desc">Block a plan and resume it later. This example moves from active work to verification and closes the plan after acceptance.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,7 +15,7 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">How a plan changes state</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">From active to complete</text>
 <rect x="30" y="127" width="244" height="98" rx="17" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
 <text x="152" y="174" text-anchor="middle" font-size="27" font-weight="700" fill="#f5f7ff">In progress</text>
 <text x="152" y="208" text-anchor="middle" font-size="22" font-weight="500" fill="#c3aaff" font-family="Menlo,Consolas,monospace">active</text>
@@ -53,6 +53,6 @@
 <text x="457" y="312" text-anchor="start" font-size="24" font-weight="500" fill="#becae1">Pause with block</text>
 <text x="457" y="345" text-anchor="start" font-size="24" font-weight="600" fill="#f5f7ff">Continue with resume</text>
 <path d="M42 381H858" stroke="#344466" stroke-width="2" fill="none"/>
-<text x="450" y="424" text-anchor="middle" font-size="24" font-weight="600" fill="#c3aaff">Hand off a stage while the rest of the plan stays active.</text>
+<text x="450" y="424" text-anchor="middle" font-size="23" font-weight="600" fill="#c3aaff">Plan status and stage ownership change independently.</text>
 </g>
 </svg>

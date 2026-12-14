@@ -109,3 +109,113 @@ test("Объединение локальных реестров сохраня�
   assert.deepEqual(readFileSync(join(peer,old.path)),original);
   assert.equal(createPlanStage({root,registry:target}).locate(old.id).schemaVersion,3);
 });
+
+test("Смешанные протоколы отклоняются до остановки источников",async()=>{
+ const input=await fixture(), old=input.sources[1];
+ old.supportsV4=true;
+ const op=operation("upgrade",1);
+ op.kind="upgrade";
+ op.payload.state=(await old.read("p")).state;
+ assert.equal((await old.apply(op)).status,"READY");
+ assert.notEqual((await transfer(input)).status,"READY");
+ assert.equal((await input.sources[0].read("p")).state.phase,"active");
+});
+
+test("Объединение реестров второго протокола сохраняет формат",async()=>{
+ const input=await fixture();
+ input.target.supportsV4=true;
+ for(const source of input.sources){
+  source.supportsV4=true;
+  const op=operation("upgrade-"+source.source,1);
+  op.kind="upgrade";
+  op.payload.state=(await source.read("p")).state;
+  assert.equal((await source.apply(op)).status,"READY");
+ }
+ const result=await transfer(input);
+ assert.equal(result.status,"READY",JSON.stringify(result));
+ assert.equal((await input.target.read("p")).protocol,2);
+});
+
+test("После недоступности или смены протокола во время переноса можно выровнять версии и повторить",async()=>{
+  for (const race of [false,true]) {
+    const input=await fixture(), [a,b]=input.sources;
+    a.supportsV4=b.supportsV4=input.target.supportsV4=true;
+    async function upgrade(registry) {
+      const snap=await registry.read("p");
+      const op=operation("upgrade-"+registry.source,snap.version);
+      op.kind="upgrade";
+      op.payload.state=snap.state;
+      ready(await registry.apply(op));
+    }
+    if (race) {
+      const apply=b.apply.bind(b);
+      b.apply=async op=>{
+        if (op.kind==="transfer:drain") {
+          b.apply=apply;
+          await upgrade(b);
+        }
+        return apply(op);
+      };
+      assert.equal((await transfer(input)).status,"UNKNOWN");
+    } else {
+      await upgrade(b);
+      assert.equal((await transfer({...input,sources:[a]})).status,"UNKNOWN");
+    }
+    assert.equal((await a.read("p")).state.phase,"drain");
+    assert.deepEqual((await transfer(input)).reasons,["UNSUPPORTED_PROTOCOL"]);
+    assert.equal((await a.read("p")).state.phase,"active");
+    await upgrade(a);
+    ready(await transfer(input));
+    assert.equal((await input.target.read("p")).protocol,2);
+  }
+});
+test("Обратный переход не теряет прежнюю историю и не принимает чужую отмену",async()=>{
+  const input=await fixture(),[a,b]=input.sources;
+  a.supportsV4=b.supportsV4=input.target.supportsV4=true;
+  const previous={id:"old",target:"one",participants:["other"],manifest:{other:{version:10}}};
+  const seed=operation("previous",1);
+  seed.payload.state={...(await a.read("p")).state,transfer:previous};
+  ready(await a.apply(seed));
+  const initial=await a.read("p");
+  const upgrade=operation("up",1);
+  upgrade.kind="upgrade";
+  upgrade.payload.state=(await b.read("p")).state;
+  ready(await b.apply(upgrade));
+  assert.equal((await transfer({...input,sources:[a]})).status,"UNKNOWN");
+  const hold=await a.read("p");
+  const tamper=operation("tamper",hold.version);
+  tamper.kind="transfer:abort";
+  tamper.payload.state={...initial.state,history:[]};
+  assert.equal((await a.apply(tamper)).status,"BLOCKED");
+  await transfer({...input,operationId:"other"});
+  assert.deepEqual(await a.read("p"),hold);
+  await transfer(input);
+  assert.deepEqual((await a.read("p")).state,initial.state);
+});
+
+test("Конфликт наборов v4 отменяет остановку обоих источников до заморозки", async () => {
+  const input = await fixture();
+  input.target.supportsV4 = true;
+  const before = [];
+  for (const [i, source] of input.sources.entries()) {
+    source.supportsV4 = true;
+    const upgrade = operation("upgrade-" + source.source, 1);
+    upgrade.kind = "upgrade";
+    upgrade.payload.state = (await source.read("p")).state;
+    ready(await source.apply(upgrade));
+    const save = operation("preset-" + source.source, 2);
+    save.kind = "savePreset";
+    save.payload.state = (await source.read("p")).state;
+    save.payload.state.builderPresets = {
+      team: { key: "team", label: "team", composition: { schema: i ? "standard" : "strict" } },
+    };
+    ready(await source.apply(save));
+    before.push((await source.read("p")).state);
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual((await transfer(input)).reasons, ["CONFLICTING_HISTORY"]);
+    for (const [i, source] of input.sources.entries())
+      assert.deepEqual((await source.read("p")).state, before[i]);
+    assert.equal((await input.target.read("p")).version, 0);
+  }
+});

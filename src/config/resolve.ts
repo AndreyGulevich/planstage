@@ -75,7 +75,7 @@ function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "
 
 export const resolveConfig = (root: string, overrides?: Data, trusted?: Data) => resolveProject(root, overrides, trusted).config;
 
-export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}, files = profileFiles(root), documentSchema?: string) {
+export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}, files = profileFiles(root), documentSchema?: string, version?: number): { config: Data; profile: ReturnType<typeof resolveSchema>['profile']; portable: boolean; configRevision: ReturnType<typeof revision> | null } {
   const file = files.config;
   const raw = files.read(file);
   const local = raw === undefined ? {} : yaml(raw, file);
@@ -86,8 +86,37 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   const ownSchema = (settings: Data) => documentSchema === undefined ? settings :
     Object.fromEntries(Object.entries(settings).filter(([key]) => key !== "schema"));
   const { profile, portable } = resolveSchema(root, schema, files);
-  if (schema !== projectSchema && portable !== resolveSchema(root, projectSchema, files).portable)
-    throw new ProfileError("schema", file, "Нельзя смешивать семейства схем");
+  if (schema !== projectSchema && portable !== resolveSchema(root, projectSchema, files).portable) {
+    if (version !== 4) throw new ProfileError("schema", file, "Для смены семейства нужен формат v4");
+    // Сначала проверяем проект вместе с доверенной политикой. Меняется только профиль документа.
+    const base = resolveProject(root, overrides, trusted, files);
+    const config: Data = { ...base.config, schema };
+    const workflow: Data = { ...config.workflow as Data, ...profile.workflow };
+    const limits = config.planDelivery as {allowed:string[]; epicMerge:string[]} | undefined;
+    if (portable) {
+      workflow.delivery = limits!.allowed.some(k => k.endsWith("-mr")) ? "mr" : "commit";
+      if (workflow.delivery === "commit") config.provider = {type:"local"};
+    } else {
+      const delivery = workflow.delivery;
+      delete workflow.delivery;
+      Object.assign(workflow, {requirePlanApproval:true, requirePlanMerge:true, requireFinalAcceptance:true});
+      const git = config.git as Data;
+      config.git = {...git, base:"origin/" + String(git.target).slice(11)};
+      config.provider = {type:"gitlab"};
+      delete config.schemaVersion;
+      const epicMerge = (limits?.epicMerge ?? []).filter(k => integrations.includes(k) &&
+        (!profile.planDelivery || profile.planDelivery.epicMerge.includes(k)) &&
+        !(workflow.requireSuccessfulCI && k === "git"));
+      const allowed = (limits?.allowed ?? ["direct-" + delivery]).filter(k =>
+        enterpriseKinds.includes(k) && (!profile.planDelivery || profile.planDelivery.allowed.includes(k)) &&
+        (!k.startsWith("epic-") || epicMerge.length) &&
+        !(k.endsWith("-commit") && (workflow.requireStageMerge || workflow.requireSuccessfulCI)));
+      config.planDelivery = {allowed, epicMerge:allowed.some(k => k.startsWith("epic-")) ? epicMerge : []};
+    }
+    config.workflow = workflow;
+    if (!portable) validateEnterprise(config, file);
+    return { ...base, config, profile, portable };
+  }
   const fields = portable ? shape : enterpriseShape;
   if ((raw === undefined ? overrides.version ?? (portable ? 2 : undefined) : local.version) !== 2)
     throw new ProfileError("planDelivery.version", file, "Нужна миграция на версию 2 (migrate-delivery)");

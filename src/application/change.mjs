@@ -279,6 +279,7 @@ function checked(snapshot, key, options, storage, config, stored) {
   if (hits.length !== 1) throw Error('Проверьте ID плана: ' + hits.map((p) => p.path).join(', '));
   const plan = hits[0],
     old = [...inventory(changes.before, rules).values()].find((p) => p.id === plan.id);
+  storage = storage.forDocument?.(plan.text) ?? storage;
   assertFormat(plan.text, storage.format);
   if (stage && storage.metadata(plan.text).strategy.delivery === "commit")
     throw Error("Для этапа с поставкой коммитом MR не создаётся");

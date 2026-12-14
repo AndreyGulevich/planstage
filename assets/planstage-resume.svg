@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="433" viewBox="0 0 900 433" role="img" aria-labelledby="title desc" xml:lang="en">
-<title id="title">How to pick up a stage</title>
-<desc id="desc">For a new v3 assignment, use the same actor for next, context and claim. Only a successful claim reserves the stage. Check assignments before resuming existing work.</desc>
+<title id="title">How to claim a stage</title>
+<desc id="desc">Example for v4 self-assignment. Find a stage with next, read its context and reserve it with claim. In coordinator mode the coordinator assigns the stage.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -15,8 +15,8 @@
 <g transform="translate(49 47) scale(0.8)">
 <path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">How to pick up a stage</text>
-<text x="860" y="56" text-anchor="end" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">v3</text>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">How to claim a stage</text>
+<text x="860" y="56" text-anchor="end" font-size="24" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">v4 · self</text>
 <rect x="33" y="103" width="244" height="175" rx="16" fill="#16223e" stroke="#c3aaff" stroke-width="1.5"/>
 <text x="155" y="152" text-anchor="middle" font-size="30" font-weight="700" fill="#c3aaff" font-family="Menlo,Consolas,monospace">next</text>
 <text x="155" y="211" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">Find</text>
@@ -31,8 +31,8 @@
 <text x="745" y="152" text-anchor="middle" font-size="30" font-weight="700" fill="#62efd2" font-family="Menlo,Consolas,monospace">claim</text>
 <text x="745" y="211" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">Claim the stage</text>
 <text x="745" y="243" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">for yourself</text>
-<text x="450" y="325" text-anchor="middle" font-size="24" font-weight="600" fill="#becae1">Same actor at every step · --actor alice</text>
+<text x="450" y="325" text-anchor="middle" font-size="24" font-weight="600" fill="#becae1">Use the same ID throughout · --actor alice</text>
 <rect x="34" y="354" width="832" height="54" rx="16" fill="#133337" stroke="none" stroke-width="1.5"/>
-<text x="450" y="389" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2">Start work once claim returns READY.</text>
+<text x="450" y="389" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2">Wait for claim to return READY before starting.</text>
 </g>
 </svg>

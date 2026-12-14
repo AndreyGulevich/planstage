@@ -143,7 +143,7 @@ function proof(root: string, options: DeliveryOptions | string, final: boolean, 
   }
 }
 
-export function deliveryPosition({root,portable}: Project, strategy: PlanStrategy, final: boolean) {
+export function deliveryPosition({root,portable}: {root:string;portable?:Project["portable"] | boolean}, strategy: PlanStrategy, final: boolean) {
   const target = "refs/heads/" + (strategy.epic ?? strategy.target);
   const localSha = (ref: string): string | null => {
     try { return resolveBranch(root,ref); } catch { return null; }
@@ -354,9 +354,10 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
                                        options: DeliveryOptions | string = {},
                                        current = () => currentPlan(project.root, doc.path), final = false, operation = new Set<string>()) {
   const { root } = project;
+  project = project.forDocument?.(doc.text) ?? project;
   const resolved = project.resolveDocument?.(doc.text);
   const model = resolved?.header ?? readHeader(doc.text,project.format,project.profile?.id ?? project.portable?.profile.id);
-  if (model.schemaVersion===3 && (!resolved?.policy || resolved.parsed.diagnostics.length))
+  if (model.schemaVersion !== 2 && (!resolved?.policy || resolved.parsed.diagnostics.length))
     throw Error("Проверьте действующие правила и определения плана");
   const { strategy } = model;
   config = resolved?.policy ?? project.policy(model);
@@ -388,7 +389,7 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
     !bundle.records?.some(item=>item?.plan===r.plan && item.stage===r.stage && item.check===r.check && item.revision===r.revision)));
   const agentInput = usesAgent ? cleanInput(root,operation) : undefined;
   const guardLocal = () => {
-    if (model.schemaVersion===3 && project.resolveDocument?.(doc.text).parsed.diagnostics.length)
+    if (model.schemaVersion !== 2 && project.resolveDocument?.(doc.text).parsed.diagnostics.length)
       throw Error("Изменились определения плана");
     if (agentInput && agentInput.index !== cleanInput(root,operation).index)
       throw Error("Изменился индекс Git");

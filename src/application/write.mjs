@@ -91,6 +91,7 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
     throw Error('Укажите вид карточки или раздел');
   const dry = Boolean(options.dryRun || options['dry-run']);
   function editPlan(plan, input) {
+    storage = storage.forDocument?.(plan.text) ?? storage;
     const resolved = storage.resolveDocument?.(plan.text);
     assertWriteMode(storage.root,resolved?.header.schemaVersion);
     const profile = storage.portable && (resolved?.profile ?? storage.portable.profile);
@@ -108,7 +109,7 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
       ? edit(plan, entity, id, input, storage.stage, strategy.delivery === "commit")
       : { text: section(plan.text, key, input, profile) };
     const text = profile ? patch.text : rebuild(patch.text, !entity, storage);
-    if (resolved?.header.schemaVersion===3) {
+    if (resolved && resolved.header.schemaVersion !== 2) {
       const updated=storage.resolveDocument(text);
       if (!updated.policy || !updated.parsed.plan) throw Error("Проверьте правила плана");
     } else assertFormat(text, storage.format, profile?.id);

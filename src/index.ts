@@ -1,3 +1,4 @@
+export { migrationReport } from "./application/builder.mjs";
 import { connectApi } from "./application/managed.mjs";
 import type { ManagedApi, ActorOptions, Selection } from "./application/managed-api.js";
 export type * from "./application/managed-api.js";
@@ -32,10 +33,10 @@ import type { Source } from "./storage/catalog.js";
 import { roots } from "./config/roots.mjs";
 import { profileFiles } from "./storage/profiles.mjs";
 import { resolveConfig, resolveProject } from "./config/resolve.js";
-import { loadSchema, type Language, type Data } from "./schemas/registry.js";
+import { loadSchema, record, type Language, type Data } from "./schemas/registry.js";
 import { renderPlan, type PlanInput } from "./schemas/document.js";
 import { resolveComposition as composeDocument, resolveDocument, tryParseDocument } from "./application/document.js";
-import type { Composition } from "./core/composition.js";
+import { checkComposition, type Composition } from "./core/composition.js";
 
 export * from "./index.mjs";
 export * from "./core/model.js";
@@ -61,7 +62,7 @@ export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
 );
 export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").planRecord>,"text"|"title"> & {
   schema?: string;
-  schemaVersion?: 2 | 3;
+  schemaVersion?: 2 | 3 | 4;
   strategy?: PlanStrategy;
   deliveryPolicy?: ReturnType<typeof import("./core/strategy.js").deliveryPolicy>;
   planDelivery?: import("./core/strategy.js").DeliveryLimits;
@@ -69,7 +70,8 @@ export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").
 };
 export interface CreateOptions extends StrategyInput {
   name: string; slug: string; issue: string; base?: string; scope?: string; dryRun?: boolean;
-  composition?: Data; stageFiles?: StageFiles; sections?: Record<string, string>;
+  passport?: {owner?:string;participants?:string;reviewDate?:string};
+  schemaVersion?: 3 | 4; composition?: Data; stageFiles?: StageFiles; sections?: Record<string, string>;
 }
 export type WriteOptions = { revision: string; dryRun?: boolean } & (
   { section: string; entity?: never; id?: never } | { entity: string; id?: string; section?: never }
@@ -103,6 +105,7 @@ export function createPlanStage(options: PlanStageOptions) {
   return connectApi({root:storage.root,storage,api,settings,provider:options.provider,
     authority:options.authority,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"next"|"verifiedNext"|"eligibility"|"verifiedContext"> & {
       managed: ManagedApi;
+      builder: import("./application/managed-api.js").Builder;
       next(key:string,options?:ActorOptions):Promise<Selection>;
       verifiedNext(key?:string,evidence?:Parameters<Raw["verifiedNext"]>[1],options?:ActorOptions):ReturnType<Raw["verifiedNext"]>;
       eligibility(key:string,stage:string,evidence?:Parameters<Raw["eligibility"]>[2],options?:ActorOptions):ReturnType<Raw["eligibility"]>;
@@ -120,9 +123,18 @@ function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: Pla
   const limits = structuredClone(trusted ?? {});
   const overrides = structuredClone(config);
   const resolveText = (text: string) => resolveDocument(root, text, limits, undefined, overrides);
-  const resolveComposition = (input: Data | Composition) => composeDocument(root, { ...input }, limits, overrides);
+  const resolveComposition = (input: Data | Composition) => {
+    const fields: Data = { ...input };
+    // У готовой композиции версия хранится в заголовке документа.
+    // Частичные параметры по-прежнему требуют явного выбора v4.
+    if (!Object.hasOwn(fields,"schemaVersion") && record(fields.actors) && "count" in fields.actors) {
+      checkComposition(fields,true);
+      fields.schemaVersion = 4;
+    }
+    return composeDocument(root, fields, limits, overrides);
+  };
   const policy = (plan: Pick<Plan, "schemaVersion" | "strategy"> | Plan) => {
-    if (plan.schemaVersion === 3 && "source" in plan) {
+    if (plan.schemaVersion !== 2 && "source" in plan) {
       const current = resolveText(plan.source);
       if (!current.policy)
         throw new PlanFormatError(current.parsed.diagnostics.some(d => d.code === "DEFINITIONS_CHANGED")
@@ -137,7 +149,8 @@ function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: Pla
   const render = (input: PlanInput | (Omit<PlanInput, "strategy"> & { composition: Data | Composition; stageFiles?: StageFiles }), lang = language) => {
     if ("composition" in input) {
       const { profile, definitionsSha256, composition } = resolveComposition(input.composition);
-      return renderPlan(profile, {...input, composition, definitionsSha256}, lang);
+      const language = profile.family === "enterprise" && "count" in composition.actors ? "ru" : lang;
+      return renderPlan(profile, {...input, composition, definitionsSha256}, language);
     }
     const strategy = input.strategy === undefined ? resolve({}) : input.strategy;
     verifyStrategy(strategy);
@@ -154,13 +167,13 @@ function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: Pla
     if (prior && portable !== prior.portable) throw Error("Смена формата требует verify-delivery-boundary");
     const header = (text: string) => {
       const selector = readSelector(text);
-      if (!prior && selector.schemaVersion === 3 && !overrides) throw new PlanFormatError("INVALID_COMPOSITION");
+      if (!prior && selector.schemaVersion !== 2 && !overrides) throw new PlanFormatError("INVALID_COMPOSITION");
       const historicalOverrides = !prior && selector.schemaVersion === 2 ? settings : overrides;
       const document = resolveDocument(root, text, limits, source, historicalOverrides);
       const invalid = document.parsed.diagnostics.find(d =>
         ["DEFINITIONS_CHANGED","INVALID_COMPOSITION","INVALID_METADATA"].includes(d.code));
-      if (invalid && document.header.schemaVersion === 3) throw new PlanFormatError(invalid.code);
-      return { ...document.header, schema:document.profile.id };
+      if (invalid && document.header.schemaVersion !== 2) throw new PlanFormatError(invalid.code);
+      return { ...document.header, schema:document.profile.id, family:document.profile.family };
     };
     const historicalConfig = prior?.config ?? settings;
     return Object.assign(header, { owners: roots(root,historicalConfig, () => undefined).owners, config:historicalConfig });

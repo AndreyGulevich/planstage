@@ -7,12 +7,14 @@ import { parseOptions } from "./plans.mjs";
 const actor = "--actor NAME --operation-id ID";
 const stage = "ID --stage ST " + actor;
 const version = " --assignment-version N";
-const select = "[--preset ID] [--schema ID] [--type ID] [--composition JSON] [--stage-files JSON]";
+const select = "[--schema-version 4] [--preset ID] [--schema ID] [--type ID] [--composition JSON] [--stage-files JSON]";
 const evidence = " [--file FILE] [--project HTTPS_URL]";
 const revision = "ID --revision SHA256 " + actor;
 const preview = " (--dry-run | --digest SHA256)";
 const move = revision + " --reason TEXT [--dry-run]";
 const specs: Record<string,string> = {
+  "upgrade-registry":actor + preview,
+  assign:stage+" --to NAME [--assignment-version N]" + evidence,
   enroll: "--mode declared|verified [--project ID] " + actor + preview,
   available: "ID [--actor NAME]" + evidence,
   assignments: "[ID]",
@@ -37,7 +39,7 @@ const shared = new Set(["create","write","block","resume","cancel","verify","com
 
 export function managedCommand(root:string, op:string, args:string[]) {
   if (!Object.hasOwn(specs,op)) return false;
-  if (!shared.has(op) || args.some(s=>/^--(actor|operation-id|preset|schema|type|composition|stage-files|sections|assignment-version)(=|$)/.test(s)))
+  if (!shared.has(op) || args.some(s=>/^--(actor|operation-id|schema-version|preset|schema|type|composition|stage-files|sections|assignment-version)(=|$)/.test(s)))
     return true;
   try { return !!readBinding(root); }
   catch { return true; }
@@ -55,7 +57,7 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
   if (args.length===1 && ["--help","-h"].includes(args[0]!)) return {help:usage(op)};
   const {values:v,positionals} = parseOptions(args,specs[op]);
   const [plan,section] = positionals;
-  const count = ["enroll","create"].includes(op) || op==="assignments" && !plan ? 0 :
+  const count = ["enroll","create","upgrade-registry"].includes(op) || op==="assignments" && !plan ? 0 :
     op==="write" && !v.entity ? 2 : 1;
   const dryRun = v["dry-run"];
   const query = op==="assignments" || op==="available";
@@ -93,6 +95,11 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
       input.composition[key] = v[key];
       delete input[key];
     }
+    if(v["schema-version"]){
+      if(v["schema-version"]!=="4" || "schemaVersion" in input.composition) throw Error(usage(op));
+      input.composition.schemaVersion=4;
+      delete input["schema-version"];
+    }
     if (v.sections) input.sections = object(v.sections);
     if (v["stage-files"]) input.stageFiles = object(v["stage-files"]);
     delete input["stage-files"];
@@ -100,6 +107,11 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
   switch (op) {
     case "assignments": return m.assignments(input);
     case "available": return m.available(input);
+    case "upgrade-registry": return m.upgrade(input);
+    case "assign":
+      required("stage","to");
+      if(!validActor(v.to))throw Error(usage(op));
+      return m.assign(input);
     case "enroll":
       if (!["verified","declared"].includes(v.mode)) throw Error(usage(op));
       return m.enroll(input);

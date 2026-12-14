@@ -1,4 +1,4 @@
-# Upgrading to the 0.7.2 candidate
+# Upgrading to the 0.9.2 candidate
 
 **Breaking change for 0.6.1.** Read [From 0.6.1](#from-061) before running any updates. Keep the old executable available until verification is complete.
 
@@ -8,7 +8,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.7.2.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.9.2.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -18,7 +18,7 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.7.2`. In the same shell, run the following commands
+Confirm that the version is `0.9.2`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Before enrollment
@@ -41,7 +41,7 @@ and clone bindings with your backup. Restoring Markdown alone cannot undo a migr
 
 ## Catalog migration
 
-Before optional [v3 enrollment](coordination.md), PlanStage 0.7.2 requires `version: 2` in project settings and `schemaVersion: 2` with
+Before optional [v3 enrollment](coordination.md), PlanStage 0.9.2 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -190,7 +190,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.7.2 separately](#install-the-candidate) as `PF`.
+and [install 0.9.2 separately](#install-the-candidate) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were
@@ -386,3 +386,39 @@ Restore each saved installation with its exact manifests, managed files, lockfil
 adapter and CI rules before switching executables. Check absent files are still absent.
 Compare hashes and the index, run doctor and repeat both baseline cases. Resolve
 subsequent edits manually. Do not point 0.1.0 at a newer manifest.
+
+## Registry protocol 2
+
+Run `planstage migration-report --json` first. Review each reported path and action.
+Existing v2 and v3 plans can stay in their current format. Upgrade every writer
+before enabling v4. Finish open operations and release assignments first.
+For a new local project, follow [enrollment](coordination.md) before upgrading.
+In declared mode, actor IDs are self-declared. Use a trusted authority for verified identities.
+
+```sh
+planstage upgrade-registry --actor alice --dry-run --json
+planstage upgrade-registry --actor alice --digest "$DIGEST" --operation-id upgrade-1 --json
+```
+
+Set DIGEST to the reviewed preview digest. Repeat the preview if the registry changes.
+The local adapter saves the previous snapshot beside snapshot.json as
+`snapshot.json.<digest>.backup` under the Git common directory. For rollback
+before any further writes, stop all clients and restore that backup as snapshot.json.
+After subsequent writes, reconcile them before restoring a consistent project and registry backup.
+External adapters must implement the protocol transition, advertise `supportsV4: true`
+and provide their own recovery procedure.
+
+For an unassigned v3 plan, preview with
+`planstage migrate-composition ID --revision SHA256 --actor alice --schema-version 4 --dry-run --json`.
+Review the removal of category restrictions and the executor count. To apply, replace
+`--dry-run` with `--digest "$DIGEST" --operation-id migrate-1` using this preview.
+For v2, complete the existing v2 to v3 migration first. Upgrade alone preserves v3 rules.
+
+Use `planstage builder preview --json < input.json` with the same draft as
+`api.builder.preview(input)`. To confirm, add the returned digest and a unique
+operationId to that draft and pass it to `planstage builder create --json` on stdin.
+For coordinator assignment use
+`planstage assign ID --stage ST-01 --actor alice --to bob --operation-id assign-1`.
+After republishing the basis, refresh a stale assignment with the same owner,
+a new operation ID and `--assignment-version N` from `planstage assignments ID --json`.
+The stage remains reserved throughout the update. Use `handoff` to change the owner.

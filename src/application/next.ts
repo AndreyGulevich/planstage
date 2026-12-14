@@ -23,7 +23,7 @@ function parseEvidence(raw: string): DeliveryOptions | CatalogEvidence {
 
 function document({record}: Entry) {
   if (!record.feature || !record.id) throw Error("Нужен паспорт плана функции");
-  if (readSelector(record.text).schemaVersion===3) throw Error("Выберите исполнителя в подключённом проекте");
+  if (readSelector(record.text).schemaVersion!==2) throw Error("Выберите исполнителя в подключённом проекте");
   return {...record,id:record.id,revision:revision(record.text) as string};
 }
 
@@ -137,17 +137,18 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
     const links=plan.links.filter(l=>l.stage===stage);
     const checks=report.steps.find(s=>s.id===stage)?.checks??[];
     const requirements=plan.requirements.filter(r=>links.some(l=>l.requirement===r.id));
-    const card = project.portable && cards(doc.text, true);
+    const selected = project.forDocument?.(doc.text) ?? project;
+    const card = selected.portable && cards(doc.text, true);
     function detail(entity: Entity) {
       const { start, end } = card ? card(entity) : entity;
       const body = doc.text.slice(start, end).trimEnd();
       const row = start === entity.start ? "" : doc.text.slice(entity.start, entity.end) + "\n\n";
       return { ...entity, text: row + body };
     }
-    const details=project.portable ? {
+    const details=selected.portable ? {
       requirements:requirements.map(detail),checks:plan.checks.filter(c=>checks.includes(c.id)).map(detail),links,
       missing:[...(!requirements.length?["requirements"]:[]),...(!checks.length?["checks"]:[])],
-    } : relatedStage(project,doc,stage,{revision:choice.revision});
+    } : relatedStage(selected,doc,stage,{revision:choice.revision});
     return {...details,...choice,goal:plan.sections.goal,scope:plan.sections.scope??plan.sections.summary,
       step:plan.stages.find(s=>s.id===stage)};
   }

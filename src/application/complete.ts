@@ -75,6 +75,7 @@ function receiptPath(project: Project, scope: string, id: string, revision: stri
 
 export function receipt(project: Project, doc: Inputs[3] & { scope:string; status:string },
                         { revision = doc.revision }: { revision?: string } = {}) {
+  project = project.forDocument?.(doc.text) ?? project;
   const { id, scope, revision:currentRevision } = doc;
   if (doc.status !== "completed") throw Error("План не завершён");
   const path = receiptPath(project,scope,id,revision);
@@ -109,6 +110,7 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     return { ...record, id:key, revision:expected };
   }
   const doc = original();
+  project = project.forDocument?.(doc.text) ?? project;
   assertWriteMode(root,project.parse?.(doc.text).plan?.schemaVersion);
   // Сеть используется только между двумя короткими секциями под блокировкой.
   const paths = new Set<string>();

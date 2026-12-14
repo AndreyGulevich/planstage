@@ -1,11 +1,12 @@
+import type { Composition } from "./composition.js";
 import type { Status } from "./delivery.js";
 export interface Reservation {
   actor:string; plan:string; stage:string; files:string[];
 }
 export interface AdmissionInput extends Reservation {
   category:"human"|"agent";
-  basis:{mode:string;maxParallel:number;actors:string;stages:{id:string;status:string}[]};
-  replace?:boolean;
+  basis:{mode:string;maxParallel:number;actors:string | Extract<Composition["actors"],{count:string}>;stages:{id:string;status:string}[]};
+  replace?:boolean; coordinated?:boolean;
 }
 export function normalizePaths(paths:string[]) {
   if (!Array.isArray(paths)) throw Error("stageFiles");
@@ -23,11 +24,18 @@ export function admit(input: AdmissionInput, snapshot:{state:{assignments:Reserv
   const own = peers.filter(a=>a.plan===plan);
   const remaining = Math.max(0,basis.maxParallel-own.length);
   const result = (status: Status,...reasons:string[])=>({status,reasons,remaining});
-  if (!["human","agent"].includes(category)) return result("UNKNOWN","ACTOR_UNKNOWN");
-  if (basis.actors!=="mixed" && category !== (basis.actors==="multi-agent"?"agent":basis.actors))
-    return result("BLOCKED","ACTOR_CATEGORY");
-  if (["human","agent"].includes(basis.actors) && own.some(a=>a.actor!==actor))
-    return result("BLOCKED","SINGLE_ACTOR");
+  if (typeof basis.actors==="object") {
+    const {count,assignment,owners}=basis.actors;
+    if (assignment==="coordinator" && !input.coordinated) return result("BLOCKED","COORDINATOR_REQUIRED");
+    if (assignment==="planned" && owners?.[stage]!==actor) return result("BLOCKED","PLANNED_OWNER");
+    if (count==="single" && own.some(a=>a.actor!==actor)) return result("BLOCKED","SINGLE_ACTOR");
+  } else {
+    if (!["human","agent"].includes(category)) return result("UNKNOWN","ACTOR_UNKNOWN");
+    if (basis.actors!=="mixed" && category !== (basis.actors==="multi-agent"?"agent":basis.actors))
+      return result("BLOCKED","ACTOR_CATEGORY");
+    if (["human","agent"].includes(basis.actors) && own.some(a=>a.actor!==actor))
+      return result("BLOCKED","SINGLE_ACTOR");
+  }
   if (own.some(a=>a.stage===stage)) return result("BLOCKED","OCCUPIED");
   if (!remaining) return result("BLOCKED","LIMIT");
   if (basis.mode==="sequential" &&

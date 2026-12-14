@@ -155,7 +155,7 @@ export function workspace(storage: Storage, { base }: { base?: string } = {},
   const current = profile && ((text: string) => {
     const doc = storage.resolveDocument?.(text);
     if (!doc) return readHeader(text, storage.format, profile.id);
-    if (doc.header.schemaVersion !== 3) return;
+    if (doc.header.schemaVersion === 2) return;
     const invalid = doc.parsed.diagnostics.find(d =>
       ["INVALID_COMPOSITION", "DEFINITIONS_CHANGED", "INVALID_METADATA"].includes(d.code));
     if (invalid) throw new PlanFormatError(invalid.code);

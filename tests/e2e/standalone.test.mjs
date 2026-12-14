@@ -343,3 +343,12 @@ test("Установленный архив ведёт четыре плана E
   const completed=await demonstrate({root,git,library:await installed()});
   assert.equal(completed.length,4);
 });
+
+test("Установленный архив 0.9.2 содержит автономный конструктор и обе точки входа",()=>{
+  assert.equal(manifest.version,"0.9.2");
+  for(const path of ["ui/index.html","ui/app.js","ui/style.css","dist/cli/ui.mjs","dist/cli/stages.mjs","dist/application/builder.mjs"])
+    assert.ok(manifest.files.some(f=>f.path===path),path);
+  const {run}=project("lightweight","local");
+  assert.ok(run(["catalog"]).schemas.includes("lightweight"));
+  assert.match(run(["--help"]).help,/planstage ui/);
+});

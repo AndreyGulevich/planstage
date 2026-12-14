@@ -63,8 +63,14 @@ export async function runPlan(root, op, args) {
     throw Error(usage(op));
   const provider = values.project && createGitlabProvider({ project: values.project });
   const api = createPlanStage({ root, provider });
-  if (api.profile.family !== "enterprise" && legacy.has(op))
-    throw Error(op + " требует профиля enterprise. Для переносимых схем используйте graph и delivery.");
+  if (legacy.has(op)) {
+    const historical = values.head ?? values.ref ?? values.to;
+    const profile = historical
+      ? api.snapshotPlans(historical).plans.find(p => p.id === key || p.slug === key)
+      : api.resolveDocument(api.locate(key).text).profile;
+    if (profile?.family !== "enterprise")
+      throw Error(op + " требует профиля enterprise. Для переносимых схем используйте graph и delivery.");
+  }
   switch (op) {
     case "next":
       if (values.verified) return api.verifiedNext(key,values.file,{actor:values.actor});

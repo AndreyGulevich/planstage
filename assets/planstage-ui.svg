@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="538" viewBox="0 0 900 538" role="img" aria-labelledby="title desc" xml:lang="en">
+<title id="title">Build a plan in the browser</title>
+<desc id="desc">Illustration of the local Web UI. The API and interface stages depend on the same contract. Switch between the graph and YAML. The actual controls are in Russian.</desc>
+<defs>
+  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
+    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
+  </radialGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
+  </pattern>
+</defs>
+<rect width="900" height="538" rx="24" fill="url(#sky)"/>
+<rect width="900" height="538" rx="24" fill="url(#grid)"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(49 47) scale(0.8)">
+<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
+</g>
+<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Build a plan in the browser</text>
+<text x="862" y="56" text-anchor="end" font-size="22" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">planstage ui</text>
+<rect x="27" y="89" width="846" height="422" rx="18" fill="#f4f5fb" stroke="#c5c6e8" stroke-width="1.5"/>
+<path d="M28 151H872" stroke="#d6dbed" stroke-width="1.5" fill="none"/>
+<path d="M51 118l16 8 16-8v6l-16 8-16-8zM51 127l16 8 16-8v6l-16 8-16-8zM51 115l16-8 16 8-16 8z" stroke="#6244e3" stroke-width="1" fill="#6244e3"/>
+<text x="94" y="129" text-anchor="start" font-size="25" font-weight="700" fill="#1b1e3c">PlanStage</text>
+<text x="341" y="128" text-anchor="middle" font-size="21" font-weight="600" fill="#6244e3">Builder</text>
+<path d="M269 150H413" stroke="#6244e3" stroke-width="4" fill="none"/>
+<text x="505" y="128" text-anchor="middle" font-size="21" font-weight="600" fill="#545a77">Catalog</text>
+<text x="650" y="128" text-anchor="middle" font-size="21" font-weight="600" fill="#545a77">Migration</text>
+<rect x="730" y="103" width="127" height="35" rx="15" fill="#e1f6ee" stroke="none" stroke-width="1.5"/>
+<circle cx="750" cy="121" r="5" fill="#0a8165"/>
+<text x="802" y="128" text-anchor="middle" font-size="18" font-weight="600" fill="#13634f">Local</text>
+<rect x="45" y="170" width="325" height="321" rx="14" fill="#ffffff" stroke="#dce0f2" stroke-width="1.5"/>
+<text x="65" y="209" text-anchor="start" font-size="25" font-weight="700" fill="#1b1e3c">Catalog search</text>
+<text x="65" y="246" text-anchor="start" font-size="19" font-weight="600" fill="#596182">Schema</text>
+<rect x="64" y="258" width="125" height="43" rx="9" fill="#f0ecff" stroke="#6244e3" stroke-width="1.5"/>
+<text x="126" y="287" text-anchor="middle" font-size="22" font-weight="600" fill="#6244e3">Strict</text>
+<text x="64" y="342" text-anchor="start" font-size="21" font-weight="700" fill="#1b1e3c">Stages and checks</text>
+<rect x="64" y="427" width="285" height="45" rx="10" fill="#6244e3" stroke="none" stroke-width="1.5"/>
+<text x="206" y="457" text-anchor="middle" font-size="22" font-weight="600" fill="#fff">Preview changes</text>
+<rect x="389" y="170" width="466" height="321" rx="14" fill="#1c1e39" stroke="none" stroke-width="1.5"/>
+<rect x="389" y="230" width="466" height="260" rx="14" fill="url(#grid)" stroke="none" stroke-width="1.5"/>
+<text x="408" y="209" text-anchor="start" font-size="23" font-weight="700" fill="#f5f7ff">Preview</text>
+<rect x="649" y="182" width="89" height="36" rx="9" fill="#444767" stroke="none" stroke-width="1.5"/>
+<text x="693" y="207" text-anchor="middle" font-size="19" font-weight="600" fill="#f5f7ff">Graph</text>
+<text x="793" y="207" text-anchor="middle" font-size="19" font-weight="600" fill="#becae1">YAML</text>
+<path d="M389 229H855" stroke="#363955" stroke-width="2" fill="none"/>
+<path d="M621 325C621 360 509 339 509 383M621 325C621 360 735 339 735 383" stroke="#a499ff" stroke-width="3" fill="none"/>
+<rect x="521" y="250" width="200" height="76" rx="12" fill="#303352" stroke="#686b93" stroke-width="1.5"/>
+<text x="537" y="280" text-anchor="start" font-size="19" font-weight="600" fill="#c3aaff">ST-01 · alice</text>
+<text x="537" y="310" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Contract</text>
+<rect x="409" y="383" width="200" height="76" rx="12" fill="#303352" stroke="#686b93" stroke-width="1.5"/>
+<text x="425" y="413" text-anchor="start" font-size="19" font-weight="600" fill="#79c7ff">ST-02 · alice</text>
+<text x="425" y="443" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">API</text>
+<rect x="635" y="383" width="200" height="76" rx="12" fill="#303352" stroke="#686b93" stroke-width="1.5"/>
+<text x="651" y="413" text-anchor="start" font-size="19" font-weight="600" fill="#ffca79">ST-03 · bob</text>
+<text x="651" y="443" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Interface</text>
+<text x="65" y="377" text-anchor="start" font-size="21" font-weight="500" fill="#545a77">3 stages · 2 owners</text>
+<text x="65" y="406" text-anchor="start" font-size="20" font-weight="600" fill="#6244e3">Parallel</text>
+</g>
+</svg>
