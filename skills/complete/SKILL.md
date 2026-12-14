@@ -26,6 +26,19 @@ Match every required check, delivery, approval and CI result to the correct revi
 
 Check `git status --short`, `git diff` and `git diff --cached` separately. With ordinary records, a matching preview digest can coexist with unrelated edits in the working tree or index. Confirm that the checks cover the recorded commits.
 
+## Enrolled projects (registered v2 and v3)
+
+Use the full ID, current REV and authorized ACTOR. For v3 confirm the current basis and resolve active assignments before closure. Use the API when an external registry or authority is required. With local CLI access retain the same provider flags as above. For local or manual delivery omit --project.
+
+```sh
+planstage complete ID --actor ACTOR --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --dry-run --json
+planstage complete ID --actor ACTOR --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --digest DIGEST --operation-id OP --json
+```
+
+Review the READY preview, files and links before applying with authorization. Use its previewDigest as DIGEST and a fresh project-wide OP. Require READY and exit code 0, then read `receipt ID --json` and run `doctor --json`. For a lost reply repeat identical inputs and OP. For an open operation stop the previous writer, preserve the journal and use `planstage recover ID --actor ACTOR --operation-id OP --json` in the original worktree. Check applied and the resulting files. Stop on uncertainty. Do not follow the unenrolled procedure below.
+
+## Projects without enrollment
+
 Read the current revision from the plan. Set REV and REASON, then preview.
 
 ```sh
@@ -41,5 +54,7 @@ planstage doctor --json
 ```
 
 Require exit code 0 and READY before reading the receipt. Stop on a stale preview and review fresh evidence. After an interruption preserve the journal and lock. Have the owner exclude concurrent access, check the worktree Git directory and confirm the PID exited before moving the unchanged lock to a backup. Never move a live or unknown lock. Resume with the original apply arguments. Preserve conflicting edits. Report historical limits and remaining risks. Do not publish or merge as part of closure.
+
+## Both modes
 
 For enterprise check both GitLab branch tips and the plan MR even for commit delivery. Keep the receipt and index changes together for the closure MR. Never reuse a digest after a change of approvals, CI or branch tips.

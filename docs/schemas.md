@@ -156,7 +156,7 @@ requires a separate migration because its directories and document format differ
   `required`. For inherited sections, specify only the changes. You cannot remove a required section
   or make it optional. Extend `lightweight` if you only need the four core sections.
   Keep the `{#id}` anchor on each level-two Markdown heading so PlanStage can find the section.
-- The only optional top-level field is `workflow`. Rules accept only `true`.
+- The optional `workflow` rules accept only `true`. Enterprise descendants can also restrict delivery through the top-level `planDelivery` field.
   Initialization already enables `requireFinalAcceptance`. Both `requireStageMerge` and
   `requireSuccessfulCI` require MR or PR delivery. On portable schemas, `requirePlanApproval` or
   `requirePlanMerge` leave stage eligibility `UNKNOWN`. See [plan review](plan-delivery.md#review-the-plan-first).
@@ -232,4 +232,4 @@ Portable projects can mix `lightweight`, `standard`, `strict` and their permitte
 
 To require independent stage review and manual acceptance for one plan, use `--composition '{"review":{"stage":"required","independent":true},"acceptance":{"manual":"required"}}'`. The corresponding check returns `UNKNOWN` without [trusted attestations](coordination.md#доверие-и-восстановление).
 
-When enrolling an existing project, stop writes from older clients and check the v2 inventory before applying `enroll`. Registered v2 plans retain their workflow until explicitly migrated. Restoring old Markdown after migration cannot restore a registry exemption.
+When enrolling an existing project, stop writes from older clients and check [the inventory for every status](migration.md#before-enrollment) with `list --status`. The enrollment preview reports only the count. Registered v2 plans keep their eligibility rules until migration. Once enrolled, writes require the full plan ID, `--actor` and, on apply, `--operation-id`. Restoring old Markdown after migration cannot restore a registry exemption.

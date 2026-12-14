@@ -35,7 +35,7 @@ const object = value => value !== null && typeof value === "object" && !Array.is
 const error = (code, message) => ({ error: { code, message } });
 const invalid = () => error(-32602, "Проверьте параметры запроса");
 let state = "start";
-function handle({ method, params = {} }) {
+async function handle({ method, params = {} }) {
   if (!object(params)) return invalid();
   if (method === "ping") return { result: {} };
   if (method === "initialize" && state === "start") {
@@ -54,14 +54,14 @@ function handle({ method, params = {} }) {
         !new RegExp(schema.properties[k].pattern).test(v)) return invalid();
   }
   try {
-    const data = read(params.name, args);
+    const data = await read(params.name, args);
     return { result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } };
   } catch {
     return { result: { isError: true, content: [{ type: "text", text: "Не удалось прочитать данные проекта. Повторите чтение." }] } };
   }
 }
 
-function rpc(line) {
+async function rpc(line) {
   let request;
   try { request = JSON.parse(line); } catch { return { id: null, ...error(-32700, "Некорректный JSON") }; }
   if (request?.jsonrpc !== "2.0" || typeof request.method !== "string")
@@ -71,9 +71,9 @@ function rpc(line) {
     return;
   }
   if (!["string", "number"].includes(typeof request.id)) return { id: null, ...invalid() };
-  return { id: request.id, ...handle(request) };
+  return { id: request.id, ...await handle(request) };
 }
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-  const reply = rpc(line);
+  const reply = await rpc(line);
   if (reply) console.log(JSON.stringify({ jsonrpc: "2.0", ...reply }));
 }

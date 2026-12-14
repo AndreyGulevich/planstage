@@ -14,7 +14,7 @@ const retry = {actor:"alice",operationId:edit.operationId};
 
 // Оба адаптера остаются в родительском процессе, рабочая копия — в дочернем.
 // Канал сообщений позволяет остановить писателя строго до ответа хранилища.
-async function interrupt({root,registry},point) {
+async function interrupt({root,registry},point,onRename) {
   const child = spawn(process.execPath, ["--input-type=module","-e",`
     import { once } from "node:events";
     import { readFileSync } from "node:fs";
@@ -23,6 +23,21 @@ async function interrupt({root,registry},point) {
     const prepare = async () => (${JSON.stringify(await prepare(root,edit)())});
     import { writeManaged } from "./dist/application/managed-write.mjs";
     const root = process.argv[1];
+    if (process.argv[2] === "rename") {
+      const {default:fs} = await import("node:fs");
+      const {syncBuiltinESMExports} = await import("node:module");
+      const rename = fs.renameSync;
+      fs.renameSync = (from,to) => {
+        if (to === join(root,"plan")) {
+          // Последняя проверка уже прошла. Родитель проверит реестр и остановит процесс.
+          process.send({method:"rename"});
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,9000);
+          throw Error("Не получена остановка перед заменой");
+        }
+        return rename(from,to);
+      };
+      syncBuiltinESMExports();
+    }
     const request = async (method,arg) => {
       process.send({method,arg});
       return (await once(process,"message"))[0];
@@ -38,7 +53,14 @@ async function interrupt({root,registry},point) {
   let error = "";
   child.stderr.on("data",chunk => error += chunk);
   const completed = once(child,"exit");
+  let checked, failure;
   child.on("message",async ({method,arg}) => {
+    if (method === "rename") {
+      try { await onRename(); checked = true; }
+      catch (err) { failure = err; }
+      finally { child.kill("SIGKILL"); }
+      return;
+    }
     const closing = method === "apply" && arg.kind === "write";
     if (closing && point === "after") return child.kill("SIGKILL");
     const result = await registry[method](arg);
@@ -47,10 +69,29 @@ async function interrupt({root,registry},point) {
     child.send(result);
   });
   const [,signal] = await completed;
+  if (point === "rename") {
+    if (failure) throw failure;
+    assert.ok(checked,error);
+  }
   assert.equal(signal,"SIGKILL",error);
 }
 
 for (const adapter of adapters) {
+  test("Передача и освобождение запрещены непосредственно перед заменой — "+adapter,async()=>{
+    const f=await fixture(adapter);
+    await interrupt(f,"rename",async()=>{
+      assert.ok(existsSync(f.journal));
+      assert.equal(readFileSync(join(f.root,"plan"),"utf8"),"old");
+      assert.equal((await f.mutate("handoff",s=>s.assignments[0].actor="bob")).status,"BLOCKED");
+      assert.equal((await f.mutate("release",s=>s.assignments.shift())).status,"BLOCKED");
+    });
+    const result=await managed.recover(f.env,retry);
+    assert.equal(result.applied,false);
+    assert.equal(result.assignmentVersion,1);
+    assert.equal(existsSync(f.journal),false);
+    assert.equal(readFileSync(join(f.root,"plan"),"utf8"),"old");
+  });
+
   for (const point of ["before","between","after","closed"]) test("Восстановление незавершённых записей — "+adapter+" / "+point, async () => {
     const f = await fixture(adapter);
     const { env, read, root, journal, write } = f;

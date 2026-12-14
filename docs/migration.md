@@ -1,4 +1,4 @@
-# Upgrading to the 0.7.1 candidate
+# Upgrading to the 0.7.2 candidate
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -6,7 +6,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.7.1.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.7.2.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -16,12 +16,30 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.7.1`. In the same shell, run the following commands
+Confirm that the version is `0.7.2`. In the same shell, run the following commands
 from the root of the disposable checkout.
+
+## Before enrollment
+
+Complete [catalog migration](#catalog-migration) first if the project still uses v1.
+Stop older writers and run `planstage doctor --json`. Compare IDs, paths, scopes and document
+headers against your backup. Run `planstage list --status STATE --json` for each of
+`active`, `blocked`, `verifying`, `completed` and `cancelled`. Check the total against
+`plans` in the enrollment preview. Stop on errors or discrepancies.
+
+Since 0.7.0 always use `await api.next(id)`. After [enrollment](coordination.md), even
+registered v2 documents use the managed write interface. Keep their original eligibility
+rules until explicit migration. Use the full ID, current revision and actor for writes,
+plus a unique operation ID on apply. For example, preview a portable goal edit with
+`planstage write ID goal --file goal.md --revision REV --actor alice --dry-run --json`.
+After review replace `--dry-run` with `--operation-id OP`. Save the returned `localRevision`.
+Use `await api.managed.write(...)` in place of `writeAssigned`. For completion pass
+`--digest` with the previewDigest instead of `--preview-digest`. Preserve the registry
+and clone bindings with your backup. Restoring Markdown alone cannot undo a migration.
 
 ## Catalog migration
 
-Before optional [v3 enrollment](coordination.md), PlanStage 0.7.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+Before optional [v3 enrollment](coordination.md), PlanStage 0.7.2 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending

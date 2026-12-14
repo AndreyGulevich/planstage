@@ -21,7 +21,7 @@ test("Подключение проекта и границы v2",async()=>{
 });
 
 import {sections} from "../helpers/sections.mjs";
-import {writeFileSync} from "node:fs";
+import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 for (const kind of ["eligibility","directory"]) test("Исключение v2 сохраняет "+kind,async()=>{
   const {root,api,m,run,create}=setup();
@@ -73,4 +73,23 @@ test("Обрыв до первого apply позволяет завершить
   assert.equal((await m.enroll(op)).status,"READY");
   registry.snapshots.clear();
   assert.equal((await m.enroll(op)).status,"UNKNOWN");
+});
+
+test("Команды из руководства сохраняют раздел зарегистрированного v2",async()=>{
+  const {root,api,m,run,create}=setup();
+  const {id,revision}=run(create);
+  await connect(m);
+  writeFileSync(join(root,"goal.md"),"Новая цель");
+  const values={ID:id,REV:revision,OP:"edit-v2"};
+  const commands=readFileSync("docs/coordination.md","utf8").split("\n")
+    .filter(line=>line.startsWith("planstage write ID goal "))
+    .map(line=>line.split(" ").slice(1,-1).map(word=>values[word]??word));
+  assert.equal(commands.length,2);
+  assert.equal(run(commands[0]).status,"READY");
+  assert.equal(api.locate(id).revision,revision);
+  const applied=run(commands[1]);
+  assert.equal(applied.status,"READY");
+  assert.notEqual(applied.localRevision,revision);
+  assert.equal(api.locate(id).revision,applied.localRevision);
+  assert.equal(api.locate(id).schemaVersion,2);
 });

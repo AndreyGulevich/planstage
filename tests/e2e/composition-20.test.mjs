@@ -1,3 +1,4 @@
+import {spawnSync} from "node:child_process";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {readFileSync,writeFileSync} from "node:fs";
@@ -9,7 +10,7 @@ import {setup,connect,draft,request,ready} from "../helpers/managed.mjs";
 
 test("Установленный кандидат и инструкции",async()=>{
   const pkg=await installed();
-  assert.equal(pkg.version,"0.7.1");
+  assert.equal(pkg.version,"0.7.2");
   const missingExports=["createPlanStage","localRegistry","transfer","compose","reduce","emptySnapshot"].filter(k=>!pkg[k]);
   assert.deepEqual(missingExports,[]);
   assert.ok(!manifest.files.some(f=>/(^|\/)(tests|\.git|\.planstage)\/|snapshot\.json|agent-plan-create\.json/.test(f.path)));
@@ -40,4 +41,46 @@ test("Установленный кандидат и инструкции",async
   writeFileSync(oldPath,original);
   assert.notEqual((await m.write(request({...migration,operationId:"downgrade",section:"goal",input:"x"}))).status,"READY");
   assert.deepEqual(readFileSync(oldPath),original);
+});
+
+test("MCP возвращает этап и продолжает чтение после ошибки next",()=>{
+  const examples=join(import.meta.dirname,"../../examples");
+  const requests=readFileSync(join(examples,"README.md"),"utf8").split("\n")
+    .filter(line=>line.startsWith('{"jsonrpc"')).map(line=>JSON.parse(line));
+  const next=requests.at(-1);
+  const missing=structuredClone(next);
+  missing.id=4;
+  missing.params.arguments.id="PLAN-20261213-MISSING";
+  requests.push(missing,{...next,id:5});
+  const result=spawnSync(process.execPath,[join(examples,"mcp/read.mjs")],{
+    cwd:join(examples,"demo"),encoding:"utf8",timeout:10000,
+    input:requests.map(req=>JSON.stringify(req)).join("\n")+"\n",
+  });
+  const replies=result.stdout.trim().split("\n").map(line=>JSON.parse(line));
+  assert.equal(replies[2].result.structuredContent.next,"ST-01");
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(replies[3].result.isError,true);
+  assert.equal(replies[4].id,5);
+  assert.equal(JSON.parse(replies[4].result.content[0].text).next,"ST-01");
+});
+
+test("Команды установленного навыка выбирают и назначают этап v3",async()=>{
+  const {root,run,m}=setup();
+  run(["agent","install","--agents","codex"]);
+  const skill=readFileSync(join(root,".agents/skills/planstage-implement/SKILL.md"),"utf8");
+  await connect(m);
+  const d=await draft(m);
+  ready(await m.publishBasis(request(d)));
+  const args={ID:d.plan,ACTOR:"alice",OP:"claim-test"};
+  function execute(command) {
+    const line=skill.split("\n").find(s=>s.startsWith("planstage "+command+" ") && s.includes("--actor"));
+    assert.ok(line,command);
+    return ready(run(line.split(" ").slice(1).filter(s=>s!=="--json").map(s=>args[s]??s)));
+  }
+  const choice=execute("next");
+  assert.equal(choice.next,"ST-01");
+  Object.assign(args,{ST:choice.next,REV:choice.revision,DIGEST:choice.eligibilityDigest});
+  assert.equal(execute("context").stage,choice.next);
+  assert.equal(execute("claim").assignmentVersion,1);
+  assert.equal(run(["assignments",d.plan]).assignments[0].actor,"alice");
 });
