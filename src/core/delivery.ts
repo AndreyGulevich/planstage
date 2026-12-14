@@ -7,8 +7,10 @@ export interface DeliveryRecord {
   author: string; limitations: string[]; log: string; digest: string;
   result: "passed" | "failed" | "revoked";
   name?: string; reason?: string;
+  scenario?: string; actual?: string; complete?: boolean;
 }
 export interface DeliveryOptions {
+  series?: import("../application/commit-series.js").CommitSeries;
   records?: DeliveryRecord[];
   epicRequest?: ChangeRequest & { merged: string };
   mergeRequests?: Record<string, ChangeRequest>;
@@ -17,6 +19,7 @@ export interface DeliveryOptions {
 }
 export type Status = "READY" | "BLOCKED" | "UNKNOWN";
 export interface DeliveryStep {
+  commits?: string[];
   id: string; checks: string[]; declared?: string; stageStatus?: string; mr?: string;
   status: Status; reason?: string; evidence: DeliveryRecord[];
 }

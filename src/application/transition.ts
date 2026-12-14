@@ -51,7 +51,7 @@ export function transition(project: Project, key: string, action: Action, option
   return transfer(project.root, { action, key, reason, revision, to: to ?? null }, dryRun, (view, date) => prepare(view, date), verify);
 }
 
-export function transitionSteps(project: Project, key: string, action: Action, options: Options, verifiedRemovals = new Set<number>()) {
+export function transitionSteps(project: Project, key: string, action: Action, options: Options, verifiedRemovals = new Set<number>(), series = new Set<string>()) {
   const { root } = project;
   const { reason, revision: expected, to } = options;
   if (!key || !Object.hasOwn(destinations, action) || (action === "verify" ? to !== "verifying" : to !== undefined))
@@ -84,7 +84,7 @@ export function transitionSteps(project: Project, key: string, action: Action, o
     let text = changeStatus(project, record, action, reason, date);
     if (move) text = reroute(from,text);
     if (!project.portable && action === "complete" && !rollback) {
-      const report = validate(project, { ...record, path, text }, { mode: "final", preview: true }, verifiedRemovals);
+      const report = validate(project, { ...record, path, text }, { mode: "final", preview: true }, verifiedRemovals, series);
       if (report.errors.length) throw Error(report.errors.map(e => e.message).join("\n"));
     }
     const afterParts = split ? render(path,text) : new Map([[path,text]]);

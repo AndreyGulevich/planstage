@@ -1,7 +1,7 @@
 import { selectionApi } from "../application/next.js";
 import { coordinate, writeAssigned } from "../application/coordination.js";
 import { graph } from "../application/graph.js";
-import { complete, receipt } from "../application/complete.js";
+import { complete, receipt, closedSeries } from "../application/complete.js";
 import { acceptanceSnapshot } from "../application/acceptance.js";
 import { delivery } from "../application/evidence.js";
 import { finalIssues } from "../core/lifecycle.js";
@@ -324,7 +324,8 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
       const plan = get(key);
       const selected = storage.forDocument(plan.text);
       if (!selected.portable) {
-        const result = validate(selected, plan, options);
+        const series = plan.status === "completed" ? closedSeries(selected,plan.id,plan.text) : undefined;
+        const result = validate(selected, plan, options, undefined, series);
         result.errors.push(...(plan.diagnostics ?? []));
         return result;
       }

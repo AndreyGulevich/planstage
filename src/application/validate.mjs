@@ -1,7 +1,7 @@
 import { localFinal } from '../providers/local.mjs';
 import { posix } from 'node:path';
 import { inspectContractLinks, contractProblem } from '../validation/contracts.mjs';
-import { ids, inspectPlan } from '../validation/plan.mjs';
+import { ids, inspectWithSeries } from '../validation/plan.mjs';
 import { rebuild } from '../markdown/derived.mjs';
 import { parseDocument } from '../markdown/parser.mjs';
 import { safe, stat } from '../config/roots.mjs';
@@ -15,7 +15,7 @@ export function diagnostic(message) {
     fix: 'Проверьте исходные поля и повторите validate.',
   };
 }
-export function validate(config, plan, options = {}, verifiedRemovals = new Set()) {
+export function validate(config, plan, options = {}, verifiedRemovals = new Set(), series = new Set()) {
   const { root } = config;
   const { mode, stage: stageId, base = config.base } = options;
   if (
@@ -23,7 +23,7 @@ export function validate(config, plan, options = {}, verifiedRemovals = new Set(
     (mode === 'stage') !== Boolean(stageId)
   )
     throw Error('Укажите --mode, для stage также --stage ST-ID');
-  const info = inspectPlan({ plan: plan.text, mode, stageId }, config);
+  const info = inspectWithSeries({ plan: plan.text, mode, stageId }, config, series);
   const { errors, pending, totals } = info;
   const warnings = [];
   const contracts = config.local

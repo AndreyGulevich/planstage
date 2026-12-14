@@ -7,7 +7,8 @@ import { measureChanges } from '../git/size.mjs';
 import { firstApproval, inventory, documentPaths } from '../validation/snapshot.mjs';
 import { validateDocuments, mrTitles } from '../validation/documents.mjs';
 import { inspectContractLinks, contractProblem } from '../validation/contracts.mjs';
-import { inspectPlan } from '../validation/plan.mjs';
+import { closedSeries } from './complete.js';
+import { inspectPlan, inspectWithSeries } from '../validation/plan.mjs';
 import { passport } from '../markdown/parser.mjs';
 import { rows } from '../markdown/sections.mjs';
 import { safe, stat } from '../config/roots.mjs';
@@ -284,13 +285,14 @@ function checked(snapshot, key, options, storage, config, stored) {
   if (stage && storage.metadata(plan.text).strategy.delivery === "commit")
     throw Error("Для этапа с поставкой коммитом MR не создаётся");
   const canonical = plan.owner.assets + '/' + plan.slug + '/mr/' + (stage ?? 'plan') + '.md';
-  const info = inspectPlan(
+  const info = inspectWithSeries(
     {
       plan: plan.text,
       mode: stage ? 'stage' : plan.state === 'completed' ? 'final' : 'review',
       stageId: stage,
     },
     storage,
+    plan.state === "completed" ? closedSeries(storage,plan.id,plan.text,changes.after) : undefined,
   );
   const contracts = inspectContractLinks(root, info.contracts, {
     verifyRemoval: options.verifyRemoval,

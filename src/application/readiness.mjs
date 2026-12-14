@@ -175,8 +175,11 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   if (!delivered) check(initial.mergeBase === baseSha,'Ветка работы не включает базу этапа.');
   const name = template => template.replaceAll('{slug}',plan.slug);
   const ref = reference(info.planning,'plan',name(storage.branch),project);
-  const deps = dependencies(info,info.steps.get(stage));
-  if (delivered) deps.add(stage);
+  // Для серии сохраняем сверку согласованного MR плана и всей истории его редакций.
+  // Доказательства этапов поступают из отдельной проверки серии.
+  const series = delivered && final && options.seriesOnly === true;
+  const deps = series ? new Set() : dependencies(info,info.steps.get(stage));
+  if (delivered && !series) deps.add(stage);
   const items = new Map();
   const unique = new Set([ref.sha]);
   for (const id of deps) {
@@ -268,7 +271,8 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
       'Фактический объём поставки не совпадает с карточкой этапа.');
     measurements.push({stage:id,...range,added,deleted,total});
   }
-  mockups(root,dir,plan,info,stage,ref.sha,delivered?{...initial,head:baseSha}:initial);
+  for (const id of series ? options.stages : [stage])
+    mockups(root,dir,plan,info,id,ref.sha,delivered?{...initial,head:baseSha}:initial);
   const second = await capture();
   storage.checkRules();
   if (!verifyTransitions.every(verify=>verify()) || !equal(first,second) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||

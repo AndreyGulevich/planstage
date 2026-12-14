@@ -1,3 +1,4 @@
+import { verifySeries, type SeriesVerifier } from "./commit-series.js";
 import { inspectEpic } from "./epic.js";
 import type { PlanStrategy } from "../core/strategy.js";
 import { currentPlan } from "../markdown/directory.js";
@@ -181,7 +182,7 @@ function inputs(project: Project & {configRevision?: string | null}, policy: Pol
       number:r.number, target:r.target, base:r.base, head:r.head, merged:r.merged
     }]));
   const epicRequest = final && strategy.epicMerge === "mr" ? bundle.epicRequest : undefined;
-  const evidence = { records, ...(epicRequest && { epicRequest:requests({epic:epicRequest})!.epic }),
+  const evidence = { ...(Object.hasOwn(bundle,"series") ? { seriesBundle:bundle, index:revision(git(project.root,["ls-files","--stage","-z"])) } : {}), records, ...(epicRequest && { epicRequest:requests({epic:epicRequest})!.epic }),
     mergeRequests:requests(bundle.mergeRequests), pullRequests:requests(bundle.pullRequests),
     agent:bundle.agent };
   const rulesDigest = snapshotDigest(json({ config, profile, policy, strategy }));
@@ -201,7 +202,7 @@ async function evaluate(
   current: () => string,
   final: boolean,
   operation: Set<string>,
-  strategy: PlanStrategy
+  strategy: PlanStrategy, rulesDigest: string
 ) {
   const { root, portable } = project;
   const { workflow = {} } = config;
@@ -260,6 +261,50 @@ async function evaluate(
   }
   const assigned = new Set(stages.flatMap((stage) => stage.checks));
   const unassigned = checks.filter((check) => !assigned.has(check));
+  if (Object.hasOwn(bundle, "series")) {
+    let steps: DeliveryStep[];
+    try {
+      if (!final || portable || !info || !bundle.series || mode !== "mr" || strategy.epic || type !== "gitlab" ||
+          readHeader(doc.text,project.format).schemaVersion !== 2 ||
+          Object.keys(bundle).some(k => k !== "series" && k !== "records") ||
+          !stages.length || unassigned.length || info.errors.length ||
+          stages.some(s => s.declared || !["Pending","In progress","InProgress","Review"].includes(s.stageStatus) ||
+            /!\d+/.test(info.steps.get(s.id)?.mr ?? "")))
+        throw new Blocked("Для серии нужен итоговый снимок enterprise v2 без MR этапов");
+      for (const r of records) {
+        const entry = inspectWitness(root, r?.result === "failed" ? {...r,result:"passed"} : r);
+        if (typeof entry === "string") {
+          checkIssues.push({stage:r.stage,check:r.check,code:entry});
+          if (entry === "UNAVAILABLE_LOG") throw Error(entry);
+          throw new Blocked(entry + " " + r.check + " " + r.input);
+        }
+      }
+      const approval = () => verifyEnterprise(project,doc,info,provider,{
+        delivered:true,final:true,seriesOnly:true,stages:stages.map(s => s.id),evidence:{records:[]}
+      });
+      const verified = await approval();
+      const plan = verified.sources[0];
+      const series = bundle.series;
+      const confirm = () => verifySeries(root,series,stages,records,{
+        project:verified.project,projectId:verified.projectId,plan:doc.id,revision:doc.revision,
+        policy:rulesDigest,target:verified.target,targetSha:verified.targetSha,planMr:plan.mr,planSha:plan.mergedSha
+      },(project as Project & {hooks?:{verifySeries?:SeriesVerifier}}).hooks?.verifySeries);
+      const result = await confirm();
+      if (snapshotDigest(json(verified)) !== snapshotDigest(json(await approval())))
+        throw new Blocked("Изменилось согласование плана или цель серии");
+      if (snapshotDigest(result.fact) !== snapshotDigest((await confirm()).fact))
+        throw new Blocked("Изменилось подтверждение серии коммитов");
+      facts.push(json({...verified,series:result.fact}));
+      steps = stages.map(s => ({...s,status:"READY",commits:result.commits[s.id],
+        evidence:records.filter(r => r.stage === s.id && r.result === "passed")}));
+    } catch (error) {
+      const blocked = error instanceof Blocked;
+      steps = stages.map(s => ({...s,status:blocked ? "BLOCKED" : "UNKNOWN",evidence:[],
+        reason:blocked ? error.message : "Не удалось подтвердить серию коммитов"}));
+    }
+    if (revision(current()) !== doc.revision) throw Error("Редакция изменилась во время проверки серии");
+    return {report:summarize(doc.id,doc.revision,steps,unassigned),facts,checkIssues};
+  }
   const branch = "refs/heads/" + (strategy.epic ?? strategy.target);
   let target: string | undefined;
   if (portable && source === "commit") {
@@ -364,7 +409,7 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
   const recovering = final && operation.size > 0;
   const bundle = proof(root,options,final,recovering);
   const local = inputs(project,config,bundle,strategy,final);
-  let { report, facts, checkIssues } = await evaluate(project,config,provider,doc,bundle,current,final,operation,strategy);
+  let { report, facts, checkIssues } = await evaluate(project,config,provider,doc,bundle,current,final,operation,strategy,local.rulesDigest);
   // Ответы по отдельным этапам обязаны описывать один проект и одну редакцию цели.
   const targets = new Set(facts.map(fact => {
     const data = fact as Data;
@@ -407,7 +452,8 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
   const inputDigest = snapshotDigest(json({ local:local.localDigest, report, facts }));
   const proofFiles = new Set([...(typeof options === "string" ? [options] : []),
     ...(bundle.records ?? []).map(r=>r?.log), ...report.steps.flatMap(s=>s.evidence.map(r=>r.log))]);
-  return { report, strategy, epic, inputDigest, facts, guard, proofFiles, checkIssues, ...local };
+  return { report, strategy, epic, inputDigest, facts, guard, proofFiles, checkIssues,
+    seriesDecision:bundle.series?.decision, ...local };
 }
 
 export async function delivery(project: Project, config: Policy, provider: Gitlab | DeliveryProvider, doc: Doc,

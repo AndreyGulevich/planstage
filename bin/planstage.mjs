@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
 import { planCommand, planHelp, runPlan } from "../dist/cli/plans.mjs";
@@ -8,7 +9,8 @@ import { setupCommand } from "../dist/cli/setup.js";
 import { parseArgs } from "node:util";
 import { agentSkills, listAgents, createGithubProvider, createGitlabProvider, inspectChange, createPlanStage, version, resolveConfig, loadSchema, listSchemas, createSchema } from "../dist/index.js";
 
-const args = process.argv.slice(2);
+export async function runCLI(argv, {provider: trustedProvider, verifySeries} = {}) {
+const args = [...argv];
 const json = args.includes("--json");
 if (json) args.splice(args.indexOf("--json"), 1);
 const [command = "--help"] = args;
@@ -101,8 +103,9 @@ if (command==="ui" && args.length===1 && !json) {
       : args[1] === "create" ? { extends: string, "dry-run": { type: "boolean" } } : {};
     const { values, positionals } = parseArgs({ args: args.slice(1), options, allowPositionals: true });
     const [action, id] = positionals, { schema, language } = values;
-    const proofApi = () => createPlanStage({ root, provider: values.project === undefined ? undefined :
-      createGitlabProvider({ project: values.project }) });
+    const proofApi = () => createPlanStage({ root, hooks: verifySeries ? { verifySeries } : {},
+      provider: trustedProvider ?? (values.project === undefined ? undefined :
+        createGitlabProvider({ project: values.project })) });
     let result;
     if (boundary && !positionals.length) {
       const {project,mr,base,head,approval,"old-package":oldPackage,"old-package-digest":oldPackageDigest} = values;
@@ -210,3 +213,7 @@ if (command==="ui" && args.length===1 && !json) {
 } else {
   console.log(json ? JSON.stringify({ version, help }) : help);
 }
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+  await runCLI(process.argv.slice(2));

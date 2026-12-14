@@ -1,6 +1,7 @@
 import { empty, markdown } from '../markdown/parser.mjs';
 import { rows, sectionsOf } from '../markdown/sections.mjs';
-import { amounts, evidence, ids, noScreen, same, inspectPlan } from './plan.mjs';
+import { closedSeries } from '../application/complete.js';
+import { amounts, evidence, ids, noScreen, same, inspectWithSeries } from './plan.mjs';
 import { checkSnapshot, documentPaths } from './snapshot.mjs';
 
 export const mrTitles = [
@@ -149,7 +150,8 @@ export function validateDocuments(input, storage) {
   const stepId = fields.get('ID шага') ?? null;
   const operation = fields.get('Операция');
   const info = {
-    ...inspectPlan({ plan, mode: implementation ? 'stage' : 'review', stageId: stepId }, storage),
+    ...inspectWithSeries({ plan, mode: implementation ? 'stage' : 'review', stageId: stepId }, storage,
+      operation === 'lifecycle' && input.changes ? closedSeries(storage,planId,plan,input.changes.after) : undefined),
     plan,
   };
   errors.push(...info.errors);

@@ -85,6 +85,7 @@ export interface PlanStageOptions {
   registry?: import("./core/registry.js").Registry;
   authority?: import("./application/authority.js").Authority;
   hooks?: {
+    verifySeries?: import("./application/commit-series.js").SeriesVerifier;
     closure?: (input: {id:string; scope:string; sourceRevision:string; resultRevision:string}) => string | undefined;
     unstarted?: (input: {id:string; path:string; strategy:PlanStrategy; planning:string}) => boolean;
     classify?: (path: string) => string | null;
@@ -117,7 +118,7 @@ export function createPlanStage(options: PlanStageOptions) {
 function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: PlanStageOptions, onStorage?: (storage: unknown) => void) {
   assertNoDeliveryMigration(root);
   const { config: settings, profile, configRevision, portable } = resolveProject(root, config, trusted);
-  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure"].includes(name) || typeof fn !== "function"))
+  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure","verifySeries"].includes(name) || typeof fn !== "function"))
     throw Error("Проверьте hooks");
   const check = () => checkStrategyRules(root,profile,configRevision);
   const language = (settings.project as Data)?.language as Language | undefined;
@@ -199,3 +200,5 @@ function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: Pla
   };
 }
 export { evaluateEligibility, type Eligibility } from "./core/eligibility.js";
+
+export type { CommitSeries, SeriesChallenge, SeriesVerifier, SeriesApproval } from "./application/commit-series.js";

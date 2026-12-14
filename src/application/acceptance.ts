@@ -14,6 +14,7 @@ export interface AcceptanceReport {
   revision: string;
   status: Status;
   reasons: string[];
+  series?: { decision:string; commits:Record<string,string[]> };
   requiredChecks: string[];
   openChecks: string[];
   checkIssues: Awaited<ReturnType<typeof deliverySnapshot>>["checkIssues"];
@@ -37,6 +38,9 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   // verifyEnterprise уже сверил удаления с Git и обеими выдачами GitLab.
   // Передаём дальше только номера из общего успешного снимка этой редакции.
   const verifiedRemovals = new Set<number>();
+  const series = snapshot.seriesDecision && snapshot.report.status === "READY" ?
+    {decision:snapshot.seriesDecision, commits:Object.fromEntries(snapshot.report.steps.map(s => [s.id,s.commits!]))} : undefined;
+  const seriesStages = new Set(Object.keys(series?.commits ?? {}));
   if (!portable && snapshot.report.status === "READY") {
     for (const fact of snapshot.facts) {
       if (!fact || typeof fact !== "object" || Array.isArray(fact) || !Array.isArray(fact.deletions)) continue;
@@ -54,7 +58,7 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
       if (diagnostic.entityId?.startsWith("CHECK-")) open.add(diagnostic.entityId);
     }
   } else {
-    const { errors, pending } = validate(project, doc, { mode:"final", preview:true },verifiedRemovals);
+    const { errors, pending } = validate(project, doc, { mode:"final", preview:true },verifiedRemovals,seriesStages);
     for (const issue of [...errors, ...pending]) {
       reasons.add("FINAL_VALIDATION");
       if (issue.id?.startsWith("CHECK-")) open.add(issue.id);
@@ -74,8 +78,9 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   for (const step of steps) {
     if (step.status === "READY") continue;
     reasons.add("DELIVERY_" + step.status);
+    if (snapshot.seriesDecision && step.reason) reasons.add(step.reason);
     const issues = checkIssues.filter(issue => issue.stage === step.id);
-    if (!issues.length) for (const check of step.checks) open.add(check);
+    if (snapshot.seriesDecision || !issues.length) for (const check of step.checks) open.add(check);
     for (const issue of issues) {
       open.add(issue.check);
       reasons.add(issue.code);
@@ -83,6 +88,6 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   }
   const requiredChecks = [...new Set([...steps.flatMap(s => s.checks),...unassigned])];
   const acceptance: AcceptanceReport = { strategy, id, revision, inputDigest, progress, checkIssues,
-    ...(epic && {epic}), status:blocked ? "BLOCKED" : epic?.status ?? report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
-  return { ...snapshot, acceptance, verifiedRemovals };
+    ...(epic && {epic}), ...(series && {series}), status:snapshot.seriesDecision && report.status === "UNKNOWN" ? "UNKNOWN" : blocked ? "BLOCKED" : epic?.status ?? report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
+  return { ...snapshot, acceptance, verifiedRemovals, seriesStages };
 }

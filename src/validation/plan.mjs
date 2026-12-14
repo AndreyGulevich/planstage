@@ -223,7 +223,7 @@ function matchesStage(header, template, slug, id) {
   );
 }
 
-function roadmap(parts, mode, stageId, errors, missing, stageBranch, local) {
+function roadmap(parts, mode, stageId, errors, missing, stageBranch, local, series) {
   const blocks = cards(parts[18], 'ST', 18, errors);
   const steps = new Map();
   const groups = new Map();
@@ -388,10 +388,11 @@ function roadmap(parts, mode, stageId, errors, missing, stageBranch, local) {
     if (
       (mode === 'final' || ['verifying', 'completed'].includes(parts.status)) &&
       !merged &&
+      !series.has(id) &&
       !committed
     )
       missing.push(prefix + (local ? ' — нет локального коммита' : ' — нет слияния MR'));
-    if (merged || committed || (mode === 'stage' && stageId === id)) {
+    if (merged || committed || series.has(id) || (mode === 'stage' && stageId === id)) {
       if (!fact || fact[0] + fact[1] !== fact[2] || fact[2] > 400)
         missing.push(prefix + ' — нужен факт +/− в пределах 400');
       if (!evidence(fields[6] ?? '', checks))
@@ -513,9 +514,20 @@ function trace(parts, steps, chains, errors, missing) {
  * @param {{ plan: string, mode?: string, stageId?: string, checkContracts?: boolean }} input
  * @param {{ branch?: string, stage?: string, format?: import("../core/diagnostics.js").FormatOptions, local?: object }} [options]
  */
-export function inspectPlan(
+export function inspectPlan(input, options) {
+  return inspectWithSeries(input, options);
+}
+
+// Не читаем допуск из Markdown или пользовательских параметров validate.
+/**
+ * @param {Parameters<typeof inspectPlan>[0]} input
+ * @param {Parameters<typeof inspectPlan>[1]} [options]
+ * @param {Set<string>} [series]
+ */
+export function inspectWithSeries(
   { plan, mode = 'review', stageId = undefined, checkContracts = false },
   { branch = 'codex/plan-{slug}', stage = 'codex/stage-{slug}-{stage}', local, format } = {},
+  series = new Set(),
 ) {
   const errors = [],
     pending = [];
@@ -562,6 +574,7 @@ export function inspectPlan(
     missing,
     stage,
     strategy.delivery === "commit",
+    series,
   );
   const screens = cards(parts[7], 'UI', 7, []);
   for (const step of steps.values()) {

@@ -128,7 +128,7 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     if (!dryRun) throw Error("Приёмка не подтверждена, повторите просмотр");
     return { id:key, status, acceptance, revision:null, files:[] };
   }
-  const { prepare, verify } = transitionSteps(project, key, "complete", { revision:expected, reason }, snapshot.verifiedRemovals);
+  const { prepare, verify } = transitionSteps(project, key, "complete", { revision:expected, reason }, snapshot.verifiedRemovals, snapshot.seriesStages);
   let changes: Change[] = [];
   const checks = { saved, rollback:!!saved?.rollback, guard(token?:string) {
     if (token) account(changes,token);
@@ -193,4 +193,25 @@ export function verifyClosure(project: Project & {hooks?:import("../index.js").P
       project.hooks?.closure?.({id,scope,sourceRevision,resultRevision}) !== record.previewDigest)
     throw Error("Не подтверждены состав или факты закрытия " + id);
   return path;
+}
+
+// Протокол в самой ветке не даёт разрешения. Владелец CI повторяет просмотр
+// на исходной редакции и возвращает digest только для конкретного результата.
+export function closedSeries(project: Project & {hooks?:import("../index.js").PlanStageOptions["hooks"]},
+                             id:string, text:string, files?:Map<string,string>) {
+  const resultRevision = revision(text);
+  const empty = new Set<string>();
+  if (!project.hooks?.closure || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id)) return empty;
+  for (const scope of project.owners.keys()) {
+    const path = receiptPath(project,scope,id,resultRevision);
+    const raw = files ? files.get(path) : read(project.root,path);
+    if (!raw) continue;
+    const record = parseReceipt(raw,path,id,resultRevision,true);
+    if (record.scope !== scope || !record.facts.some(f =>
+        f && typeof f === "object" && !Array.isArray(f) && f.series)) return empty;
+    const {sourceRevision,previewDigest} = record;
+    if (project.hooks.closure({id,scope,sourceRevision,resultRevision}) !== previewDigest) return empty;
+    return new Set(record.checks.map(row=>row.stage));
+  }
+  return empty;
 }
