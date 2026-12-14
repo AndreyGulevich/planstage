@@ -305,7 +305,7 @@ the original 0.3.0 archive before running `npm test`. Its SHA-256 is
 Follow the [managed installation steps](#managed-installations).
 
 Test all clients and CI before enabling additional [delivery modes](plan-delivery.md).
-The TypeScript `Plan` type covers both v2 and [managed v3 plans](schemas.md#two-plans-in-one-project). Both carry a `strategy`. Check `plan.schemaVersion === 3` before reading `plan.composition`.
+The TypeScript `Plan` type covers v2 and [managed v3 and v4 plans](schemas.md#choose-a-base). All carry a `strategy`. Check `plan.schemaVersion !== 2` before reading `plan.composition`.
 Schema definitions, receipts, directory markers and installation manifests keep
 their own format versions.
 The previous client rejects v2. For rollback, save new plans and evidence separately,
@@ -356,6 +356,10 @@ The [historical matrix](preview-upgrade.ru.md) covers two private preview releas
 
 ## From 0.1.0 to 0.2.1
 
+This historical procedure targets **0.2.1 only**. Keep the original catalog format.
+Do not run `migrate-delivery` or the current managed installation procedure here.
+To continue from 0.2.1 to the current release, use [From 0.2.1](#from-021) in a separate copy.
+
 Start in a disposable copy. Keep the 0.1.0 archive (SHA-256
 `c8e18a441d87e181c4f8108995a7d6344a68aa99851244cc90a58ccae80a01f6`),
 its lockfile and the current Git revision. Save the tree including untracked plans,
@@ -364,11 +368,18 @@ and both installation manifests. Record missing manifests too. Save the 0.2.1
 archive and its SHA-256 separately. Compare the same package bytes in every copy.
 
 Run the old and new clients from separate tool directories. Set `PF` to the absolute
-path of the 0.2.1 executable and verify it with `"$PF" --version`. Follow the
-[managed installation steps](#managed-installations)
-for the project and any previously installed skills.
+path of the 0.2.1 executable and verify it with `"$PF" --version`. For a managed project,
+run `"$PF" update --dry-run --json`. Review the files and resolve conflicts before
+applying `"$PF" update --revision SHA256` with that preview's revision.
+For each installed skill set, replace `codex` with its adapter ID and run
+`"$PF" agent update --agents codex --dry-run --json`. Review the changes and apply
+`"$PF" agent update --agents codex --revision SHA256` with the skill preview's own revision.
+Repeat both previews and check that files, directories and conflicts are empty.
 Resolve manual edits outside the installer first. A client without a manifest keeps
-its current adapter. Never initialize over it. In this repository, setting
+its current adapter. Never initialize over it.
+
+Run the historical tests from the [0.2.1 source tree](https://github.com/Krivega/planstage/tree/6c6a4810aab81f287c2f0e08d0426660034f2839).
+Tests in the current checkout target the current build. In the 0.2.1 checkout, setting
 `PLANSTAGE_BASE_ARCHIVE` to an absolute path to the saved 0.1.0 archive runs the two
 synthetic installations with the old executable during `npm test`. This requires
 a populated npm cache. The normal offline fixture contains the managed files from 0.1.0.
@@ -377,7 +388,7 @@ For a second upgrade and rollback from candidate 0.2.0, also set
 `d557bbd2acb40f0df575e13ce270efb70096b82667c6756ea9b350cf5042a5e3`).
 
 **Breaking change.** Replace `transition(id,"complete",...)` and the old CLI invocation.
-Use [the two calls and recovery procedure](acceptance.md). Supply evidence for the
+Use [the 0.2.1 completion and recovery procedure](https://github.com/Krivega/planstage/blob/6c6a4810aab81f287c2f0e08d0426660034f2839/docs/acceptance.md). Supply evidence for the
 current revision. Keep proof and logs outside all paths being moved or updated.
 Archive the receipt separately from mutable logs. An existing completed plan without
 a receipt has no new historical verification. Run the project's positive and negative
@@ -446,3 +457,49 @@ For coordinator assignment use
 After republishing the basis, refresh a stale assignment with the same owner,
 a new operation ID and `--assignment-version N` from `"$PF" assignments ID --json`.
 The stage remains reserved throughout the update. Use `handoff` to change the owner.
+
+## Builder example
+
+Use a disposable Git project on `main` with a local commit delivery strategy,
+[alice as a declared actor](coordination.md#управляемые-планы-v3) and
+[registry protocol 2](#registry-protocol-2). Check `"$PF" catalog --json` for the
+`solo-feature` preset, the `standard` schema and the `feature` type. Choose an unused slug.
+Copy [input.json](../examples/builder/input.json) from the source repository into the
+project root. The example supplies the required section bodies in `sections` and
+selects the preset through `composition.preset`. Adjust the actor, base and issue as needed.
+
+```sh
+BUILD_DIR=$(mktemp -d)
+"$PF" builder preview --json < input.json > "$BUILD_DIR/preview.json"
+cat "$BUILD_DIR/preview.json"
+```
+
+Check exit code 0 from the preview, inspect the proposed text and files, and confirm
+`status: READY` and `canCreate: true`. If blocked, inspect `reasons`, `diagnostics` and
+`restrictions`. Repeat the preview after any edits. Only after approving the result,
+run the following in the same shell. Keep the request file for retries.
+
+```sh
+node - "$BUILD_DIR" <<'JS'
+const fs = require("node:fs");
+const dir = process.argv[2];
+const draft = JSON.parse(fs.readFileSync("input.json", "utf8"));
+const preview = JSON.parse(fs.readFileSync(dir + "/preview.json", "utf8"));
+if (preview.status !== "READY" || preview.canCreate !== true || !preview.digest)
+  throw new Error("Preview does not authorize creation");
+const operationId = require("node:crypto").randomUUID();
+fs.writeFileSync(dir + "/request.json",
+  JSON.stringify({ ...draft, digest: preview.digest, operationId }), { flag: "wx" });
+JS
+```
+
+After the script succeeds, create the plan and verify the returned ID and path.
+
+```sh
+"$PF" builder create --json < "$BUILD_DIR/request.json"
+"$PF" doctor --json
+```
+
+Require exit code 0 and `READY` from creation. If the reply is lost, retry the same
+request file with the same operation ID. On `STALE_PREVIEW`, start again with a fresh
+preview directory. Creation leaves publication and assignment to the coordinator.

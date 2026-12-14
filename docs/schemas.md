@@ -2,7 +2,7 @@
 
 [Русский](schemas.ru.md) · [Installation](../README.md#quick-start) · [Delivery options](plan-delivery.md)
 
-A schema defines section headings and which sections a plan must contain. Plans in v2 use the project schema. [Each managed v3 plan](#two-plans-in-one-project) can select its own schema. Create a local schema to customize sections. To change only how stages ship,
+A schema defines section headings and which sections a plan must contain. Plans in v2 use the project schema. [Each managed v3 or v4 plan](#two-plans-in-one-project) can select its own schema. Create a local schema to customize sections. To change only how stages ship,
 for portable profiles configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.
 
 ## Choose a base
@@ -17,7 +17,7 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
 to `traceability` using real IDs from the plan.
 
-Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion: 2` or `schemaVersion: 3`. Both formats store `strategy`. [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
+Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion` 2, 3 or 4. All three store `strategy`. Managed plans (v3 and v4) also expose `composition` in the API. Writing v4 requires [registry protocol 2](migration.md#registry-protocol-2). [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
 
 For [enterprise and its descendants](plan-delivery.md#enterprise), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
 

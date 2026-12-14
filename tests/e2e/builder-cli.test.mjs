@@ -2,6 +2,27 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setup, connect } from "../helpers/managed.mjs";
 import { sections } from "../helpers/sections.mjs";
+import example from "../../examples/builder/input.json" with { type: "json" };
+
+test("Пример из руководства создаёт один план v4 даже при повторе запроса", async () => {
+  const { run, api, m } = setup();
+  await connect(m);
+  const upgrade = ["upgrade-registry", "--actor", example.actor];
+  const { digest } = run([...upgrade, "--dry-run"]);
+  run([...upgrade, "--digest", digest, "--operation-id", "upgrade"]);
+  const preview = run(["builder", "preview"], 0, JSON.stringify(example));
+  assert.equal(preview.status, "READY");
+  assert.equal(preview.canCreate, true);
+  const request = JSON.stringify({ ...example, digest: preview.digest, operationId: "create-bell" });
+  const create = () => run(["builder", "create"], 0, request);
+  const result = create();
+  assert.equal(result.status, "READY");
+  assert.equal(result.id, preview.id);
+  assert.equal(api.locate(result.id).schemaVersion, 4);
+  assert.equal(create().localRevision, result.localRevision);
+  assert.deepEqual(api.list().map(plan => plan.id), [result.id]);
+});
+
 test("CLI каталога, подключения и подтверждения совпадает с библиотекой", async () => {
   const { run, api, m } = setup();
   assert.deepEqual(run(["catalog"]), JSON.parse(JSON.stringify(await api.builder.catalog())));

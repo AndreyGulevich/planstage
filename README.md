@@ -38,7 +38,7 @@ Run `planstage ui` from the configured project root. Open the single-use link pr
 - **Catalog (Каталог).** Apply an existing preset. You can also save your own presets in the builder.
 - **Migration (Миграция).** Inspect the changes your project needs. This diagnostic leaves files untouched.
 
-In the terminal, use `planstage create --interactive` for the wizard and `planstage catalog --json` to list schemas and presets. Automate the same preview with `planstage builder preview --json < input.json` or `api.builder.preview(input)`.
+In the terminal, use `planstage create --interactive` for the wizard and `planstage catalog --json` to list schemas and presets. Follow the [worked example with input.json](https://github.com/Krivega/planstage/blob/main/docs/migration.md#builder-example) to preview and create a plan. Automate the same preview with `planstage builder preview --json < input.json` or `api.builder.preview(input)`.
 Confirm creation only when the preview reports `READY` and `canCreate: true`.
 
 **To write v4 plans**, enroll the project and [upgrade to registry protocol 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Start with `planstage migration-report --json`. Existing v2 and v3 plans retain their rules until you migrate them separately.

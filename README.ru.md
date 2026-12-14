@@ -36,7 +36,7 @@
 - **Каталог.** Выберите готовый набор настроек. В конструкторе можно сохранить свой набор для следующих планов.
 - **Миграция.** Посмотрите, какие изменения нужны проекту. Диагностика не меняет файлы.
 
-В терминале тот же план можно собрать через `planstage create --interactive`. Команда `planstage catalog --json` покажет доступные схемы и наборы. Для автоматизации используйте `planstage builder preview --json < input.json` или `api.builder.preview(input)`.
+В терминале тот же план можно собрать через `planstage create --interactive`. Команда `planstage catalog --json` покажет доступные схемы и наборы. В [примере с готовым input.json](https://github.com/Krivega/planstage/blob/main/docs/migration.md#builder-example) показаны просмотр и создание плана. Для автоматизации используйте `planstage builder preview --json < input.json` или `api.builder.preview(input)`.
 Подтверждайте создание только при `READY` и `canCreate: true`.
 
 **Для записи v4** подключите реестр и [перейдите на протокол 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Начните с `planstage migration-report --json`. Обновление реестра сохраняет правила существующих планов v2 и v3. Переносите их отдельно.
