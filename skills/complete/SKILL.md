@@ -13,6 +13,8 @@ planstage contracts ID --json
 planstage check --all --json
 ```
 
+Before formal acceptance, remind the user to run the `planstage-verify-change` skill with the full plan ID if the current plan revision and implementation have not yet been reviewed together. If a current report exists, surface unresolved findings and verification gaps. This review is optional. Always run the required delivery and acceptance checks before closure.
+
 Set EVIDENCE to the project-approved evidence JSON path relative to the repository root. Stop if it is unavailable. Use the same trusted provider throughout. For GitHub use the API. For GitLab configure glab and set PROJECT to the trusted HTTPS project URL. For a fully local or manual workflow omit `--project "$PROJECT"` from the delivery, acceptance and completion commands.
 
 ```sh

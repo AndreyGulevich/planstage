@@ -38,6 +38,7 @@ const epic: EpicResult | undefined = (await api.acceptance(draft.id,proof)).epic
 const invalid: PlanStrategy = {delivery:"commit",target:"main",epicMerge:"git"};
 // @ts-expect-error a final MR needs the merge SHA
 const missing: DeliveryOptions = {epicRequest:{number:1,head:"a",base:"b",target:"main"}};
+const verification: Promise<import("planstage").VerificationReport> = api.verifyChange("timer");
 const graph: Promise<PlanGraph> = api.graph("timer");
 const id: string = draft.id;
 const stamp: string = result.revision;

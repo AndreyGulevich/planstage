@@ -1,3 +1,4 @@
+export type { VerificationReport } from "./application/verify-change.js";
 export { migrationReport } from "./application/builder.mjs";
 import { connectApi } from "./application/managed.mjs";
 import type { ManagedApi, ActorOptions, Selection } from "./application/managed-api.js";

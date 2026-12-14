@@ -3,7 +3,8 @@ import { coordinate, writeAssigned } from "../application/coordination.js";
 import { graph } from "../application/graph.js";
 import { complete, receipt, closedSeries } from "../application/complete.js";
 import { acceptanceSnapshot } from "../application/acceptance.js";
-import { delivery } from "../application/evidence.js";
+import { delivery, deliverySnapshot } from "../application/evidence.js";
+import { verifyChange } from "../application/verify-change.js";
 import { finalIssues } from "../core/lifecycle.js";
 import { transition } from "../application/transition.js";
 import { stringify } from "yaml";
@@ -288,6 +289,23 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     }, snapshot, () => [plan]);
     return {...report, contracts:history};
   }
+  function validateDocument(plan, options, removals) {
+    const selected = storage.forDocument(plan.text);
+    if (!selected.portable) {
+      const series = plan.status === "completed" ? closedSeries(selected,plan.id,plan.text) : undefined;
+      const result = validate(selected, plan, options, removals, series);
+      result.errors.push(...(plan.diagnostics ?? []));
+      return result;
+    }
+    const { mode = "review", stage } = options ?? {};
+    if (!["draft", "review", "stage", "final"].includes(mode) || (mode === "stage") !== Boolean(stage)) throw Error("Проверьте режим проверки");
+    const result = document.parse(plan.text);
+    const { plan: model, diagnostics } = result;
+    if (stage && !model?.stages.some(s => s.id === stage)) throw Error("Проверьте ID этапа");
+    const { pending, errors } = mode === "final"
+      ? finalIssues(result) : { pending: [], errors: [] };
+    return { id: plan.id, revision: plan.revision, mode, errors: [...diagnostics, ...errors], pending, warnings: [] };
+  }
   return {
     ...selectionApi(storage,config,provider),
     doctor: checkAll,
@@ -320,24 +338,13 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     measureChanges: (options = {}) =>
       compare(options, (snapshot) => measureChanges(snapshot, { ...storage.size, ...options })),
     /** @param {string} key @param {import("../index.js").ValidationOptions} [options] */
-    validate: (key, options) => {
-      const plan = get(key);
-      const selected = storage.forDocument(plan.text);
-      if (!selected.portable) {
-        const series = plan.status === "completed" ? closedSeries(selected,plan.id,plan.text) : undefined;
-        const result = validate(selected, plan, options, undefined, series);
-        result.errors.push(...(plan.diagnostics ?? []));
-        return result;
-      }
-      const { mode = "review", stage } = options ?? {};
-      if (!["draft", "review", "stage", "final"].includes(mode) || (mode === "stage") !== Boolean(stage)) throw Error("Проверьте режим проверки");
-      const result = document.parse(plan.text);
-      const { plan: model, diagnostics } = result;
-      if (stage && !model?.stages.some(s => s.id === stage)) throw Error("Проверьте ID этапа");
-      const { pending, errors } = mode === "final"
-        ? finalIssues(result) : { pending: [], errors: [] };
-      return { id: plan.id, revision: plan.revision, mode, errors: [...diagnostics, ...errors], pending, warnings: [] };
-    },
+    validate: (key, options) => validateDocument(get(key), options),
+    /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [evidence] */
+    verifyChange: (key, evidence) => verifyChange({
+      root: storage.root, locate: get, resolve: document.resolveDocument,
+      validate: (doc, removals) => validateDocument(doc, {mode:"final"}, removals),
+      delivery: (doc, input) => deliverySnapshot(storage, config, provider, doc, input),
+    }, key, evidence),
     /** @param {string} key @param {{stage?: string}} [options] */
     status: (key, { stage } = {}) =>
       card(key, stage, (doc, storage) => stage ? projectStage(doc, stage, storage) : summary(doc, false, storage)),

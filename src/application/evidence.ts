@@ -128,7 +128,7 @@ function stagesOf(info: Info): Stage[] {
 
 // В снимок попадают только данные. Клиент провайдера и текст журналов остаются снаружи.
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
-function proof(root: string, options: DeliveryOptions | string, final: boolean, recovering: boolean): DeliveryOptions {
+export function readProof(root: string, options: DeliveryOptions | string, final = false, recovering = false): DeliveryOptions {
   if (typeof options !== "string") return structuredClone(options);
   const text = read(root, options);
   if (text === null && final) return {};
@@ -407,7 +407,7 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
   const { strategy } = model;
   config = resolved?.policy ?? project.policy(model);
   const recovering = final && operation.size > 0;
-  const bundle = proof(root,options,final,recovering);
+  const bundle = readProof(root,options,final,recovering);
   const local = inputs(project,config,bundle,strategy,final);
   let { report, facts, checkIssues } = await evaluate(project,config,provider,doc,bundle,current,final,operation,strategy,local.rulesDigest);
   // Ответы по отдельным этапам обязаны описывать один проект и одну редакцию цели.
@@ -438,7 +438,7 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
       throw Error("Изменились определения плана");
     if (agentInput && agentInput.index !== cleanInput(root,operation).index)
       throw Error("Изменился индекс Git");
-    if (inputs(project,config,proof(root,options,final,recovering),strategy,final).localDigest !== local.localDigest ||
+    if (inputs(project,config,readProof(root,options,final,recovering),strategy,final).localDigest !== local.localDigest ||
         report.steps.some(s => s.evidence.some(r => !witness(root,r))))
       throw Error("Вход изменился во время проверки");
   };
@@ -454,6 +454,21 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
     ...(bundle.records ?? []).map(r=>r?.log), ...report.steps.flatMap(s=>s.evidence.map(r=>r.log))]);
   return { report, strategy, epic, inputDigest, facts, guard, proofFiles, checkIssues,
     seriesDecision:bundle.series?.decision, ...local };
+}
+
+export function verifiedRemovalIds(snapshot: Awaited<ReturnType<typeof deliverySnapshot>>) {
+  // verifyEnterprise уже сверил удаления с Git и обеими выдачами GitLab.
+  // Передаём дальше только номера из общего успешного снимка этой редакции.
+  const verifiedRemovals = new Set<number>();
+  if (snapshot.report.status === "READY") {
+    for (const fact of snapshot.facts) {
+      if (!fact || typeof fact !== "object" || Array.isArray(fact) || !Array.isArray(fact.deletions)) continue;
+      for (const row of fact.deletions)
+        if (row && typeof row === "object" && !Array.isArray(row) && typeof row.iid === "number")
+          verifiedRemovals.add(row.iid);
+    }
+  }
+  return verifiedRemovals;
 }
 
 export async function delivery(project: Project, config: Policy, provider: Gitlab | DeliveryProvider, doc: Doc,

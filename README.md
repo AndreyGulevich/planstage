@@ -36,7 +36,7 @@ Run `planstage ui` from the configured project root. Open the single-use link pr
 
 **Optional Codex Desktop pilot.** Run `planstage ui --codex` to check the local installation and preview a discussion. Select your executor ID, review the exact text and copy it only if sharing is allowed. Desktop did not preserve read-only permissions in testing. This build blocks opening chats and sending messages, including implementation tasks. Restart without the flag to disable the pilot. Ordinary UI requires no Codex installation. See `docs/codex-desktop.ru.md` in the matching source checkout.
 
-Install the pilot from npm with `npm install --ignore-scripts --save-dev --save-exact planstage@0.11.0`, or [install from an archive](#install-from-an-archive).
+Install the pilot from npm with `npm install --ignore-scripts --save-dev --save-exact planstage@0.12.0`, or [install from an archive](#install-from-an-archive).
 
 - **Overview.** Select active plans, overdue reviews, blocked plans or plans awaiting acceptance. Counts reflect document states. The last group includes verifying plans and active plans with all working stages marked delivered.
 - **Plans.** Search and filter across all states. Open a plan to compare graph-confirmed delivery, base eligibility and acceptance. Creating a plan opens its details.
@@ -115,18 +115,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.11.0.tgz"
+ARCHIVE="$PWD/planstage-0.12.0.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.11.0.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.12.0.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.11.0.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.12.0.tgz
 ./node_modules/.bin/planstage --version
 ```
 
@@ -241,6 +241,23 @@ Use the full ID returned by `list`. For a first step without prerequisites, omit
 npx planstage next ID --verified --file proof.json --json
 npx planstage context ID ST --revision REV --eligibility-digest DIGEST --file proof.json --json
 ```
+
+## Verify an implementation against its plan
+
+Ask your agent to run [planstage-verify-change](https://github.com/Krivega/planstage/blob/main/skills/verify-change/SKILL.md) with a plan ID, for example `/planstage-verify-change ID` in clients with slash commands. The agent checks completeness, correctness and design consistency against code and tests. It reports critical issues, warnings, suggestions and gaps with file and line references. If the ID is omitted and several plans match, the agent asks you to choose.
+
+[Install the skills](#profiles-and-integrations) first. For an existing installation, preview `planstage agent update --agents codex --dry-run --json`, then use its revision in `planstage agent update --agents codex --revision SHA256`. Other adapters are `claude`, `cursor` and `copilot`.
+
+Run the automated part without an agent from the Git project root.
+
+```sh
+planstage verify-change ID
+planstage verify-change ID --file proof.json --json
+```
+
+The command checks the current plan revision, stage completion, checks, local document links and traceability. It lists up to 200 ID matches in HEAD outside Markdown. Matches can belong to other plans. The agent reviews local edits, actual behavior and design decisions. Supply `--file` to also run delivery checks. For GitLab add a trusted `--project HTTPS_URL`. The API equivalent is `await api.verifyChange(id, "proof.json")`.
+
+`PASS` (0) covers only the automated checks performed. `BLOCKED` (1) indicates a blocking issue. `UNKNOWN` or an invocation error (2) requires investigation. Look for `NOT_VERIFIED` and `NOT_APPLICABLE` in the report. Verification is read-only. Use `verify --to verifying` for the status transition and `acceptance` for formal acceptance.
 
 ## Acceptance and completion
 

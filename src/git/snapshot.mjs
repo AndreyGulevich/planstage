@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
   copyFileSync,
   statSync,
@@ -14,22 +15,58 @@ import { dirname, join, posix } from 'node:path';
 import { roots } from '../config/roots.mjs';
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+function gitEnvironment() {
+  return {
+    PATH: process.env.PATH,
+    LC_ALL: 'C',
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: '',
+    GIT_OPTIONAL_LOCKS: '0',
+  };
+}
+
+// -z отделяет путь и номер строки, -o оставляет только совпадение.
+// consume возвращает false, когда следующие совпадения уже не нужны.
+/** @param {(path:string, line:number, match:string) => boolean} consume */
+export async function grepMatches(cwd, head, args, consume) {
+  const child = spawn('git', ['--no-replace-objects', 'grep', '--threads=1',
+    '--no-column', '--no-textconv', '--no-color', '-I', '-n', '-z', '-o', ...args, head,
+    '--', '.', ':(exclude,icase)*.md', ':(exclude,icase)*.mdx'],
+    { cwd, env: gitEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] });
+  const closed = once(child, 'close');
+  let stderr = '', pending = '', stopped = false;
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    if (stderr.length < 4096) stderr += chunk.slice(0, 4096 - stderr.length);
+  });
+  const record = /([^\0]+)\0(\d+)\0([^\n]+)\n/y;
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    if (stopped) return;
+    pending += chunk;
+    let offset = 0, match;
+    while ((match = record.exec(pending))) {
+      offset = record.lastIndex;
+      if (!consume(match[1].slice(head.length + 1), Number(match[2]), match[3])) {
+        stopped = true;
+        child.kill();
+        return;
+      }
+    }
+    pending = pending.slice(offset);
+  });
+  const [code, signal] = await closed;
+  if (stderr || (!stopped && (pending || (code !== 0 && code !== 1))))
+    throw Error('git grep: ' + (stderr.trim() || signal || 'неполный результат поиска'));
+}
+
 export function git(cwd, args, env = {}, { diff = false, input = undefined, strict = false } = {}) {
   const result = spawnSync('git', ['--no-replace-objects', ...args], {
     cwd,
     input,
     maxBuffer: 128 * 1024 * 1024,
-    env: {
-      PATH: process.env.PATH,
-      LC_ALL: 'C',
-      GIT_CONFIG_GLOBAL: devNull,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_ATTR_NOSYSTEM: '1',
-      GIT_NO_LAZY_FETCH: '1',
-      GIT_ALLOW_PROTOCOL: '',
-      GIT_OPTIONAL_LOCKS: '0',
-      ...env,
-    },
+    env: { ...gitEnvironment(), ...env },
   });
   if (result.error) throw result.error;
   if ((result.status !== 0 && !(diff && result.status === 1)) || (strict && result.stderr.length)) {

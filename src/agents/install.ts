@@ -1,11 +1,11 @@
 import { version } from "../index.mjs";
 import { resolveConfig } from "../config/resolve.js";
 import { configPath } from "../storage/profiles.mjs";
-import { ownership } from "../application/update.js";
+import { readManifest } from "../application/update.js";
 import { revision } from "../markdown/entities.mjs";
 import { read } from "../storage/transactions.mjs";
 import { apply, missing } from "../storage/setup.mjs";
-import { adapters, selectAgents, skills, templates } from "./adapters.js";
+import { adapters, selectAgents, previousSkills, skills, templates } from "./adapters.js";
 
 export interface AgentOptions {
   agents?: string[];
@@ -48,11 +48,10 @@ export function agentSkills(root: string, action: "install" | "update", options:
     const manifest = directory + "/.planstage.json",
       raw = load(manifest);
     if (raw === null && action === "update") throw Error("Сначала выполните planstage agent install --agents " + id);
-    const hashes = ownership(raw, manifest, id);
-    if (
-      raw !== null &&
-      (Object.keys(hashes).length !== skills.length || skills.some((s) => !Object.hasOwn(hashes, s)))
-    )
+    const installed = raw === null ? undefined : readManifest(raw, manifest, id);
+    const hashes = installed?.hashes ?? {};
+    const expected = installed?.version === version ? skills : previousSkills;
+    if (installed && (Object.keys(hashes).length !== expected.length || expected.some((s) => !Object.hasOwn(hashes, s))))
       throw Error("Проверьте список навыков в " + manifest);
     const next: Record<string, string> = {};
     folders.push(directory.split("/")[0]!, directory);
@@ -62,7 +61,7 @@ export function agentSkills(root: string, action: "install" | "update", options:
       folders.push(folder);
       const before = load(path);
       next[name] = revision(text);
-      if (before !== null && (raw === null || (revision(before) !== hashes[name] && before !== text))) {
+      if (before !== null && (!Object.hasOwn(hashes, name) || (revision(before) !== hashes[name] && before !== text))) {
         conflicts.push({
           path,
           action:

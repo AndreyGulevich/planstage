@@ -5,6 +5,7 @@ const commands = {
   list: "[--scope NAME] [--status active|blocked|verifying|completed|cancelled] [--type feature|legacy] [--search TEXT]",
   create: "--name TITLE --slug SLUG --issue TEXT [--delivery commit|mr|pr|manual [--target BRANCH] [--epic BRANCH [--epic-merge none|git|mr]]] [--base REF] [--scope NAME] [--dry-run]",
   status: "ID [--stage ST]",
+  "verify-change": "ID [--file FILE] [--project HTTPS_URL]",
   next: "[ID] [--actor NAME] [--verified [--file FILE] [--project HTTPS_URL]]",
   why: "ID ST [--actor NAME] [--file FILE] [--project HTTPS_URL]",
   context: "ID ST --revision SHA256 --eligibility-digest SHA256 [--actor NAME] [--file FILE] [--project HTTPS_URL]",
@@ -45,7 +46,7 @@ export function parseOptions(args, spec) {
   return parsed;
 }
 
-export async function runPlan(root, op, args) {
+export async function runPlan(root, op, args, trustedProvider) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return { help: usage(op) };
   const {values,positionals} = parseOptions(args,commands[op]);
   const [key, section] = positionals;
@@ -61,7 +62,7 @@ export async function runPlan(root, op, args) {
     (op === "validate" && !values.mode)
   )
     throw Error(usage(op));
-  const provider = values.project && createGitlabProvider({ project: values.project });
+  const provider = trustedProvider ?? (values.project && createGitlabProvider({ project: values.project }));
   const api = createPlanStage({ root, provider });
   if (legacy.has(op)) {
     const historical = values.head ?? values.ref ?? values.to;
@@ -72,6 +73,9 @@ export async function runPlan(root, op, args) {
       throw Error(op + " требует профиля enterprise. Для переносимых схем используйте graph и delivery.");
   }
   switch (op) {
+    case "verify-change":
+      if (values.project && !values.file) throw Error(usage(op));
+      return api.verifyChange(key, values.file);
     case "next":
       if (values.verified) return api.verifiedNext(key,values.file,{actor:values.actor});
       if (values.file || values.project) throw Error(usage(op));
@@ -98,4 +102,27 @@ export async function runPlan(root, op, args) {
     default:
       return api[op](key, values);
   }
+}
+
+/** @param {import("../index.js").VerificationReport} report */
+export function formatVerification(report) {
+  const { id, path, head, revision, completeness, issues, references, links } = report;
+  const lines = [
+    id + " · " + path + " · " + report.schema + " v" + report.schemaVersion,
+    "Редакция " + revision + " · HEAD " + head,
+    "Автоматические проверки · " + report.status,
+    "Полнота · завершено по плану " + completeness.completed + "/" + completeness.total +
+      " этапов, требований " + report.requirements.length + ", проверок " + report.checks.length,
+    "Подтверждения поставки · " + (report.delivery === "NOT_VERIFIED" ? "не проверены" : report.delivery),
+    "Корректность · поведение и сценарии требуют проверки кода и тестов",
+    "Согласованность · " + (report.coherence === "NOT_APPLICABLE" ? "схема не задаёт проектных решений" : "сверьте код с проектными решениями"),
+    ...links.map(l => [l.requirement,l.stage,l.check].join(" → ")),
+    ...report.stages.filter(s => s.files.length).map(s => s.id + " · " + s.files.join(", ")),
+    ...issues.map(i => [i.severity,i.id,i.message].filter(Boolean).join(" · ")),
+  ];
+  if (references.length) lines.push("Упоминания в HEAD (подсказки для поиска)",
+    ...references.map(r => r.id + " · " + r.path + ":" + r.line));
+  if (report.truncated) lines.push("Показаны только первые " + references.length + " упоминаний");
+  lines.push("Для проверки реализации вызовите навык planstage-verify-change " + id + ". Приёмка проводится отдельно.");
+  return lines.join("\n").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g," ");
 }

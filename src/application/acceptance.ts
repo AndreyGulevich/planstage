@@ -1,4 +1,4 @@
-import { deliverySnapshot } from "./evidence.js";
+import { deliverySnapshot, verifiedRemovalIds } from "./evidence.js";
 import { validate } from "./validate.mjs";
 import { allowed, finalIssues } from "../core/lifecycle.js";
 import type { DeliveryReport, Status } from "../core/delivery.js";
@@ -35,20 +35,10 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   const reasons = new Set<string>();
   const open = new Set<string>();
   const snapshot = await deliverySnapshot(project,config,provider,doc,evidence,current,true,operation);
-  // verifyEnterprise уже сверил удаления с Git и обеими выдачами GitLab.
-  // Передаём дальше только номера из общего успешного снимка этой редакции.
-  const verifiedRemovals = new Set<number>();
+  const verifiedRemovals = portable ? new Set<number>() : verifiedRemovalIds(snapshot);
   const series = snapshot.seriesDecision && snapshot.report.status === "READY" ?
     {decision:snapshot.seriesDecision, commits:Object.fromEntries(snapshot.report.steps.map(s => [s.id,s.commits!]))} : undefined;
   const seriesStages = new Set(Object.keys(series?.commits ?? {}));
-  if (!portable && snapshot.report.status === "READY") {
-    for (const fact of snapshot.facts) {
-      if (!fact || typeof fact !== "object" || Array.isArray(fact) || !Array.isArray(fact.deletions)) continue;
-      for (const row of fact.deletions)
-        if (row && typeof row === "object" && !Array.isArray(row) && typeof row.iid === "number")
-          verifiedRemovals.add(row.iid);
-    }
-  }
   if (!validStatus || !allowed(record.status, "completed")) reasons.add("INVALID_STATUS");
   if (portable) {
     const result = portable.parse(doc.text);

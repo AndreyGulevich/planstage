@@ -22,7 +22,7 @@ for (const [command, file, managed] of [
   const config = ".planstage/config.yaml";
   save(config, read(config).replace(/^version: 1/m, "version: 2"));
   const old = JSON.parse(read(file));
-  for (const version of ["0.2.1","0.3.0","0.3.1","0.3.2","0.4.0","0.4.1","0.4.2","0.5.0","0.5.1","0.6.0","0.7.0","0.7.1","0.7.2","0.8.0","0.9.0","0.9.1","0.9.2","0.9.3","0.10.0","0.10.1","0.11.0-codex.0","0.11.0-codex.1"]) {
+  for (const version of ["0.2.1","0.3.0","0.3.1","0.3.2","0.4.0","0.4.1","0.4.2","0.5.0","0.5.1","0.6.0","0.7.0","0.7.1","0.7.2","0.8.0","0.9.0","0.9.1","0.9.2","0.9.3","0.10.0","0.10.1","0.11.0-codex.0","0.11.0-codex.1","0.11.0"]) {
     save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }
@@ -58,6 +58,7 @@ for (const [command, file, managed] of [
 test("Четыре адаптера сохраняют местные изменения и отклоняют непроверенную версию",()=>{
   const {cwd,run}=emptyProject();
   const {agents,skills}=run(["agent","list"]);
+  assert.ok(skills.includes("planstage-verify-change"));
   assert.deepEqual(agents.map(a=>a.id),["codex","claude","cursor","copilot"]);
   const all=["--agents",agents.map(a=>a.id).join(",")];
   run(["agent","install",...all]);
@@ -90,4 +91,26 @@ test("Повторный init без npm сохраняет ручную час�
     assert.deepEqual([files,dirs,conflicts],[[],[],[]]);
     assert.equal(readFileSync(file,"utf8"),first);
   }
+});
+
+test("Обновление с пяти навыков не присваивает чужой файл и требует полный новый манифест", () => {
+  const {cwd,run}=emptyProject();
+  const args=["agent","update","--agents","codex"];
+  const dir=join(cwd,".agents/skills"), name="planstage-verify-change";
+  const file=join(dir,name,"SKILL.md"), meta=join(dir,".planstage.json");
+  const old=JSON.parse(fixture[".agents/skills/.planstage.json"]);
+  const raw=JSON.stringify({...old,version:"0.11.0"});
+  mkdirSync(join(dir,name),{recursive:true});
+  writeFileSync(meta,raw);
+  const preview=run([...args,"--dry-run"]);
+  assert.ok(preview.files.includes(".agents/skills/"+name+"/SKILL.md"));
+  writeFileSync(file,"Manual");
+  run([...args,"--revision",preview.revision],2);
+  assert.equal(run(args,1).conflicts[0].path,".agents/skills/"+name+"/SKILL.md");
+  assert.equal(readFileSync(file,"utf8"),"Manual");
+  assert.equal(readFileSync(meta,"utf8"),raw);
+  writeFileSync(meta,JSON.stringify({...old,version:manifest.version}));
+  run(args,2);
+  writeFileSync(meta,JSON.stringify({...old,hashes:{...old.hashes,extra:"1".repeat(64)}}));
+  run(args,2);
 });

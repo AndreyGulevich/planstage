@@ -9,12 +9,16 @@ import { blueprint, instructions, start, end, type InitOptions } from "./init.js
 type Settings = { dryRun?: boolean; revision?: string };
 type Conflict = { path: string; diff: string; action: string };
 export function ownership(raw: string | null, file: string, agent?: string): Record<string, string> {
-  if (raw === null) return {};
+  return raw === null ? {} : readManifest(raw, file, agent).hashes;
+}
+
+export function readManifest(raw: string, file: string, agent?: string): { version: string; hashes: Record<string, string> } {
   const data = JSON.parse(raw);
   const alpha = /^0\.1\.0-alpha\.(0|[1-9]\d*)$/;
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.11.0" &&
     data?.version !== "0.11.0-codex.1" &&
     data?.version !== "0.11.0-codex.0" &&
     data?.version !== "0.10.1" &&
@@ -52,7 +56,7 @@ export function ownership(raw: string | null, file: string, agent?: string): Rec
     !Object.values(data.hashes).every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))
   )
     throw Error("Проверьте формат " + file);
-  return data.hashes;
+  return { version: data.version, hashes: data.hashes };
 }
 
 function difference(before: string, after: string) {

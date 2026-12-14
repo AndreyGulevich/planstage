@@ -1,7 +1,8 @@
 import { bundledSkill } from "../storage/setup.mjs";
 import { yaml } from "../schemas/registry.js";
 
-export const skills = ["plan", "implement", "review", "revise", "complete"].map((key) => "planstage-" + key);
+export const previousSkills = ["plan", "implement", "review", "revise", "complete"].map((key) => "planstage-" + key);
+export const skills = [...previousSkills, "planstage-verify-change"];
 
 // Проверка обнаружения файлов не подтверждает запуск модели или работу других версий.
 function adapter(id: string, directory: string, discoveryVersions: string[] = []) {

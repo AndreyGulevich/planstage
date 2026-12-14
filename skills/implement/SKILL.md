@@ -50,3 +50,7 @@ Use the selected ID, stage, revision and eligibilityDigest from the first respon
 Preserve unrelated changes. Reproduce the expected behavior with a failing test, implement only the agreed stage and rerun the test. Follow the project’s impact analysis and verification rules. Run `planstage check --all --json` after edits. Record what ran, what failed and what remains unverified. Report the stage and changed paths without advancing another stage.
 
 For enterprise check the approved plan MR in target even for commit delivery. Require READY for this stage against deliveryPolicy.stageTarget and the current revision. Never infer approval from a local catalog.
+
+## After the last stage
+
+When all executable stages of the plan are complete (exclude Group and Retired), recommend running the `planstage-verify-change` skill with the full plan ID before `planstage acceptance`. The review compares the whole plan with the implementation and tests. Leave acceptance and closure to `planstage-complete`.

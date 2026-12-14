@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
-import { planCommand, planHelp, runPlan } from "../dist/cli/plans.mjs";
+import { planCommand, planHelp, runPlan, formatVerification } from "../dist/cli/plans.mjs";
 import { managedCommand, managedHelp, runManaged } from "../dist/cli/managed.js";
 import { setupCommand } from "../dist/cli/setup.js";
 import { parseArgs } from "node:util";
@@ -78,10 +78,13 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
 } else if (command==="codex" || wizard || managed || planCommand(command)) {
   try {
     const result = command==="codex" ? await (await import("../dist/cli/codex.mjs")).checkCodex(process.cwd(),args.slice(1),json) :
-      wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) : await (managed ? runManaged : runPlan)(process.cwd(), command, args.slice(1));
-    console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
-    if (["READY","BLOCKED","UNKNOWN"].includes(result.status))
-      process.exitCode = {READY:0,BLOCKED:1,UNKNOWN:2}[result.status];
+      wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) :
+      managed ? await runManaged(process.cwd(), command, args.slice(1)) :
+      await runPlan(process.cwd(), command, args.slice(1), command === "verify-change" ? trustedProvider : undefined);
+    if (command === "verify-change" && !json && !result.help) console.log(formatVerification(result));
+    else console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
+    if (["READY","PASS","BLOCKED","UNKNOWN"].includes(result.status))
+      process.exitCode = {READY:0,PASS:0,BLOCKED:1,UNKNOWN:2}[result.status];
     else if (result.readiness === "UNKNOWN") process.exitCode = 2;
     else if (result.readiness === "BLOCKED" || result.errors?.length || (result.mode === "final" && result.pending?.length)) process.exitCode = 1;
   } catch ({ message }) {
