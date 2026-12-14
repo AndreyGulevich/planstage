@@ -1,5 +1,7 @@
 # Upgrading to the 0.7.2 candidate
 
+**Breaking change for 0.6.1.** Read [From 0.6.1](#from-061) before running any updates. Keep the old executable available until verification is complete.
+
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
 Use a disposable checkout to test the upgrade and rollback.
@@ -139,6 +141,8 @@ required CI jobs and both scopes separately before enabling a consumer.
 
 ## Managed installations
 
+For manifests written by 0.6.1, follow [the manual migration](#from-061) instead of the in-place steps below.
+
 Complete [catalog migration](#catalog-migration) before updating older managed installations.
 Installation and skill manifests from 0.3.2 and 0.6.0 remain readable.
 For an offline upgrade test in the package checkout, point `PLANSTAGE_032_ARCHIVE`,
@@ -172,6 +176,98 @@ Include untracked files. Repeat applicable previews and expect empty `dirs`,
 Repeat the previews in the target checkout before applying there.
 For rollback, recover pending operations first, preserve later work separately,
 then restore the previous snapshot and tool together.
+
+## From 0.6.1
+
+**Breaking change.** Both `update` and `agent update` exit with code 2 on a 0.6.1
+manifest, including during preview. Recreate each affected installation as a unit.
+Never edit the version or hashes in a manifest. The project configuration and plans
+can stay at v2. Neither `migrate-delivery` nor `enroll` is needed for an existing v2 catalog.
+
+### 1. Preserve and check the old installation
+
+Stop writers and finish interrupted operations with 0.6.1. Save a complete snapshot
+outside the checkout, including untracked files, local edits, settings, plans, assets,
+receipts, evidence, client instructions, manifests, the old package and lockfile.
+Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
+and [install 0.7.2 separately](#install-the-candidate) as `PF`.
+
+Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
+directory reported by `agent list` for `.planstage.json`. Skip components that were
+never installed. Restore missing manifests from backup if files were previously managed.
+The example uses a standard Russian project with local delivery and Codex skills.
+
+```sh
+"$OLD" --version
+"$PF" --version
+"$OLD" doctor --json
+"$OLD" check --all --json
+"$OLD" agent list --json
+"$OLD" update --dry-run --json
+"$OLD" agent update --agents codex --dry-run --json
+```
+
+Run the last two checks only for installed components. Record the project preview's
+`selected` settings. Stop on errors, unexpected changes or conflicts. Save customizations
+separately and compare them with the original 0.6.1 files before proceeding.
+
+### 2. Generate clean replacements
+
+Use an empty Git project outside both the backup and the working copy. Match the old
+schema, language, project type, provider, target branch and configured agents.
+For a local schema, copy its trusted definitions and parents to the corresponding
+schema directory first. Repeat skill installation for each previously installed client.
+Skip skill installation if there were no skills. A skills-only migration needs only
+`agent install` with an explicit client ID.
+
+```sh
+FRESH=$(mktemp -d)
+git init -q -b main "$FRESH"
+(
+  cd "$FRESH" || exit 1
+  "$PF" init --non-interactive --type generic --schema standard --language ru --provider local --branch main --agents codex &&
+  "$PF" agent install --agents codex
+)
+```
+
+Stop if generation fails. For custom storage paths or multiple scopes that `init`
+cannot reproduce, keep the old installation until the project owner has mapped the
+paths and verified the replacement. Do not initialize over the existing project.
+
+### 3. Transfer only managed files
+
+In the disposable copy, compare both manifests and the files listed in `hashes`.
+Review the diff before replacing anything. Stop if paths, client IDs or block
+boundaries do not match the intended installation.
+
+- For the project, copy the generated template to the same relative path.
+  If the manifest includes `AGENTS.md`, replace only the block from
+  `<!-- planstage:start -->` through `<!-- planstage:end -->`, including its final
+  newline. Keep all surrounding text. Copy the generated project manifest last.
+- For each affected client, copy only the generated `<skill>/SKILL.md` files
+  listed in that client's manifest, then its `.planstage.json`. For Codex these
+  paths are under `.agents/skills/`. Preserve unrelated skills and supporting files.
+- Keep the original `config.yaml`, local schemas, plan indexes, plans, assets and
+  receipts. Do not copy the fresh project's configuration, empty index or Git directory.
+
+### 4. Verify and switch
+
+From the disposable copy, repeat the applicable previews with the new executable.
+
+```sh
+"$PF" update --dry-run --json
+"$PF" agent update --agents codex --dry-run --json
+"$PF" doctor --json
+"$PF" check --all --json
+```
+
+Expect empty `dirs`, `files` and `conflicts` in the previews. Verify plan IDs,
+revisions, manual text and project checks against the backup. Reconcile saved
+customizations separately. Edits inside managed files can cause future conflicts.
+Update JavaScript callers to use `await api.next(id)`. Switch the pinned package
+and lockfile together with the reviewed replacements and repeat verification.
+On failure, stop writers, preserve any subsequent edits and restore the entire
+snapshot and 0.6.1 executable together. Repeat the original checks.
 
 ## From 0.6.0
 
