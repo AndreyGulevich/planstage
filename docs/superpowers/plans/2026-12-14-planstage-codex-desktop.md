@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node.js ≥22.12, Git, TypeScript/ESM, node:test, HTML/CSS/JS, macOS, локальные Codex CLI и Desktop для ручной проверки.
 
-**Spec:** [Дизайн интеграции](../specs/2026-12-14-planstage-codex-desktop-design.md). Реализация в локальной сборке `0.11.0-codex.1`. Пилот Desktop не принят. Исходная точка — рабочее пространство 0.10. Номер выпуска согласовать отдельно от линии 0.11–0.13.
+**Spec:** [Дизайн интеграции](../specs/2026-12-14-planstage-codex-desktop-design.md). Реализация в PlanStage `0.11.0`. Пилот Desktop не принят. Исходная точка — рабочее пространство 0.10.
 
 ## Итог проверки 14 декабря 2026 года
 

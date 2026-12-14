@@ -124,7 +124,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     serial = 0;
   function navigation(page) {
     document.documentElement.lang = en ? "en" : "ru";
-    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.11.0-codex.1";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.11.0";
     document.querySelector("nav").innerHTML = [
       [3, t("Обзор", "Overview"), "layers"],
       [4, t("Планы", "Plans"), "file"],

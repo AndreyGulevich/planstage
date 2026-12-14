@@ -34,7 +34,9 @@ Overview, Plans and My work support English and Russian. The builder, catalog an
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-**Optional Codex Desktop pilot.** Run `planstage ui --codex` to check the local installation and preview a discussion. Select your executor ID, review the exact text and copy it only if sharing is allowed. Desktop did not preserve read-only permissions in testing. This build blocks opening chats and sending messages, including implementation tasks. Restart without the flag to disable the pilot. Ordinary UI requires no Codex installation. See `docs/codex-desktop.ru.md` in the matching source checkout. PlanStage 0.11.0-codex.1 is a local prerelease. [Install from an archive](#install-from-an-archive).
+**Optional Codex Desktop pilot.** Run `planstage ui --codex` to check the local installation and preview a discussion. Select your executor ID, review the exact text and copy it only if sharing is allowed. Desktop did not preserve read-only permissions in testing. This build blocks opening chats and sending messages, including implementation tasks. Restart without the flag to disable the pilot. Ordinary UI requires no Codex installation. See `docs/codex-desktop.ru.md` in the matching source checkout.
+
+Install the pilot from npm with `npm install --ignore-scripts --save-dev --save-exact planstage@0.11.0`, or [install from an archive](#install-from-an-archive).
 
 - **Overview.** Select active plans, overdue reviews, blocked plans or plans awaiting acceptance. Counts reflect document states. The last group includes verifying plans and active plans with all working stages marked delivered.
 - **Plans.** Search and filter across all states. Open a plan to compare graph-confirmed delivery, base eligibility and acceptance. Creating a plan opens its details.
@@ -113,18 +115,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.11.0-codex.1.tgz"
+ARCHIVE="$PWD/planstage-0.11.0.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.11.0-codex.1.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.11.0.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.11.0-codex.1.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.11.0.tgz
 ./node_modules/.bin/planstage --version
 ```
 

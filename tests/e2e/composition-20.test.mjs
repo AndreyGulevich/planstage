@@ -10,7 +10,7 @@ import {setup,connect,draft,request,ready} from "../helpers/managed.mjs";
 
 test("Установленный кандидат и инструкции",async()=>{
   const pkg=await installed();
-  assert.equal(pkg.version,"0.11.0-codex.1");
+  assert.equal(pkg.version,"0.11.0");
   const missingExports=["createPlanStage","localRegistry","transfer","compose","reduce","emptySnapshot"].filter(k=>!pkg[k]);
   assert.deepEqual(missingExports,[]);
   assert.ok(!manifest.files.some(f=>/(^|\/)(tests|\.git|\.planstage)\/|snapshot\.json|agent-plan-create\.json/.test(f.path)));
