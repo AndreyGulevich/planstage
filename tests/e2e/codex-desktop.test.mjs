@@ -101,3 +101,28 @@ test("Закрытие RPC не ждёт потомка, унаследовав�
   assert.deepEqual(cap.reasons, ["CODEX_RPC"]);
   assert.equal(cap.canDiscuss, false);
 });
+
+test("установленный Desktop выбирает собственный CLI и отвергает подмену в PATH", async (t) => {
+  const { desktop } = await import(join(temp, "node_modules/planstage/dist/providers/codex-desktop.mjs"));
+  const { symlinkSync, writeFileSync, unlinkSync } = await import("node:fs");
+  const { cwd } = emptyProject();
+  const fake = server(temp, cwd);
+  fake.installation.matrix[0].permissions = "desktop-current";
+  const previous = process.env.PATH;
+  t.after(() => { process.env.PATH = previous; });
+  process.env.PATH = cwd;
+  const adapter = desktop(cwd, fake.installation);
+  assert.equal(adapter.checkCommand, undefined);
+  const local = join(cwd, "node_modules");
+  symlinkSync(join(temp, "node_modules"), local);
+  assert.equal(adapter.checkCommand, "./node_modules/planstage/bin/planstage.mjs");
+  const cap = await adapter.probe();
+  assert.equal(cap.permissions, "desktop-current");
+  assert.equal(cap.canDiscuss && cap.canOpen && cap.canImplement, true);
+  unlinkSync(local);
+  process.env.PATH = join(temp, "node_modules/.bin");
+  assert.equal(adapter.checkCommand, "planstage");
+  writeFileSync(join(cwd, "planstage"), "#!/bin/sh\nexit 1", { mode: 0o755 });
+  process.env.PATH = cwd + ":" + process.env.PATH;
+  assert.equal(adapter.checkCommand, undefined);
+});

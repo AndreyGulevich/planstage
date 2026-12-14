@@ -26,6 +26,12 @@ for (const [command, file, managed] of [
     save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }
+  save(file,JSON.stringify({...old,version:"0.11.1"}));
+  assert.ok(run([...command,"--dry-run"]).files.includes(file));
+  if (!old.id) {
+    save(file,JSON.stringify({...old,version:"0.12.0"}));
+    assert.ok(run([...command,"--dry-run"]).files.includes(file));
+  }
   for (const patch of [{ version: "0.1.1" }, { version: "0.1.0-alpha.25" }, { format: 2 },
     { id: "other" }, { hashes: {} }, { hashes: { ...old.hashes, [Object.keys(old.hashes)[0]]: "BAD" } }]) {
     const raw = JSON.stringify({ ...old, ...patch });
@@ -66,9 +72,15 @@ test("Четыре адаптера сохраняют местные измен
   for(const {id,directory,format} of agents) {
     const args=["agent","update","--agents",id];
     run([...args,"--client-version","99.0.0"],2);
-    const meta=JSON.parse(readFileSync(join(cwd,directory,".planstage.json")));
+    const manifestPath=join(directory,".planstage.json");
+    const meta=JSON.parse(readFileSync(join(cwd,manifestPath)));
     assert.equal(meta.format,format);
     for(const name of skills) assert.ok(readFileSync(join(cwd,directory,name,"SKILL.md"),"utf8").includes("name: "+name));
+    writeFileSync(join(cwd,manifestPath),JSON.stringify({...meta,version:"0.12.0"}));
+    const preview=run([...args,"--dry-run"]);
+    assert.deepEqual(preview.files,[manifestPath]);
+    run([...args,"--revision",preview.revision]);
+    assert.deepEqual(JSON.parse(readFileSync(join(cwd,manifestPath))),meta);
     const file=join(cwd,directory,skills[0],"SKILL.md");
     writeFileSync(file,"Manual");
     assert.equal(run(args,1).conflicts.length,1);

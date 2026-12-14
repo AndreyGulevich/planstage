@@ -59,7 +59,7 @@ const acceptanceMessages = {
   STALE_SNAPSHOT: ["Реестр изменился. Обновите карточку.", "The registry changed. Refresh the plan."],
   UNASSIGNED_CHECK: ["Свяжите проверки с этапами.", "Link checks to stages."],
 };
-export function workspace({ main, api, esc, button, title, icon, navigate }) {
+export function workspace({ main, api, esc, button, title, icon, navigate, dialog, dlg }) {
   let en = sessionStorage.getItem("lang") === "en";
   const t = (ru, eng) => (en ? eng : ru);
   const reason = (code) =>
@@ -115,7 +115,8 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     origin,
     data,
     actor = "",
-    actorInput = "",
+    identity,
+    saving,
     report,
     selected = "",
     offset = 0,
@@ -123,8 +124,9 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     current,
     serial = 0;
   function navigation(page) {
+    actorHeader();
     document.documentElement.lang = en ? "en" : "ru";
-    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.12.0";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.12.1";
     document.querySelector("nav").innerHTML = [
       [3, t("Обзор", "Overview"), "layers"],
       [4, t("Планы", "Plans"), "file"],
@@ -271,8 +273,67 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       '</div><section class="card results" aria-live="polite"></section>';
     results();
   }
-  function actorForm() {
-    return `<form class="card part ws-form"><label>${t("ID исполнителя", "Executor ID")}<input required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.@\\-]*" value="${esc(actorInput)}"></label><button class="primary">${t("Проверить", "Check")}</button></form>`;
+  const editable = () => ["declared", "local"].includes(identity?.mode);
+  const choose = () => t("Выбрать ID", "Choose ID");
+  const actorIssue = () =>
+    identity?.mode === "verified"
+      ? t("Доверенный источник не подтвердил личность. Ручной выбор недоступен.",
+          "The trusted provider did not confirm your identity. Manual selection is disabled.")
+      : t("Не удалось определить исполнителя. Проверьте конфигурацию проекта и привязку реестра.",
+          "Could not identify the executor. Check the project configuration and registry binding.");
+  function actorHeader() {
+    const header = document.querySelector(".executor");
+    if (!identity || current === undefined || saving) {
+      header.innerHTML = "";
+      return;
+    }
+    const label = actor || (editable() ? choose() : t("Нет ID", "No ID"));
+    const hint = t("Исполнитель", "Executor") + " · " + label;
+    header.innerHTML = `<button data-action="executor" aria-haspopup="dialog" title="${esc(hint)}" aria-label="${esc(hint)}">
+      ${icon(editable() ? "user" : "shield", 16)}<span>${esc(label)}</span></button>`;
+  }
+  function actorPrompt() {
+    if (actor) return "";
+    return editable()
+      ? button("executor", t("Выбрать исполнителя", "Choose executor"), "", "", "user")
+      : notice(actorIssue());
+  }
+  function chooseActor() {
+    const title = t("Исполнитель", "Executor");
+    if (!editable()) return dialog(title, notice(actor
+      ? t("ID из доверенного источника", "ID from trusted provider") + " · " + actor
+      : actorIssue()));
+    dialog(
+      title,
+      notice(t("Выбор действует для «Моей работы» и Codex. Сам по себе ID не даёт прав.",
+        "This ID applies to My work and Codex. Selecting an ID does not grant access.")) +
+      '<div class="actor-list">' + identity.actors.map((id) =>
+        button("pick-id", id, id, id === actor ? "sel" : "")).join("") + '</div>' +
+      `<label class="field" for="executor-id">${t("ID исполнителя", "Executor ID")}</label>
+      <input id="executor-id" required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.@\\-]*" value="${esc(actor)}" autocomplete="off">`,
+      "save-id", t("Выбрать", "Select"),
+    );
+    const field = dlg.querySelector("#executor-id");
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") dlg.querySelector('[data-action="save-id"]').click();
+    });
+    field.addEventListener("input", () => {
+      for (const option of dlg.querySelectorAll(".actor-list button"))
+        option.classList.toggle("sel", option.dataset.key === field.value);
+    });
+    if (!identity.actors.length) field.focus();
+  }
+  async function saveActor() {
+    const field = dlg.querySelector("#executor-id");
+    if (saving || !editable() || !field.reportValidity()) return;
+    const id = field.value;
+    dlg.close();
+    intent = origin = null;
+    report = null;
+    codex?.setActor("");
+    actor = "";
+    saving = api("selectActor", { actor: id }).catch(() => null);
+    await show(current, selected, true);
   }
   function detail(card) {
     const progress = card.progress;
@@ -295,7 +356,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       ) +
       (codex
         ? '<section class="card part cx-panel"><h2>Codex</h2>' +
-          actorForm() +
+          actorPrompt() +
           '<div class="cx-content" aria-live="polite"></div></section>'
         : "") +
       registry(card.registry) +
@@ -378,14 +439,14 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       ) +
       registry(report ? report.registry : data.registry) +
       notice(error) +
-      actorForm() +
+      actorPrompt() +
       notice(
         mode === "declared"
           ? t("Личность указана пользователем и не проверяется.", "Self-declared identity. No verification.")
-          : mode === "verified"
+          : mode === "verified" && !!actor
             ? t(
-                "Требуется подтверждение личности. Ввод ID не подтверждает права.",
-                "Verified identity required. Entering an ID does not prove access.",
+                "ID получен из доверенного источника.",
+                "The ID comes from a trusted provider.",
               )
             : "",
       ) +
@@ -405,7 +466,8 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
   async function panel(card, request) {
     const content = main.querySelector(".cx-content");
     if (!actor) {
-      if (intent) main.querySelector(".ws-form input").focus();
+      if (intent && editable() && !dlg.open) chooseActor();
+      intent = null;
       return;
     }
     content.textContent = t("Проверка…", "Checking…");
@@ -438,7 +500,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     if (serial !== request || actor !== id) return;
     const open = intent;
     intent = null;
-    if (open) await codex.handle(open.menu ? "cx-options" : "cx-stage", open.stage);
+    if (open && !dlg.open) await codex.handle(open.menu ? "cx-options" : "cx-stage", open.stage);
   }
   async function show(page, id = "", refresh = false) {
     codex?.dispose();
@@ -450,6 +512,25 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     main.className = "workspace";
     main.innerHTML = '<p class="ws-empty" role="status">' + t("Чтение…", "Loading…") + "</p>";
     try {
+      const pending = saving;
+      const saved = await pending;
+      if (serial !== request) return;
+      saving = undefined;
+      const nextIdentity = saved ?? await api("actorOptions").catch(() => ({ mode: "unavailable" }));
+      if (serial !== request) return;
+      if (actor !== (nextIdentity.actor ?? "") || identity?.mode !== nextIdentity.mode) {
+        report = intent = origin = null;
+        codex?.setActor("");
+      }
+      identity = nextIdentity;
+      actor = identity.actor ?? "";
+      codex?.setActor(actor);
+      actorHeader();
+      if (pending && !saved)
+        dialog(t("Не удалось сохранить ID", "Could not save ID"), notice(t(
+          "Проверьте ID и доступ к служебному каталогу Git.",
+          "Check the ID and access to the Git directory.",
+        )));
       if (!data || refresh) {
         const next = await api("overview");
         if (serial !== request) return;
@@ -471,10 +552,8 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       if (!id && page !== 4) watchRows();
     } catch {
       if (serial === request && page === 5 && data) {
-        actor = "";
         report = null;
         work(t("Проверьте ID исполнителя и повторите запрос.", "Check the executor ID and retry."));
-        main.querySelector("input").focus();
         return;
       }
       if (serial === request)
@@ -492,26 +571,6 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       filters[e.target.dataset.filter] = e.target.value;
       results();
     }
-    if (e.target.closest(".ws-form")) {
-      actorInput = e.target.value;
-      actor = "";
-      report = null;
-      codex?.dispose();
-      if (selected) {
-        main.querySelectorAll(".cx-content,.cx-step").forEach((el) => el.replaceChildren());
-        return;
-      }
-      main.querySelectorAll(".ws-label,section.card").forEach((el) => el.remove());
-    }
-  });
-  main.addEventListener("submit", (e) => {
-    if (!e.target.matches(".ws-form")) return;
-    e.preventDefault();
-    actor = e.target.querySelector("input").value.trim();
-    if (selected) {
-      intent ??= {};
-      show(4, selected, true);
-    } else show(5);
   });
   async function action(op, key) {
     if (codex && op.startsWith("cx-")) {
@@ -522,11 +581,25 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
               stage: document.querySelector("#cx-stage")?.value,
               replace: document.querySelector("#cx-new")?.checked === true,
             }
-          : undefined;
+          : op === "cx-send"
+            ? { acceptDesktopPermissions: dlg.querySelector("#cx-consent")?.checked === true }
+            : undefined;
       await codex.handle(op, key, selection);
       return true;
     }
     switch (op) {
+      case "executor":
+        chooseActor();
+        break;
+      case "pick-id": {
+        const field = dlg.querySelector("#executor-id");
+        field.value = key;
+        field.dispatchEvent(new Event("input"));
+        break;
+      }
+      case "save-id":
+        await saveActor();
+        break;
       case "lang":
         en = !en;
         sessionStorage.setItem("lang", en ? "en" : "ru");
@@ -572,7 +645,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     return true;
   }
   return {
-    enableCodex(create, dialog, dlg) {
+    enableCodex(create) {
       codex = create({
         api,
         translate: t,
@@ -586,12 +659,18 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
         },
         async reload(requestId) {
           dlg.close();
+          const previous = actor;
+          const request = serial + 1;
           await show(4, selected, true);
-          if (requestId && selected) await codex.handle("cx-refresh-pending");
+          if (requestId && selected && request === serial && actor === previous)
+            await codex.handle("cx-refresh-pending");
         },
       });
       dlg.addEventListener("close", () => {
-        if (!dlg.open) codex.cancel();
+        if (!dlg.open) {
+          codex.cancel();
+          if (dlg.querySelector(".cx-body")) dlg.replaceChildren();
+        }
       });
       codex.probe();
     },

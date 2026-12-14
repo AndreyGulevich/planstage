@@ -1,8 +1,8 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { installedCheckCommand } from "../providers/codex-rpc.mjs";
 import { readBinding } from "../storage/git-registry.js";
-import { links, ownerAlive, reserve, resolveLink } from "../storage/codex-links.mjs";
+import { links, ownerAlive, persistResult, reserve, reserveOpening, resolveLink } from "../storage/codex-links.mjs";
 import { access, historyAccess, sensitive } from "./codex-access.mjs";
 import { isPending, observation } from "./codex-observe.mjs";
 import { blocked, environment, hash, unknown } from "./enroll.mjs";
@@ -20,7 +20,8 @@ const chat = (j, id) => j.links.find((l) => l.linkId === id);
 const validHash = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const uuid = (value) => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
 const intentNeedsConfirmation = (link, { intent, mode }) =>
-  mode === "single" && !!link?.threadId && link.threadIntent !== intent;
+  !!link?.threadId && (["mixed", "desktop-current"].includes(link.threadIntent) ||
+    (mode === "single" && link.threadIntent !== intent));
 function requireMatch(ok) {
   if (!ok) throw Error("CONFLICT");
 }
@@ -72,7 +73,7 @@ function remember(map, id, value) {
   if (map.size >= 128) map.delete(map.keys().next().value);
   map.set(id, { ...value, expires: Date.now() + 300000 });
 }
-function selection(j, scope, target, requestId, a, canConfirmIntent) {
+function selection(j, scope, target, requestId, a, canConfirmIntent, permissions) {
   const link = resolveLink(j, scope, target);
   if (link) {
     for (const r of j.requests.filter((r) => r.linkId === link.linkId)) {
@@ -84,10 +85,10 @@ function selection(j, scope, target, requestId, a, canConfirmIntent) {
         return blocked("NEW_CHAT_REQUIRED");
     }
   }
-  if (intentNeedsConfirmation(link, target) && !canConfirmIntent) return blocked("CODEX_INTENT_UNCONFIRMED");
+  if (intentNeedsConfirmation(link, target) && !permissions && !canConfirmIntent) return blocked("CODEX_INTENT_UNCONFIRMED");
   // Проверяем те же ограничения на копии, без сохранения резерва.
   reserve(structuredClone(j), scope, target, { requestId });
-  return ready(hash({ requestId, target, scope, version: j.version, link, ...conditions(a) }));
+  return ready(hash({ requestId, target, scope, permissions, version: j.version, link, ...conditions(a) }));
 }
 
 function finish(r, phase, reason) {
@@ -111,22 +112,40 @@ export function codex(base, api) {
   const { root, desktop } = base,
     previews = new Map(),
     decisions = new Map();
-  const command = desktop?.checkCommand;
-  const checkCommand =
-    typeof command === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(command) ? command : undefined;
-  const admission = (target, requestId) => access(base, api, target, requestId, checkCommand);
+  function checkCommand() {
+    const command = desktop?.checkCommand;
+    if (typeof command !== "string") return;
+    if (command.startsWith("./") && command === installedCheckCommand(root)) return command;
+    return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(command) ? command : undefined;
+  }
+  async function admission(target, requestId) {
+    const command = checkCommand();
+    if (target.intent === "implement" && !command) return blocked("CODEX_CHECK_UNAVAILABLE");
+    const result = await access(base, api, target, requestId, command);
+    if (target.intent === "implement" && result.status === "READY") {
+      const guard = result.value.guard;
+      result.value.guard = async () => {
+        await guard();
+        requireMatch(command === checkCommand());
+      };
+    }
+    return result;
+  }
   const canConfirmIntent = () => typeof desktop?.confirmIntent === "function";
   async function probe() {
     try {
       const p = await desktop?.probe();
+      if (p?.permissions !== undefined && p.permissions !== "desktop-current") throw Error("CODEX_PERMISSIONS");
+      const command = checkCommand();
       const canOpen = p?.canOpen === true && validHash(p.profileHash);
       const reasons = p?.reasons.filter((s) => /^CODEX_[A-Z_]+$/.test(s)) ?? ["CODEX_DISABLED"];
-      if (canOpen && p.canImplement && !checkCommand) reasons.push("CODEX_CHECK_UNAVAILABLE");
+      if (canOpen && p.canImplement && !command) reasons.push("CODEX_CHECK_UNAVAILABLE");
       return {
         canOpen,
         profileHash: p?.profileHash,
         canDiscuss: canOpen && p.canDiscuss === true,
-        canImplement: canOpen && p.canImplement === true && !!checkCommand,
+        canImplement: canOpen && p.canImplement === true && !!command,
+        ...(p?.permissions && { permissions: p.permissions }),
         reasons,
       };
     } catch {
@@ -138,7 +157,7 @@ export function codex(base, api) {
   async function verify(p, store, target) {
     const current = await probe();
     requireMatch(
-      current.profileHash === p.profileHash &&
+      current.profileHash === p.profileHash && current.permissions === p.permissions &&
         (!target || enabled(current, target)) &&
         storeFor(current).scope === store.scope,
     );
@@ -159,10 +178,11 @@ export function codex(base, api) {
     const store = !copyOnly && links(root, p.profileHash, a.binding);
     const digest = copyOnly
       ? ready(hash({ target, requestId, text }))
-      : selection(store.read(), store.scope, target, requestId, a, canConfirmIntent());
+      : selection(store.read(), store.scope, target, requestId, a, canConfirmIntent(), p.permissions);
     if (digest.status !== "READY") return digest;
-    if (!copyOnly) remember(previews, requestId, { target: structuredClone(target), scope: store.scope, digest: digest.value });
-    return ready({ requestId, digest: digest.value, revision, text, claim, copyOnly, branch, head, target });
+    if (!copyOnly) remember(previews, requestId, { target: structuredClone(target), scope: store.scope, digest: digest.value, permissions: p.permissions });
+    return ready({ requestId, digest: digest.value, revision, text, claim, copyOnly, branch, head, target,
+      ...(!copyOnly && p.permissions && { permissions: p.permissions }) });
   }
 
   async function lookup(input) {
@@ -201,8 +221,18 @@ export function codex(base, api) {
     const fresh = await authorize(p, store, j, link);
     if (fresh.status !== "READY") return fresh;
     await allowed.value.guard();
-    requireMatch(chat(store.read(), id)?.threadId === link.threadId);
-    await desktop.open(link.threadId);
+    const latest = store.read(),
+      current = chat(latest, id);
+    requireMatch(current?.threadId === link.threadId);
+    if (p.permissions) {
+      const operationId = randomUUID();
+      store.change(latest.version, (draft) => reserveOpening(draft, chat(draft, id), operationId));
+      try {
+        await desktop.open(link.threadId);
+      } finally {
+        await store.finishOpening(id, operationId);
+      }
+    } else await desktop.open(link.threadId);
     return ready({ opened: true });
   }
 
@@ -214,6 +244,8 @@ export function codex(base, api) {
     if (allowed.status !== "READY") return allowed;
     const store = links(root, p.profileHash, allowed.value.binding);
     await verify(p, store);
+    const fresh = await historyAccess(base, api, plan, actor);
+    if (fresh.status !== "READY") return fresh;
     await allowed.value.guard();
     const journal = store.read();
     const existing = record(journal, requestId);
@@ -230,7 +262,9 @@ export function codex(base, api) {
     return ready({ recorded: !!existing });
   }
 
-  async function send({ requestId, digest }) {
+  async function send({ requestId, digest, acceptDesktopPermissions }) {
+    const saved = previews.get(requestId);
+    if (saved?.permissions && acceptDesktopPermissions !== true) return blocked("CODEX_PERMISSIONS_REQUIRED");
     const p = await probe();
     if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
     const store = storeFor(p),
@@ -238,20 +272,20 @@ export function codex(base, api) {
     async function replay(snapshot) {
       const existing = record(snapshot, requestId);
       requireMatch(existing && existing.digest === digest);
+      if (existing.permissions && acceptDesktopPermissions !== true) return blocked("CODEX_PERMISSIONS_REQUIRED");
       const allowed = await authorize(p, store, snapshot, chat(snapshot, existing.linkId));
       if (allowed.status !== "READY") return allowed;
       await allowed.value.guard();
       return ready(view(existing));
     }
     if (record(j, requestId)) return replay(j);
-    const saved = previews.get(requestId);
-    requireMatch(saved && saved.digest === digest && saved.expires > Date.now());
+    requireMatch(saved && saved.permissions === p.permissions && saved.digest === digest && saved.expires > Date.now());
     const { target } = saved;
     if (!enabled(p, target)) return blocked("CODEX_UNAVAILABLE");
     const result = await admission(target, requestId);
     if (result.status !== "READY") return result;
     const a = result.value;
-    const selected = selection(j, store.scope, target, requestId, a, canConfirmIntent());
+    const selected = selection(j, store.scope, target, requestId, a, canConfirmIntent(), p.permissions);
     if (selected.status !== "READY") return selected;
     requireMatch(selected.value === digest);
     await verify(p, store, target);
@@ -260,7 +294,7 @@ export function codex(base, api) {
     try {
       requireMatch(previews.get(requestId) === saved && saved.expires > Date.now());
       reserved = store.change(j.version, (draft) => {
-        reserve(draft, store.scope, target, { requestId, digest, ...conditions(a) });
+        reserve(draft, store.scope, target, { requestId, digest, permissions: p.permissions, ...conditions(a) });
       });
     } catch (error) {
       if (error.message === "CONFLICT") return replay(store.read());
@@ -296,24 +330,13 @@ export function codex(base, api) {
       r = record(updated, requestId);
       link = chat(updated, linkId);
     }
-    // Повторяем только локальную фиксацию результата. Перед каждым внешним
-    // действием запись намерения по-прежнему должна пройти с первого раза.
-    async function saveResult(action) {
-      for (const wait of [0, 10, 30, 80, 160]) {
-        if (wait) await delay(wait);
-        try {
-          return save(action);
-        } catch (error) {
-          if (!["CONFLICT", "UNKNOWN"].includes(error.message) || wait === 160) throw error;
-        }
-      }
-    }
+    const saveResult = (action) => persistResult(() => save(action));
     async function done(phase, reason, details) {
       await saveResult((row) => finish(Object.assign(row, details), phase, reason));
       return ready(view(r));
     }
     try {
-      const switchIntent = intentNeedsConfirmation(link, target);
+      const switchIntent = !p.permissions && intentNeedsConfirmation(link, target);
       if (switchIntent) {
         await verify(p, store, target);
         await readThread(link.threadId);
@@ -340,22 +363,26 @@ export function codex(base, api) {
         const created = await desktop.create([target.plan, target.stage].filter(Boolean).join(" "), target.intent);
         requireMatch(created.id && realpathSync(created.cwd) === realpathSync(root));
         await saveResult((row, l) => {
-          Object.assign(l, { threadId: created.id, threadIntent: target.intent, updatedAt: now() });
+          Object.assign(l, { threadId: created.id, threadIntent: p.permissions ?? target.intent, updatedAt: now() });
           row.phase = "opening";
         });
-      } else save((row) => (row.phase = "opening"));
+      } else {
+        // После открытия прежние ограничения нельзя считать подтверждёнными,
+        // даже если ответ Desktop или повторное чтение чата потеряны.
+        save((row, l) => {
+          row.phase = "opening";
+          if ((switchIntent || p.permissions) && l.threadIntent !== "desktop-current")
+            Object.assign(l, { threadIntent: p.permissions ?? "mixed", updatedAt: now() });
+        });
+      }
       await readThread(link.threadId);
       await verify(p, store, target);
       await a.guard();
       await desktop.open(link.threadId);
       await readThread(link.threadId);
-      // Отказ в смене цели не меняет режим созданного чата. После подтверждённой
-      // смены или при неизвестном режиме проверяем каждое новое поручение.
       if (switchIntent) {
         if ((await desktop.confirmIntent?.(link.threadId, target.intent)) !== true)
           return done("failed", "CODEX_INTENT_UNCONFIRMED");
-        if (link.threadIntent !== "mixed")
-          save((_, l) => Object.assign(l, { threadIntent: "mixed", updatedAt: now() }));
       }
       const { data: turns, nextCursor } = await desktop.turns(link.threadId);
       requireMatch(Array.isArray(turns) && turns.length <= 50 &&
@@ -406,7 +433,7 @@ export function codex(base, api) {
       target = targetOf(group, r);
     const active = activeOwner(r),
       phase = last(r);
-    if (check && (r.intent !== "implement" || !p.canImplement || !sending.includes(r.phase)))
+    if (check && (r.intent !== "implement" || r.permissions !== p.permissions || !p.canImplement || !sending.includes(r.phase)))
       return blocked("NOT_ACTIVE");
     const decision = decisions.get(requestId);
     if (dismiss !== undefined)
@@ -437,12 +464,8 @@ export function codex(base, api) {
     const result = await admission(target, requestId);
     const stale = result.status !== "READY" || !matches(r, result.value);
     await verify(p, store, check ? target : undefined);
-    if (includeExcerpt && seen?.view?.excerpt) {
-      const fresh = await authorize(p, store, j, link);
-      if (fresh.status !== "READY") return fresh;
-    }
-    await guard();
     if (check) {
+      await guard();
       if (stale || !seen.turnId || seen.view.phase !== "accepted") return blocked("NOT_ACTIVE");
       await result.value.guard();
       requireMatch(hash(record(store.read(), requestId)) === hash(r));
@@ -470,6 +493,10 @@ export function codex(base, api) {
         canDismiss = v.phase === "unknown" && !next.turnId && !next.queueId;
       } else finish(next, "failed", r.assignmentVersion ? "ASSIGNED_NOT_SENT" : "NOT_SENT");
     }
+    // Устаревший допуск к этапу не отменяет проверку права читать и менять журнал.
+    const fresh = await authorize(p, store, j, link);
+    if (fresh.status !== "READY") return fresh;
+    await guard();
     if (dismiss !== undefined && canDismiss) finish(next, "dismissed");
     // Другие чаты могли измениться за время наблюдения. Для обычного обновления
     // сверяем запись под блокировкой, для снятия резерва ещё и версию журнала.
@@ -542,6 +569,8 @@ export function codex(base, api) {
       .read()
       .groups.filter((g) => g.scope === store.scope && g.plan === plan && g.actor === actor);
     await recover(p, store, groups);
+    const fresh = await historyAccess(base, api, plan, actor);
+    if (fresh.status !== "READY") return fresh;
     await allowed.value.guard();
     const j = store.read();
     return ready(
@@ -565,10 +594,11 @@ export function codex(base, api) {
   }
 
   async function capabilities() {
-    const { profileHash, ...publicFields } = await probe();
+    const p = await probe();
+    const { profileHash, ...publicFields } = p;
     if (validHash(profileHash)) {
       const store = storeFor({ profileHash });
-      await recover({ profileHash }, store, store.read().groups);
+      await recover(p, store, store.read().groups);
     }
     return ready(publicFields);
   }

@@ -3,6 +3,9 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { createPlanStage } from "../index.js";
+import { uiAuthority } from "../application/authority.js";
+import { marker } from "../storage/git-files.mjs";
+import { resolveProject } from "../config/resolve.js";
 import { migrationReport } from "../application/builder.mjs";
 
 const secret = () => randomBytes(32).toString("hex");
@@ -17,12 +20,14 @@ const assets = new Map([
 const actions = new Set(["catalog", "sections", "preview", "create", "previewPreset", "savePreset"]);
 /**
  * @param {string} root
- * @param {{ desktop?: import("../application/codex-types.js").Desktop }} [options]
+ * @param {Pick<import("../index.js").PlanStageOptions, "desktop" | "authority">} [options]
  */
 export async function startUI(root, options = {}) {
   const { desktop } = options;
-  const codex = desktop && (await import("./codex.mjs")).codexRoutes(root, desktop);
+  const authority = uiAuthority(options.authority);
+  const codex = desktop && (await import("./codex.mjs")).codexRoutes(root, desktop, options.authority);
   let key = secret(),
+    localChoice,
     token,
     host;
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
@@ -71,11 +76,34 @@ export async function startUI(root, options = {}) {
       }
       if (codex && action.startsWith("codex")) return await codex.route(action, input, send);
       if (action === "migration") return send(200, await migrationReport(root));
-      if (["overview", "detail", "work"].includes(action)) {
-        const fields = { overview: [], detail: ["id"], work: ["actor"] }[action];
+      if (["overview", "detail", "work", "actorOptions", "selectActor"].includes(action)) {
+        const fields = {
+          overview: [],
+          detail: ["id"],
+          work: ["actor"],
+          actorOptions: [],
+          selectActor: ["actor"],
+        }[action];
         if (Object.keys(input).some((key) => !fields.includes(key))) return send(400, {});
-        const { workspace } = createPlanStage({ root });
-        return send(200, await workspace[action](input[fields[0]]));
+        const { workspace } = createPlanStage({ root, authority });
+        const checkActor = async () => {
+          if (action !== "work") return;
+          const { mode, actor } = await workspace.actorOptions();
+          if (mode === "unavailable" || (mode === "verified" && (!actor || actor !== input.actor)))
+            throw Error("WRONG_ACTOR");
+        };
+        await checkActor();
+        const result = await workspace[action](input[fields[0]]);
+        await checkActor();
+        if (action === "actorOptions" || action === "selectActor") {
+          if (result.mode === "local" && !marker(root)) {
+            const scope = JSON.stringify(resolveProject(root));
+            if (action === "selectActor") localChoice = { scope, actor: result.actor };
+            else if (localChoice?.scope === scope) result.actor = localChoice.actor;
+            else localChoice = undefined;
+          } else localChoice = undefined;
+        }
+        return send(200, result);
       }
       if (!actions.has(action)) return send(404, {});
       const api = createPlanStage({ root });

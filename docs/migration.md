@@ -1,4 +1,4 @@
-# Upgrading to PlanStage 0.12.0
+# Upgrading to PlanStage 0.12.1
 
 **Breaking change for 0.6.1.** Read [From 0.6.1](#from-061) before running any updates. Keep the old executable available until verification is complete.
 
@@ -10,18 +10,18 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the CLI separately
 
-Install PlanStage in a temporary tool directory and select its executable explicitly.
+For this unreleased build, set `ARCHIVE` to the absolute path of the [verified 0.12.1 archive](../README.md#install-from-an-archive). Install it in a temporary tool directory.
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.12.0
+npm install --prefix "$TOOLS" --ignore-scripts --omit=peer "$ARCHIVE"
 PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-For an [archive installation](../README.md#install-from-an-archive), pass the absolute path of the verified archive in place of `planstage@0.12.0`.
+Project and skill manifests from 0.11.0, the local 0.11.1 build and 0.12.0 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
 
-Confirm that the version is `0.12.0`. In the same shell, run the following commands
+Confirm that the version is `0.12.1`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Updating the agent skills from 0.11.0
@@ -54,7 +54,7 @@ and clone bindings with your backup. Restoring Markdown alone cannot undo a migr
 
 ## Catalog migration
 
-Before optional [v3 enrollment](coordination.md), PlanStage 0.12.0 requires `version: 2` in project settings and `schemaVersion: 2` with
+Before optional [v3 enrollment](coordination.md), PlanStage 0.12.1 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -203,7 +203,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.12.0 separately](#install-the-cli-separately) as `PF`.
+and [install 0.12.1 separately](#install-the-cli-separately) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were

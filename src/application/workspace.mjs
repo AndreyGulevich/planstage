@@ -1,5 +1,7 @@
 import { catalog } from "../storage/catalog.js";
-import { readBinding } from "../storage/git-registry.js";
+import { actorSlot, marker, changeSlot, loadSlot } from "../storage/git-files.mjs";
+import { hash } from "./enroll.mjs";
+import { gitIdentity, readBinding } from "../storage/git-registry.js";
 import { revision } from "../markdown/entities.mjs";
 import { review, reviewDate } from "./graph.js";
 import { validActor } from "./authority.js";
@@ -9,6 +11,8 @@ const reasons = (result) =>
   (result?.reasons ?? [result?.reason ?? "UNAVAILABLE"]).map((reason) =>
     typeof reason === "string" ? reason : reason.code,
   );
+const actorIds = (actors) => Object.keys(actors).filter(validActor).sort();
+const actorChecksum = (scope, actors, actor) => hash([scope, actor, actors[actor] ?? null]);
 const sameRegistry = (before, after) =>
   before.registry === after.registry &&
   before.mode === after.mode &&
@@ -16,7 +20,68 @@ const sameRegistry = (before, after) =>
   before.scope === after.scope &&
   before.version === after.version;
 
-export function workspace({ storage, root }, api, guardedSelection) {
+export function workspace(base, api, guardedSelection) {
+  const { storage, root, settings, authority } = base;
+
+  function actorScope() {
+    base.check();
+    const binding = readBinding(root);
+    const actors = settings.composition?.actors ?? {};
+    const projectId = settings.composition?.projectId;
+    if (binding && (!binding.active || (projectId && binding.project !== projectId)))
+      throw Error("BINDING_CHANGED");
+    const mode = binding?.mode ?? "local";
+    const identity = marker(root) ? gitIdentity(root) : null;
+    const scope = hash([identity, projectId, binding]);
+    return { mode, project: binding?.project, scope, entry: identity && actorSlot(identity), actors };
+  }
+
+  /** @returns {Promise<{ mode: "verified"|"declared"|"local"|"unavailable", actors: string[], actor: string|null }>} */
+  async function actorOptions() {
+    try {
+      const { mode, project, actors, scope, entry } = actorScope();
+      if (mode === "verified") {
+        let actor;
+        try {
+          actor = await authority?.currentActor?.({ project });
+        } catch {
+          /* No trusted identity. */
+        }
+        if (scope !== actorScope().scope) throw Error("BINDING_CHANGED");
+        return { mode, actors: [], actor: validActor(actor) ? actor : null };
+      }
+      const ids = actorIds(actors);
+      const saved = entry && loadSlot(entry);
+      const actor = saved?.actor;
+      if (validActor(actor) && saved.checksum === actorChecksum(scope, actors, actor))
+        return { mode, actors: ids, actor };
+      return {
+        mode,
+        actors: ids,
+        actor: ids.length === 1 ? ids[0] : !ids.length && mode === "local" ? "local" : null,
+      };
+    } catch {
+      return { mode: "unavailable", actors: [], actor: null };
+    }
+  }
+
+  /**
+   * @param {string} actor
+   * @returns {Promise<{ mode: "declared"|"local", actors: string[], actor: string }>}
+   */
+  async function selectActor(actor) {
+    if (!validActor(actor)) throw Error("ACTOR_REQUIRED");
+    const { mode, actors, scope, entry } = actorScope();
+    if (mode === "verified") throw Error("WRONG_ACTOR");
+    if (entry) {
+      changeSlot(root, entry, () => {
+        if (scope !== actorScope().scope) throw Error("BINDING_CHANGED");
+        return { value: { actor, checksum: actorChecksum(scope, actors, actor) } };
+      });
+    }
+    return { mode, actors: actorIds(actors), actor };
+  }
+
   // The same catalog and document resolver as list, including the title and
   // review fields already parsed during the scan. No per-row locate or graph.
   function index(guards) {
@@ -241,5 +306,5 @@ export function workspace({ storage, root }, api, guardedSelection) {
     }
     return result;
   }
-  return { overview, detail, work };
+  return { overview, detail, work, actorOptions, selectActor };
 }

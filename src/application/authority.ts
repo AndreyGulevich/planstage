@@ -18,12 +18,35 @@ export interface Attestation extends AuthorityRequest {
   decision: Status;
   authors?: string[];
 }
-export interface Authority { verify(request: AuthorityRequest): Promise<Attestation> }
+export interface Authority {
+  verify(request: AuthorityRequest): Promise<Attestation>;
+  currentActor?(request: { project: string }): Promise<string | null>;
+}
+
+const evidenceRole = (role: Role) => role === "reviewer" || role === "acceptor";
+
+// Действия выполняет текущий пользователь. Субъект доказательства ревью
+// или приёмки определяется отдельно по ответу поставщика в authorize.
+export function uiAuthority(provider?: Authority): Authority | undefined {
+  if (!provider) return;
+  return {
+    currentActor: request => provider.currentActor?.(request) ?? Promise.resolve(null),
+    async verify(request) {
+      const { project, actor, mode, role } = request;
+      if (mode !== "verified") return provider.verify(request);
+      const current = await provider.currentActor?.({ project });
+      if (!validActor(current) || (!evidenceRole(role) && actor !== current)) throw Error("WRONG_ACTOR");
+      const proof = await provider.verify(request);
+      if (current !== await provider.currentActor?.({ project })) throw Error("WRONG_ACTOR");
+      return proof;
+    },
+  };
+}
 export const validActor = actorId;
 export function verdict(status: Status, ...reasons: string[]) { return {status, reasons}; }
 
 export async function authorize(request: AuthorityRequest, provider?: Authority) {
-  const evidence = request.role === "reviewer" || request.role === "acceptor";
+  const evidence = evidenceRole(request.role);
   if (!evidence && !validActor(request.actor)) return verdict("UNKNOWN","ACTOR_REQUIRED");
   if (request.mode === "declared" && !evidence && !request.independent) return verdict("READY");
   if (!provider) return verdict("UNKNOWN","AUTHORITY_REQUIRED");

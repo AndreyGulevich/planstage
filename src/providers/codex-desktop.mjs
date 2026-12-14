@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { environment, rpc, trustedExecutable } from "./codex-rpc.mjs";
+import { environment, installedCheckCommand, rpc, trustedExecutable } from "./codex-rpc.mjs";
 
 const exec = promisify(execFile);
 async function run(path, args, cwd, signal) {
@@ -45,9 +45,9 @@ const system = {
   async open(url, signal) {
     await run("/usr/bin/open", [url], undefined, signal);
   },
-  // Opening the thread in Desktop has not been shown to preserve its sandbox.
+  // Начальные ограничения thread/start не гарантируют права после открытия в Desktop.
   matrix: [
-    { cli: "0.177.4", desktop: "26.1209.41427", canOpen: false, canDiscuss: false, canImplement: false },
+    { cli: "0.177.4", desktop: "26.1209.41427", permissions: "desktop-current", canOpen: true, canDiscuss: true, canImplement: true },
   ],
 };
 
@@ -181,7 +181,8 @@ export function desktop(root, installation = system) {
       const canImplement = canOpen && entry.canImplement === true;
       const reasons = canImplement && canDiscuss ? [] : ["CODEX_UNQUALIFIED"];
       active = { path, profileHash, canOpen, canDiscuss, canImplement };
-      return { profileHash, canOpen, canDiscuss, canImplement, reasons };
+      return { profileHash, canOpen, canDiscuss, canImplement, reasons,
+        ...(entry.permissions && { permissions: entry.permissions }) };
     } catch (error) {
       const reason = /^CODEX_[A-Z_]+$/.test(error.message) ? error.message : "CODEX_UNAVAILABLE";
       return { profileHash: "", canOpen: false, canDiscuss: false, canImplement: false, reasons: [reason] };
@@ -264,7 +265,7 @@ export function desktop(root, installation = system) {
     });
   }
   return {
-    checkCommand: "planstage",
+    get checkCommand() { return installedCheckCommand(root); },
     probe,
     create,
     read: (id) => connected((call) => metadata(call, id)),

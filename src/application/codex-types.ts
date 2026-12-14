@@ -10,6 +10,7 @@ export type Target = {
   newChat?: boolean;
 };
 export type Preview = {
+  permissions?: "desktop-current";
   requestId: string;
   digest: string;
   revision: string;
@@ -54,6 +55,7 @@ export type Thread = {
   status: { type: "idle" | "active" | "notLoaded" | "systemError" };
 };
 export type Capabilities = {
+  permissions?: "desktop-current";
   profileHash: string;
   canOpen: boolean;
   canDiscuss: boolean;
@@ -72,7 +74,7 @@ type Item =
   | { type: "agentMessage"; text: string; phase: "commentary" | "partial_answer" | "final_answer" | null }
   | { type: "other" };
 export interface Desktop {
-  /** Имя доверенной команды в PATH. Поддерживает codex check REQUEST_ID --json с теми же адаптерами. */
+  /** Имя доверенной команды в PATH или путь к CLI этой установки. Поддерживает codex check REQUEST_ID --json с теми же адаптерами. */
   checkCommand?: string;
   probe(): Promise<Capabilities>;
   create(name: string, intent: Intent): Promise<Thread>;
@@ -104,7 +106,7 @@ export type ChatGroup = {
 export interface Codex {
   capabilities(): Promise<Result<Omit<Capabilities, "profileHash">>>;
   preview(target: Target): Promise<Result<Preview>>;
-  send(input: Confirm): Promise<Result<View>>;
+  send(input: Confirm & { acceptDesktopPermissions?: true }): Promise<Result<View>>;
   reconcile(input: { plan: string; actor: string; requestId: string }): Promise<Result<{ recorded: boolean }>>;
   open(linkId: string): Promise<Result<{ opened: boolean }>>;
   history(plan: string, actor: string): Promise<Result<ChatGroup[]>>;

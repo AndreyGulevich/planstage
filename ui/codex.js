@@ -22,6 +22,10 @@ const labels = {
   interrupted: ["Прервано", "Interrupted"],
   unknown: ["Состояние неизвестно", "State unknown"],
   dismissed: ["Наблюдение завершено", "Observation ended"],
+  CODEX_PERMISSIONS_REQUIRED: [
+    "Подтвердите текущие права Desktop для этой отправки.",
+    "Confirm current Desktop permissions for this send.",
+  ],
   CODEX_UNQUALIFIED: [
     "Права Desktop не подтверждены. Отправка ограничена.",
     "Desktop permissions unverified. Sending is restricted.",
@@ -130,7 +134,7 @@ export function createCodexPanel({
     uncertain.delete(key);
     s.uncertain = undefined;
   }
-  let reading;
+  const readings = new Map();
   let active,
     timer,
     capabilities,
@@ -157,6 +161,12 @@ export function createCodexPanel({
       reasons: response.reasons,
     };
     active?.redraw?.();
+  }
+  function setActor(actor) {
+    if (knownActor === actor) return;
+    dispose();
+    cache.clear();
+    knownActor = actor;
   }
   function dispose() {
     active = preview = undefined;
@@ -196,9 +206,10 @@ export function createCodexPanel({
   // Список использует только уже известные связи. Поиск не запускает проверку Desktop.
   function watchRows(plans, actor, redraw) {
     dispose();
+    setActor(actor);
     const groups =
-      actor && actor === knownActor ? [...new Set(plans)].flatMap((id) => cache.get(id) ?? []) : [];
-    active = { groups, redraw, started: Date.now() };
+      actor ? [...new Set(plans)].flatMap((id) => cache.get(id) ?? []) : [];
+    active = { actor, groups, redraw, started: Date.now() };
     globalThis.document?.addEventListener("visibilitychange", visibility);
     schedule(active);
   }
@@ -214,12 +225,12 @@ export function createCodexPanel({
   }
   async function observe(s, id) {
     if (active !== s) return;
-    while (reading) await reading;
+    while (active === s && readings.has(s.actor)) await readings.get(s.actor);
     if (active !== s || (!id && s.paused)) return;
     clearTimeout(timer);
     const ids = id ? [id] : pendingIds(s);
     const byId = new Map(requests(s).map((r) => [r.requestId, r]));
-    reading = s.reading = (async () => {
+    s.reading = (async () => {
       while (ids.length && active === s && (id || !s.paused) && !globalThis.document?.hidden) {
         const batch = ids.splice(0, 20);
         const response = await call("Refresh", { requestIds: batch, includeExcerpt: !!id });
@@ -239,8 +250,13 @@ export function createCodexPanel({
         }
       }
     })();
-    await s.reading;
-    reading = s.reading = null;
+    readings.set(s.actor, s.reading);
+    try {
+      await s.reading;
+    } finally {
+      readings.delete(s.actor);
+      s.reading = null;
+    }
     if (active === s) {
       if (s.redraw) s.redraw();
       else paint(s);
@@ -313,11 +329,8 @@ export function createCodexPanel({
   }
   async function render(model, paintView) {
     dispose();
+    setActor(model.actor);
     const s = (active = { ...model, paint: paintView, started: Date.now(), groups: [], links: [] });
-    if (knownActor !== s.actor) {
-      cache.clear();
-      knownActor = s.actor;
-    }
     if (!capabilities) await probe();
     if (active !== s) return;
     const response = await call("History", { plan: s.card.id, actor: s.actor });
@@ -403,7 +416,7 @@ export function createCodexPanel({
     <p>${escape(s.actor)} · ${identity(s)}</p>
     ${s.warning ? "<p>" + s.warning + "</p>" : ""}
     ${reason ? "<p>" + explain([reason]) + "</p>" : ""}
-    ${explainSetup ? "<p>" + t("Проверьте совместимость Desktop. Без подтверждённых прав доступен только проверенный текст обсуждения.", "Check Desktop compatibility. Without verified permissions, only reviewed discussion text is available.") + "</p>" + button("recheck", t("Проверить Codex", "Check Codex")) : ""}
+    ${explainSetup ? "<p>" + t("Проверьте совместимость Desktop. Если отправка обсуждения недоступна, можно скопировать текст.", "Check Desktop compatibility. If discussion sending is unavailable, you can copy the text.") + "</p>" + button("recheck", t("Проверить Codex", "Check Codex")) : ""}
     ${s.links
       .filter((l) => l.canOpen)
       .map((l) => button("open", t("Открыть · ", "Open · ") + (l.stage ?? mainChat()), l.linkId))
@@ -422,7 +435,7 @@ export function createCodexPanel({
   }
   function identity(s) {
     return s.report.mode === "verified"
-      ? t("Нужна проверка личности", "Verification required")
+      ? t("ID из доверенного источника", "ID from trusted provider")
       : t("Личность заявлена", "Self-declared identity");
   }
   function history(s) {
@@ -458,6 +471,19 @@ export function createCodexPanel({
     if (!response.value) return failure(s, response);
     document.querySelector("dialog").close();
   }
+  function desktopConsent() {
+    return `<section class="cx-permissions">
+      <strong>${t("Текущие права Codex Desktop", "Current Codex Desktop permissions")}</strong>
+      <p>${t(
+        "Действуют настройки Desktop на момент обработки, даже при обсуждении. Возможен полный доступ к файлам вне проекта и к сети. PlanStage не проверяет и не меняет эти права.",
+        "Desktop settings at processing time apply even to discussions. This may include full access to files outside the project and to the network. PlanStage does not verify or change these permissions.",
+      )}</p>
+      <label class="cx-check"><input id="cx-consent" type="checkbox">${t(
+        "Согласен на эти права для этой отправки",
+        "I accept these permissions for this send",
+      )}</label>
+    </section>`;
+  }
   async function review(s, intent, { stage, mode, replace }) {
     const version = ++dialogVersion;
     if (intent === "discuss") stage = undefined;
@@ -466,7 +492,7 @@ export function createCodexPanel({
     if (replace) target.newChat = true;
     else if (mode === s.mode && (stage || capabilities.canDiscuss)) target.linkId = linkFor(s, stage)?.linkId;
     modal(s, t("Проверка допуска…", "Checking access…"));
-    while (reading) await reading;
+    while (active === s && readings.has(s.actor)) await readings.get(s.actor);
     if (active !== s || version !== dialogVersion) return;
     if (unresolved(s.card.id, s.actor)) return failure(s, { reasons: ["QUEUE_UNCERTAIN"] });
     const response = await call("Preview", target);
@@ -482,10 +508,12 @@ export function createCodexPanel({
     <p>${t("Текущая рабочая копия", "Current working copy")} · ${escape(p.branch)} · ${escape(p.head.slice(0, 8))}<br>
     ${t("Редакция", "Revision")} · ${escape(p.revision.slice(0, 8))}</p>
     ${step ? "<p>" + t("Зависимости", "Dependencies") + " · " + escape(step.dependencies.join(", ") || "—") + "</p>" : ""}
+    ${!p.copyOnly && mode !== s.mode && s.groups.length ? "<p>" + name(s.mode) + " → " + name(mode) + "</p>" : ""}
     ${change ? "<p>" + t("Будет создан новый чат. Прежняя связь останется в истории.", "A new chat will be created. The previous link stays in history.") + "</p>" : ""}
     <p>${p.claim ? t("Закрепить этап за ", "Assign stage to ") + escape(s.actor) : t("Без изменения назначений", "Assignments unchanged")}</p>
     <pre tabindex="0">${escape(p.text)}</pre>
-    <p>${p.copyOnly ? t("Только копирование. Чат не открывается.", "Copy only. No chat will open.") : t("После подтверждения этот текст будет передан в Codex.", "Confirm to send this text to Codex.")}</p>`,
+    <p>${p.copyOnly ? t("Только копирование. Чат не открывается.", "Copy only. No chat will open.") : t("После подтверждения этот текст будет передан в Codex.", "Confirm to send this text to Codex.")}</p>
+    ${!p.copyOnly && p.permissions === "desktop-current" ? desktopConsent() : ""}`,
       p.copyOnly ? "copy" : "send",
       p.copyOnly
         ? t("Скопировать", "Copy")
@@ -560,7 +588,7 @@ export function createCodexPanel({
         }
         return;
       case "cx-warn": {
-        while (reading) await reading;
+        while (active === s && readings.has(s.actor)) await readings.get(s.actor);
         if (active !== s) return;
         const r = requests(s).find((r) => r.requestId === key);
         if (!r?.dismissDigest) return;
@@ -579,6 +607,11 @@ export function createCodexPanel({
       case "cx-dismiss": {
         if (!preview || preview.copyOnly || !!preview.dismiss !== (op === "cx-dismiss")) return;
         const { requestId, digest } = preview;
+        const confirmation = { requestId, digest };
+        if (op === "cx-send" && preview.permissions === "desktop-current") {
+          if (selection?.acceptDesktopPermissions !== true) return;
+          confirmation.acceptDesktopPermissions = true;
+        }
         cancel();
         const version = dialogVersion;
         modal(s, t("Ожидание результата…", "Waiting for result…"));
@@ -586,7 +619,7 @@ export function createCodexPanel({
           if (unresolved(s.card.id, s.actor)) return failure(s, { reasons: ["QUEUE_UNCERTAIN"] });
           remember(s, requestId);
         }
-        const response = await call(op === "cx-send" ? "Send" : "Dismiss", { requestId, digest });
+        const response = await call(op === "cx-send" ? "Send" : "Dismiss", confirmation);
         if (op === "cx-send" && response.status === "BLOCKED") reconcile(s, requestId);
         if (active !== s) return;
         if (!response.value && version === dialogVersion && response.status === "BLOCKED")
@@ -595,5 +628,5 @@ export function createCodexPanel({
       }
     }
   }
-  return { render, handle, dispose, row, probe, cancel, watchRows };
+  return { render, handle, setActor, dispose, row, probe, cancel, watchRows };
 }

@@ -579,3 +579,255 @@ for (const delayed of [false, true])
     } else assert.equal(ready(out).value.phase, "queued");
     assert.equal(fake.enqueues.length, 1);
   });
+
+function desktopCurrent(fake) {
+  const probe = fake.probe.bind(fake);
+  fake.probe = async () => ({ ...await probe(), permissions: "desktop-current" });
+}
+const accepted = (preview) => ({ ...confirm(preview), acceptDesktopPermissions: true });
+
+test("текущие права требуют согласия до резерва, назначения и начала работы", async () => {
+  const { fake, c, target, journal, m } = await fixture();
+  desktopCurrent(fake);
+  const p = await value(c.preview(target));
+  for (const acceptDesktopPermissions of [undefined, false, 1, "true"]) {
+    const result = await c.send({ ...confirm(p), acceptDesktopPermissions });
+    assert.equal(result.status, "BLOCKED");
+  }
+  assert.equal(existsSync(journal), false);
+  assert.deepEqual(ready(await m.assignments({})).assignments, []);
+  assert.deepEqual([fake.enqueues, fake.creates, fake.opens], [[], [], []]);
+  assert.equal(p.permissions, "desktop-current");
+  assert.equal((await value(c.capabilities())).permissions, "desktop-current");
+  assert.equal((await value(c.send(accepted(p)))).phase, "queued");
+});
+
+test("смена модели прав в обе стороны отменяет просмотр, включая последнюю проверку", async () => {
+  const { fake, c, discuss, journal } = await fixture();
+  const original = fake.probe;
+  const first = await value(c.preview(discuss));
+  desktopCurrent(fake);
+  assert.equal((await c.send(accepted(first))).status, "BLOCKED");
+  const second = await value(c.preview(discuss));
+  fake.probe = original;
+  assert.equal((await c.send(accepted(second))).status, "BLOCKED");
+  assert.equal(existsSync(journal), false);
+  desktopCurrent(fake);
+  fake.turns = async () => {
+    fake.probe = original;
+    return page([]);
+  };
+  assert.equal((await value(c.send(accepted(second)))).phase, "failed");
+  assert.equal(fake.enqueues.length, 0);
+});
+
+test("один чат Desktop допускает продолжение и смену цели с новым согласием на каждый текст", async () => {
+  const { fake, c, discuss, target, finish, restart } = await fixture();
+  desktopCurrent(fake);
+  let linkId;
+  for (const t of [discuss, discuss, target, discuss]) {
+    const p = await value(c.preview({ ...t, mode: "single", linkId }));
+    assert.equal(p.permissions, "desktop-current");
+    assert.equal((await c.send(confirm(p))).status, "BLOCKED");
+    const v = await value(c.send(accepted(p)));
+    assert.equal(v.phase, "queued");
+    if (linkId) assert.equal(v.linkId, linkId);
+    linkId = v.linkId;
+    await finish(v);
+  }
+  await value(restart().codex.open(linkId));
+  assert.equal(fake.creates.length, 1);
+  assert.equal(fake.enqueues.length, 4);
+  assert.equal(fake.opens.length, 5);
+});
+
+test("после потери ответа Desktop перезапуск не повторяет отправку и сверяет допуск", async () => {
+  const { fake, c, target, restart } = await fixture();
+  desktopCurrent(fake);
+  const enqueue = fake.enqueue.bind(fake);
+  fake.enqueue = async (...args) => { await enqueue(...args); throw Error("lost"); };
+  const p = await value(c.preview(target));
+  assert.equal((await value(c.send(accepted(p)))).phase, "unknown");
+  const resumed = restart().codex;
+  assert.equal((await resumed.send(confirm(p))).status, "BLOCKED");
+  assert.equal((await value(resumed.send(accepted(p)))).phase, "unknown");
+  assert.equal((await value(resumed.refresh(p.requestId))).phase, "queued");
+  assert.equal((await resumed.check(p.requestId)).status, "BLOCKED");
+  fake.enqueues[0].status = "inProgress";
+  assert.equal((await value(resumed.check(p.requestId))).stage, target.stage);
+  assert.equal(fake.enqueues.length, 1);
+});
+
+test("адаптер не может выбрать непроверенный локальный путь к команде", async () => {
+  const { fake, c, target } = await fixture();
+  for (const command of ["./node_modules/planstage/bin/planstage.mjs", "./planstage", "planstage && other"]) {
+    fake.checkCommand = command;
+    assert.equal((await value(c.capabilities())).canImplement, false);
+    assert.equal((await c.preview(target)).status, "BLOCKED");
+  }
+});
+
+test("допуск Desktop не переносится на другой режим адаптера", async () => {
+  const { fake, c, target, restart } = await fixture();
+  const original = fake.probe;
+  desktopCurrent(fake);
+  const p = await value(c.preview(target));
+  await value(c.send(accepted(p)));
+  fake.enqueues[0].status = "inProgress";
+  fake.probe = original;
+  assert.equal((await restart().codex.check(p.requestId)).status, "BLOCKED");
+});
+
+test("после Desktop ограниченный адаптер сверяет права split до и после открытия", async () => {
+  const { fake, c, discuss, finish, send } = await fixture();
+  const original = fake.probe;
+  desktopCurrent(fake);
+  await finish(await value(c.send(accepted(await value(c.preview(discuss))))));
+  fake.probe = original;
+  assert.equal((await c.preview(discuss)).status, "BLOCKED");
+  const checks = [];
+  fake.confirmIntent = async () => {
+    checks.push(fake.opens.length);
+    return checks.length === 1;
+  };
+  assert.equal((await send(discuss)).phase, "failed");
+  assert.deepEqual(checks, [1, 2]);
+  assert.equal(fake.enqueues.length, 1);
+});
+
+for (const operation of ["open", "send"])
+  test("потеря ответа Desktop оставляет чат без подтверждённых ограничений • " + operation, async () => {
+    const { fake, c, discuss, finish, send, restart } = await fixture();
+    const target = { ...discuss, mode: "single" };
+    const first = await send(target);
+    await finish(first);
+    const { linkId } = first;
+    const original = fake.probe;
+    desktopCurrent(fake);
+    fake.open = async (id) => {
+      fake.opens.push(id);
+      throw Error("lost");
+    };
+    if (operation === "open") assert.equal((await c.open(linkId)).status, "UNKNOWN");
+    else assert.equal((await value(c.send(accepted(await value(c.preview(target)))))).phase, "failed");
+    assert.equal(fake.opens.length, 2);
+    fake.probe = original;
+    assert.equal((await restart().codex.preview(target)).status, "BLOCKED");
+  });
+
+test("Desktop не открывает чат с резервом ограниченного адаптера", async () => {
+  const { fake, discuss, finish, send, root } = await fixture();
+  const first = await send(discuss);
+  await finish(first);
+  const desktop = { ...fake, opens: [] };
+  desktopCurrent(desktop);
+  const other = createPlanStage({ root, desktop }).codex;
+  let outcome;
+  fake.open = async () => { outcome = await other.open(first.linkId); };
+  assert.equal((await send(discuss)).phase, "queued");
+  assert.equal(outcome.status, "BLOCKED");
+  assert.deepEqual(desktop.opens, []);
+});
+
+test("резерв открытия Desktop исключает отправку ограниченным адаптером до завершения вызова", async () => {
+  const { root, fake, discuss, send, finish, c } = await fixture();
+  const first = await send(discuss);
+  await finish(first);
+  fake.confirmIntent = async () => true;
+  const desktop = { ...fake };
+  desktopCurrent(desktop);
+  const other = createPlanStage({ root, desktop }).codex;
+  // Повторное открытие уже смешанного чата тоже должно брать резерв.
+  await value(other.open(first.linkId));
+  const before = await value(c.preview(discuss));
+  let during, previous;
+  desktop.open = async () => {
+    previous = await c.send(confirm(before));
+    during = await c.preview(discuss);
+  };
+  await value(other.open(first.linkId));
+  assert.equal(previous.status, "BLOCKED");
+  assert.equal(during.status, "BLOCKED");
+  assert.equal(fake.enqueues.length, 1);
+  assert.equal((await send(discuss)).phase, "queued");
+});
+
+const archive0110 = process.env.PLANSTAGE_0110_ARCHIVE;
+test("откат на 0.11.0 не разрешает повторное использование split после открытия без отправки",
+  { skip: !archive0110 }, async () => {
+    const { temp } = await import("../helpers/packed.mjs");
+    const { hash } = await import("../helpers/scenario.mjs");
+    const { resolve } = await import("node:path");
+    assert.equal(hash(readFileSync(archive0110)), "47fc62a6d7792ef163ca53c0974ac0d0948df2fbceb96a738de985a1cc3ab576");
+    const prefix = join(temp, "old-codex");
+    const install = spawnSync("npm", ["install", "--prefix", prefix, "--offline", "--ignore-scripts",
+      "--no-audit", "--no-fund", "--omit=peer", resolve(archive0110)], { encoding: "utf8" });
+    assert.equal(install.status, 0, install.stderr);
+    const old = await import(join(prefix, "node_modules/planstage/dist/index.js"));
+    const { root, fake, discuss, send, finish } = await fixture();
+    const first = await send(discuss);
+    await finish(first);
+    const previous = old.createPlanStage({ root, desktop: fake }).codex;
+    await value(previous.preview(discuss));
+    const desktop = { ...fake };
+    desktopCurrent(desktop);
+    await value(createPlanStage({ root, desktop }).codex.open(first.linkId));
+    assert.equal((await previous.preview(discuss)).status, "UNKNOWN");
+  });
+
+test("резерв открытия Desktop восстанавливается после остановки процесса, проверка прав сохраняется", async () => {
+  const { root, fake, discuss, send, finish, c } = await fixture();
+  const first = await send(discuss);
+  await finish(first);
+  const script = `
+    import { createPlanStage } from ${JSON.stringify(new URL("../../dist/index.js", import.meta.url).href)};
+    const root = process.cwd();
+    const desktop = {
+      async probe() { return { profileHash: "a".repeat(64), permissions: "desktop-current", canOpen: true, reasons: [] }; },
+      async read(id) { return { id, cwd: root }; },
+      async open() {
+        process.send("opening");
+        await new Promise(resolve => process.once("message", resolve));
+        process.exit(42);
+      }
+    };
+    await createPlanStage({ root, desktop }).codex.open("${first.linkId}");`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: root, stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: 30000,
+  });
+  const exit = once(child, "exit");
+  fake.confirmIntent = async () => true;
+  try {
+    assert.equal((await Promise.race([once(child, "message"), exit]))[0], "opening");
+    assert.equal((await c.preview(discuss)).status, "BLOCKED");
+  } finally {
+    if (child.connected) child.send("stop");
+    await exit;
+  }
+  assert.equal(child.exitCode, 42);
+  delete fake.confirmIntent;
+  assert.equal((await c.preview(discuss)).status, "BLOCKED");
+  fake.confirmIntent = async () => true;
+  assert.equal((await send(discuss)).phase, "queued");
+});
+
+test("резерв открытия Desktop снимается после длительной блокировки журнала без перезапуска", async () => {
+  const { root, fake, discuss, send, finish, restart } = await fixture();
+  const first = await send(discuss);
+  await finish(first);
+  let release;
+  const desktop = { ...fake, async open() { release = claim(join(root, ".git", "planstage-codex")); } };
+  desktopCurrent(desktop);
+  const other = createPlanStage({ root, desktop }).codex;
+  try {
+    assert.equal((await other.open(first.linkId)).status, "UNKNOWN");
+  } finally {
+    release();
+  }
+  const resumed = restart().codex;
+  assert.equal((await resumed.preview(discuss)).status, "BLOCKED");
+  fake.confirmIntent = async () => true;
+  const preview = await value(resumed.preview(discuss));
+  assert.equal((await value(resumed.send(confirm(preview)))).phase, "queued");
+  assert.equal(fake.enqueues.length, 2);
+});

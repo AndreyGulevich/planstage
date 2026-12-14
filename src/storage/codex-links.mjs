@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from "node:fs";
 import { hostname } from "node:os";
@@ -6,6 +7,13 @@ import { claim, durable, gitIdentity, hash, syncDirectory } from "./git-files.mj
 
 const maxBytes = 32 * 1024 * 1024;
 const host = hash(hostname());
+// Завершённый вызов мог не успеть записать снятие резерва. Только владелец
+// этой операции может подтвердить её завершение при живом процессе.
+const finishedOpenings = new Map();
+function openingActive({ linkId, opening }) {
+  return opening && ownerAlive(opening) && !(opening.ownerHost === host &&
+    opening.ownerPid === process.pid && finishedOpenings.get(linkId) === opening.operationId);
+}
 const terminal = ["answered", "completed", "failed", "interrupted", "dismissed"];
 const phases = ["reserved", "claiming", "creating", "opening", "sending", "queued", "accepted", "running", "unknown", ...terminal];
 /** @param {import("../application/codex-types.js").Phase} phase */
@@ -33,10 +41,12 @@ const groupFields = {
 };
 const linkFields = {
   groupId: uuid, linkId: uuid, role: x => ["stage", "main"].includes(x), stage: optional(id),
-  threadIntent: optional(x => ["discuss", "implement", "mixed"].includes(x)),
+  threadIntent: optional(x => ["discuss", "implement", "mixed", "desktop-current"].includes(x)),
+  opening: optional(x => x && typeof x === "object" && !Array.isArray(x)),
   threadId: optional(uuid), state: x => ["current", "history"].includes(x), updatedAt: time,
 };
 const requestFields = {
+  permissions: optional(x => x === "desktop-current"),
   requestId: uuid, linkId: uuid, clientUserMessageId: uuid, claimOperationId: uuid,
   intent: x => ["discuss", "implement"].includes(x), stage: optional(id),
   revision: digest, digest, contentDigest: digest, eligibilityDigest: digest,
@@ -68,6 +78,11 @@ function validate(journal) {
     check(link, linkFields);
     unique(link.linkId);
     if (link.threadId) unique(link.threadId.toLowerCase());
+    if (link.opening) {
+      ensure(link.threadId && link.threadIntent === "desktop-current");
+      check(link.opening, { operationId: uuid, ownerPid: positive, ownerHost: digest });
+      unique(link.opening.operationId);
+    }
     const group = groups.get(link.groupId);
     ensure(group && (link.role === "stage" ? group.mode === "split" && link.stage : !link.stage));
     if (link.state === "current") {
@@ -99,6 +114,19 @@ function seal(body) { return { ...body, checksum: hash(JSON.stringify(body)) }; 
 function protect(action) {
   try { return action(); }
   catch (error) { if (error.message === "CONFLICT") throw error; throw Error("UNKNOWN", { cause: error }); }
+}
+
+// Повторяем только локальную фиксацию результата. Перед каждым внешним
+// действием запись намерения должна пройти с первого раза.
+export async function persistResult(save) {
+  for (const wait of [0, 10, 30, 80, 160]) {
+    if (wait) await delay(wait);
+    try {
+      return save();
+    } catch (error) {
+      if (!["CONFLICT", "UNKNOWN"].includes(error.message) || wait === 160) throw error;
+    }
+  }
 }
 
 // Неизвестный владелец не даёт разрешения на восстановление или снятие резерва.
@@ -162,16 +190,44 @@ export function links(root, profileHash, binding = null) {
           }
           renameSync(tmp, safe(folder, "v1.json"));
           syncDirectory(folder);
+          if (finishedOpenings.size) {
+            for (const link of result.links) {
+              if (!link.opening) finishedOpenings.delete(link.linkId);
+            }
+          }
         } finally { if (stat(tmp)) unlinkSync(tmp); }
         return result;
       } finally { release(); }
     });
   }
-  return { scope, read: () => protect(load), change };
+  async function finishOpening(linkId, operationId) {
+    try {
+      await persistResult(() => change(protect(load).version, draft => {
+        const link = draft.links.find(l => l.linkId === linkId);
+        if (link?.opening?.operationId !== operationId) conflict();
+        delete link.opening;
+      }));
+    } catch (error) {
+      finishedOpenings.set(linkId, operationId);
+      throw error;
+    }
+  }
+  return { scope, read: () => protect(load), change, finishOpening };
 }
 
 function latestGroup(journal, scope, target) {
   return journal.groups.findLast(g => g.scope === scope && g.plan === target.plan && g.actor === target.actor);
+}
+
+// Резерв живёт в журнале, файловая блокировка не удерживается при вызове Desktop.
+export function reserveOpening(journal, link, operationId) {
+  if (openingActive(link)) conflict();
+  if (journal.requests.some(r => r.linkId === link.linkId && !r.permissions && isPending(r.phase))) conflict();
+  // Сохраняем даже при потере ответа. Старый читатель не должен принять такой
+  // split-чат за чат с подтверждёнными ограничениями.
+  link.threadIntent = "desktop-current";
+  link.updatedAt = new Date().toISOString();
+  link.opening = { operationId, ownerPid: process.pid, ownerHost: host };
 }
 
 /** @param {import("../application/codex-types.js").Target} target */
@@ -194,6 +250,11 @@ export function reserve(journal, scope, target, details) {
   const separate = mode === "split" && stage !== undefined;
   const affected = journal.links.filter(l => l.groupId === group?.groupId && l.state === "current" &&
     (next || l.stage === (separate ? stage : undefined)));
+  for (const current of affected) {
+    if (!current.opening) continue;
+    if (openingActive(current)) conflict();
+    delete current.opening;
+  }
   const busy = new Set(affected.map(l => l.linkId));
   if (journal.requests.some(r => r.requestId === details.requestId ||
     (isPending(r.phase) && (busy.has(r.linkId) || (r.intent === "implement" && intent === "implement"))))) conflict();

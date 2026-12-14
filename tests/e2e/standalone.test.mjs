@@ -345,8 +345,8 @@ test("Установленный архив ведёт четыре плана E
   assert.equal(completed.length,4);
 });
 
-test("Установленный архив 0.12.0 содержит автономный конструктор и обе точки входа",()=>{
-  assert.equal(manifest.version,"0.12.0");
+test("Установленный архив 0.12.1 содержит автономный конструктор и обе точки входа",()=>{
+  assert.equal(manifest.version,"0.12.1");
   for(const path of ["skills/verify-change/SKILL.md","dist/application/verify-change.js","dist/application/verify-change.d.ts","ui/index.html","ui/app.js","ui/workspace.js","dist/application/workspace.mjs","dist/application/commit-series.js","dist/application/commit-series.d.ts","ui/style.css","dist/cli/ui.mjs","dist/cli/stages.mjs","dist/application/builder.mjs"])
     assert.ok(manifest.files.some(f=>f.path===path),path);
   const {run}=project("lightweight","local");
@@ -386,6 +386,10 @@ test("Установленный обычный UI работает без ад�
   assert.ok(session.token);
   assert.equal(session.codex, undefined);
   assert.equal((await post("overview", {}, session.token)).status, 200);
+  const actors = async () => (await post("actorOptions", {}, session.token)).json();
+  assert.deepEqual(await actors(), { mode: "local", actors: [], actor: "local" });
+  assert.equal((await post("selectActor", { actor: "alice" }, session.token)).status, 200);
+  assert.equal((await actors()).actor, "alice");
   assert.equal((await post("codexCapabilities", {}, session.token)).status, 404);
   child.kill("SIGINT");
   assert.equal((await exit)[0], 0);

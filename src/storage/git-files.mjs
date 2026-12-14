@@ -48,8 +48,16 @@ export function gitIdentity(root) {
 }
 
 export function slot(identity, key, binding = false) {
-  const id = (binding ? "binding-" : "") + hash(key);
-  const file = "planstage/" + id + "/" + (binding ? "binding.json" : "snapshot.json");
+  return namedSlot(identity, key, binding ? "binding-" : "", binding ? "binding.json" : "snapshot.json");
+}
+
+export function actorSlot(identity) {
+  return namedSlot(identity, JSON.stringify([identity.dir, identity.location]), "actor-", "actor.json");
+}
+
+function namedSlot(identity, key, prefix, name) {
+  const id = prefix + hash(key);
+  const file = "planstage/" + id + "/" + name;
   const anchor = "planstage-" + id + ".registered";
   const seal = hash(JSON.stringify([identity.clone,id]));
   return {identity,id,file,anchor,seal};

@@ -50,7 +50,7 @@ export function agentSkills(root: string, action: "install" | "update", options:
     if (raw === null && action === "update") throw Error("Сначала выполните planstage agent install --agents " + id);
     const installed = raw === null ? undefined : readManifest(raw, manifest, id);
     const hashes = installed?.hashes ?? {};
-    const expected = installed?.version === version ? skills : previousSkills;
+    const expected = installed?.version === version || installed?.version === "0.12.0" ? skills : previousSkills;
     if (installed && (Object.keys(hashes).length !== expected.length || expected.some((s) => !Object.hasOwn(hashes, s))))
       throw Error("Проверьте список навыков в " + manifest);
     const next: Record<string, string> = {};

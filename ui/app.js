@@ -147,6 +147,13 @@ function dialog(title, content, action, text) {
     button("close", en ? (action ? "Cancel" : "Close") : (action ? "Отмена" : "Закрыть")) +
     (action ? button(action, text, "", "primary") : "") +
     "</div>";
+  const consent = dlg.querySelector("#cx-consent");
+  if (consent) {
+    const send = dlg.querySelector('[data-action="cx-send"]');
+    send.disabled = true;
+    consent.addEventListener("change", () => { send.disabled = !consent.checked; });
+  }
+  dlg.scrollTop = 0;
   if (!dlg.open) dlg.showModal();
 }
 const stage = (id, deps = "") => ({ id, title: "", deps, files: "", check: "", owner: "", size: "1" });
@@ -781,7 +788,7 @@ main.addEventListener("input", (e) => {
     else preview();
   }
 });
-const screens = workspace({ main, api, esc, button, title, icon, navigate });
+const screens = workspace({ main, api, esc, button, title, icon, navigate, dialog, dlg });
 let route = 0;
 async function navigate(next, id = "", refresh = false) {
   const turn = ++route;
@@ -819,7 +826,7 @@ try {
   }
   if (sessionStorage.getItem("codex") === "true") {
     const { createCodexPanel } = await import("./codex.js");
-    screens.enableCodex(createCodexPanel, dialog, dlg);
+    screens.enableCodex(createCodexPanel);
   }
   await navigate(3);
 } catch (error) {

@@ -1,5 +1,6 @@
 import { createPlanStage } from "../index.js";
-import { validActor } from "../application/authority.js";
+import { readBinding } from "../storage/git-registry.js";
+import { uiAuthority, validActor } from "../application/authority.js";
 import { resolveProject } from "../config/resolve.js";
 import { desktop as systemDesktop } from "../providers/codex-desktop.mjs";
 
@@ -15,7 +16,8 @@ const valid = new Map([
   ["codexCapabilities", (data) => fields(data)],
   ["codexHistory", (data) => fields(data, "plan", "actor") && subject(data)],
   ["codexOpen", (data) => fields(data, "linkId") && uuid(data.linkId)],
-  ["codexSend", confirm],
+  ["codexSend", ({ acceptDesktopPermissions, ...input }) =>
+    (acceptDesktopPermissions === undefined || acceptDesktopPermissions === true) && confirm(input)],
   ["codexDismiss", confirm],
   ["codexReconcile", (data) => fields(data, "plan", "actor", "requestId") && subject(data) && uuid(data.requestId)],
   [
@@ -60,7 +62,54 @@ async function limited(run) {
   }
 }
 
-export function codexRoutes(root, desktop) {
+export function codexRoutes(root, desktop, provider) {
+  // invoke сериализует вызовы в одной сессии. После смены личности скрываем
+  // результат всей операции, даже если исходный пользователь уже вернулся.
+  let identity;
+  const authority = uiAuthority(provider && {
+    verify: (request) => provider.verify(request),
+    async currentActor(request) {
+      let actor;
+      try {
+        actor = await provider.currentActor?.(request);
+      } finally {
+        if (identity && (!actor || identity.project !== request.project || identity.actor !== actor))
+          identity.changed = true;
+      }
+      return identity?.changed ? null : actor;
+    },
+  });
+  async function withIdentity(run) {
+    try {
+      const binding = readBinding(root);
+      if (binding?.mode === "verified") {
+        const { project } = binding;
+        const actor = await authority?.currentActor({ project });
+        if (!validActor(actor)) return unavailable();
+        identity = { project, actor, changed: false };
+      }
+      const current = () => !closed && !identity?.changed &&
+        JSON.stringify(binding) === JSON.stringify(readBinding(root));
+      const value = await run(current);
+      if (identity && identity.actor !== await authority.currentActor({ project: identity.project }))
+        return unavailable();
+      return current() ? value : unavailable();
+    } catch {
+      return unavailable();
+    } finally {
+      identity = undefined;
+    }
+  }
+  function refresh(api, { requestIds, includeExcerpt }) {
+    return withIdentity(async (current) => {
+      const value = [];
+      for (const id of requestIds) {
+        value.push(await api.refresh(id, includeExcerpt));
+        if (!current()) return unavailable();
+      }
+      return value;
+    });
+  }
   let service,
     settings,
     closed = false,
@@ -72,7 +121,7 @@ export function codexRoutes(root, desktop) {
         try {
           const current = JSON.stringify(resolveProject(root));
           if (settings !== current) {
-            service = createPlanStage({ root, desktop }).codex;
+            service = createPlanStage({ root, desktop, authority }).codex;
             settings = current;
           }
           return await run(service);
@@ -99,17 +148,14 @@ export function codexRoutes(root, desktop) {
         codexHistory: (api) => api.history(input.plan, input.actor),
         codexOpen: (api) => api.open(input.linkId),
         codexPreview: (api) => api.preview(input),
-        codexSend: (api) => api.send(input),
+        // UNKNOWN оставляет клиенту возможность сверки уже поставленного поручения.
+        codexSend: (api) => withIdentity(() => api.send(input)),
         codexDismiss: (api) => api.dismiss(input),
         codexReconcile: (api) => api.reconcile(input),
       };
       if (action !== "codexRefresh") return send(200, await invoke(handlers[action]));
-      const value = [];
-      for (const id of input.requestIds) {
-        const result = await invoke((api) => api.refresh(id, input.includeExcerpt));
-        value.push(result);
-      }
-      return send(200, { status: "READY", value });
+      const value = await invoke((api) => refresh(api, input));
+      return send(200, { status: "READY", value: Array.isArray(value) ? value : input.requestIds.map(unavailable) });
     },
   };
 }

@@ -18,6 +18,8 @@ export function readManifest(raw: string, file: string, agent?: string): { versi
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.12.0" &&
+    data?.version !== "0.11.1" &&
     data?.version !== "0.11.0" &&
     data?.version !== "0.11.0-codex.1" &&
     data?.version !== "0.11.0-codex.0" &&

@@ -31,7 +31,8 @@ test("локальная сессия ограничена источником 
   assert.ok(token);
   assert.equal((await call("session", { key })).status, 403);
   const auth = { authorization: "Bearer " + token };
-  assert.equal((await call("catalog", {})).status, 403);
+  for (const action of ["catalog", "actorOptions", "selectActor"])
+    assert.equal((await call(action, {})).status, 403);
   assert.equal((await call("catalog", {}, auth)).status, 200);
   assert.equal((await call("create", {}, { ...auth, origin: "https://example.org" })).status, 403);
   assert.equal((await call("other", {}, auth)).status, 404);
@@ -90,12 +91,12 @@ test("мастера формируют сводку и открытые про�
 });
 
 import { draft as makePlan } from "../helpers/managed.mjs";
-import { writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync, readdirSync, symlinkSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { MemoryRegistry } from "../helpers/registry.mjs";
 
-async function session(t, root) {
-  const ui = await startUI(root);
+async function session(t, root, options) {
+  const ui = await startUI(root, options);
   t.after(() => ui.close());
   const { origin, hash } = new URL(ui.url);
   let token;
@@ -250,7 +251,9 @@ test("выбор ID в режиме verified не заменяет провер�
   const d = await makePlan(m);
   ready(await m.publishBasis(operation(d)));
   const call = await session(t, root);
-  const work = await call("work", { actor: "alice" });
+  await call("work", { actor: "alice" }, 400);
+  const { createPlanStage } = await import("../../dist/index.js");
+  const work = await createPlanStage({ root }).workspace.work("alice");
   assert.equal(work.mode, "verified");
   assert.deepEqual(work.available, []);
   assert.ok(work.denied.some((r) => r.reasons.includes("AUTHORITY_REQUIRED")));
@@ -308,4 +311,153 @@ test("изменение цели при проверке следующего �
   assert.equal(readFileSync(file, "utf8"), text);
   assert.deepEqual(work.legacy, []);
   assert.deepEqual(work.denied, [{ reasons: ["INPUT_CHANGED"] }]);
+});
+
+test("исполнитель выбирается по справочнику или явно, чтение не сохраняет догадку", async (t) => {
+  const { root, m, api } = setup();
+  const file = join(root, ".planstage/config.yaml");
+  const config = readFileSync(file, "utf8");
+  const actors = (list) => writeFileSync(file, config.replace(/actors: .+/, "actors: " + list));
+  const call = await session(t, root);
+  const initial = readdirSync(join(root, ".git"), { recursive: true });
+  assert.deepEqual(await call("actorOptions"), {
+    mode: "local",
+    actors: ["alice", "bob", "joe"],
+    actor: null,
+  });
+  actors("{joe: human}");
+  assert.equal((await call("actorOptions")).actor, "joe");
+  assert.equal((await api.workspace.actorOptions()).mode, "unavailable");
+  await assert.rejects(api.workspace.selectActor("joe"));
+  actors("{}");
+  assert.deepEqual(await call("actorOptions"), { mode: "local", actors: [], actor: "local" });
+  assert.deepEqual(readdirSync(join(root, ".git"), { recursive: true }), initial);
+  writeFileSync(file, config);
+  await call("actorOptions", { actor: "bob" }, 400);
+  await call("selectActor", { actor: "a/b" }, 400);
+  await call("selectActor", { actor: "alice", path: "x" }, 400);
+  assert.equal((await call("selectActor", { actor: "alice" })).actor, "alice");
+  assert.equal((await (await session(t, root))("actorOptions")).actor, "alice");
+  await connect(m);
+  assert.equal((await api.workspace.actorOptions()).actor, null);
+  const d = await makePlan(m);
+  ready(await m.publishBasis(operation(d)));
+  ready(await m.claim(operation({ ...d, stage: "ST-01" })));
+  assert.equal((await call("actorOptions")).actor, null);
+  await call("selectActor", { actor: "bob" });
+  actors("{joe: human}");
+  assert.equal((await call("actorOptions")).actor, "joe");
+  actors("{}");
+  assert.deepEqual(await call("actorOptions"), { mode: "declared", actors: [], actor: null });
+  actors("{joe: human}");
+  await call("selectActor", { actor: "ext@example.org" });
+  assert.equal((await (await session(t, root))("actorOptions")).actor, "ext@example.org");
+  writeFileSync(file, config.replace("projectId: repo", "projectId: other"));
+  assert.deepEqual(await call("actorOptions"), { mode: "unavailable", actors: [], actor: null });
+  await call("selectActor", { actor: "alice" }, 400);
+});
+
+test("выбор изолирован в рабочей копии Git, ссылки и повреждённая привязка закрывают выбор", async (t) => {
+  const { root, git, m } = setup();
+  git("add", ".planstage/config.yaml");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "config");
+  const other = root + "-linked";
+  git("worktree", "add", "--detach", other);
+  const call = await session(t, root);
+  await call("selectActor", { actor: "bob" });
+  assert.equal((await (await session(t, other))("actorOptions")).actor, null);
+  const directory = join(root, ".git", "planstage");
+  const path = join(directory, readdirSync(directory)[0]);
+  renameSync(path, path + "-saved");
+  symlinkSync(path + "-saved", path, "dir");
+  assert.equal((await call("actorOptions")).actor, null);
+  await call("selectActor", { actor: "joe" }, 400);
+  await connect(m);
+  const binding = readdirSync(directory).find((name) => name.startsWith("binding-"));
+  writeFileSync(join(directory, binding, "binding.json"), "{}");
+  assert.deepEqual(await call("actorOptions"), { mode: "unavailable", actors: [], actor: null });
+  await call("selectActor", { actor: "alice" }, 400);
+});
+
+test("verified получает личность только от authority и отвергает подмену", async (t) => {
+  let actor = "alice";
+  const authority = {
+    async verify(q) {
+      return { ...q, decision: "READY" };
+    },
+    async currentActor({ project }) {
+      assert.equal(project, "repo");
+      return actor;
+    },
+  };
+  const { root, m } = setup({ authority });
+  const call = await session(t, root, { authority });
+  await call("selectActor", { actor: "bob" });
+  await connect(m, "verified");
+  const missing = await session(t, root);
+  assert.deepEqual(await missing("actorOptions"), { mode: "verified", actor: null, actors: [] });
+  await missing("work", { actor: "alice" }, 400);
+  assert.deepEqual(await call("actorOptions"), { mode: "verified", actor: "alice", actors: [] });
+  await call("selectActor", { actor: "alice" }, 400);
+  await call("work", { actor: "bob" }, 400);
+  await call("work", { actor: "alice" });
+  actor = "../x";
+  assert.equal((await call("actorOptions")).actor, null);
+  await call("work", { actor: "alice" }, 400);
+});
+
+test("вне Git ручной ID действует только в текущей сессии и конфигурации", async (t) => {
+  const { root } = setup();
+  renameSync(join(root, ".git"), join(root, "saved-git"));
+  const file = join(root, ".planstage/config.yaml");
+  const config = readFileSync(file, "utf8");
+  writeFileSync(file, config.replace(/actors: .+/, "actors: {}"));
+  const call = await session(t, root);
+  await call("selectActor", { actor: "alice" });
+  assert.equal((await call("actorOptions")).actor, "alice");
+  assert.equal((await (await session(t, root))("actorOptions")).actor, "local");
+  writeFileSync(file, config);
+  assert.equal((await call("actorOptions")).actor, null);
+  await call("selectActor", { actor: "bob" });
+  renameSync(join(root, "saved-git"), join(root, ".git"));
+  assert.equal((await call("actorOptions")).actor, null);
+});
+
+test("пустой ключ actors допускает автоматический и ручной выбор ID", async (t) => {
+  const { root } = setup();
+  const file = join(root, ".planstage/config.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/actors: .+/, "actors:"));
+  const call = await session(t, root);
+  assert.deepEqual(await call("actorOptions"), { mode: "local", actors: [], actor: "local" });
+  await call("selectActor", { actor: "alice" });
+  assert.equal((await call("actorOptions")).actor, "alice");
+  const { createPlanStage } = await import("../../dist/index.js");
+  await connect(createPlanStage({ root }).managed);
+  assert.deepEqual(await call("actorOptions"), { mode: "declared", actors: [], actor: null });
+  await call("selectActor", { actor: "bob" });
+  assert.equal((await call("actorOptions")).actor, "bob");
+});
+
+test("verified проверяет доказательство приёмки другого лица и стабильность текущего ID", async () => {
+  const { uiAuthority } = await import("../../dist/application/authority.js");
+  const { checkTransition } = await import("../../dist/application/managed-transition.mjs");
+  let actor = "alice", change = false, decision = "READY";
+  const authority = uiAuthority({
+    async currentActor() { return actor; },
+    async verify(q) {
+      if (change) actor = "joe";
+      return { ...q, actor: "bob", decision };
+    },
+  });
+  const env = { project: "repo", binding: { mode: "verified" }, authority };
+  const plan = { composition: { acceptance: { manual: "required" } } };
+  const check = () => checkTransition(env, { plan: "P" }, plan, "complete", "revision");
+  assert.equal((await check()).status, "READY");
+  decision = "BLOCKED";
+  assert.equal((await check()).status, "BLOCKED");
+  decision = "READY";
+  change = true;
+  assert.equal((await check()).status, "UNKNOWN");
+  actor = null;
+  assert.equal((await check()).status, "UNKNOWN");
 });

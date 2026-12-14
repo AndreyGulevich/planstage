@@ -190,20 +190,23 @@ test("Откат восстанавливает прежние настройк�
   }
 });
 
-const archive060=process.env.PLANSTAGE_060_ARCHIVE;
-test("Обновление установленного PlanStage 0.6.0 до 0.12.0",
-  {skip:!archive060 && !process.env.PLANSTAGE_ACCEPT_UPGRADE},()=>{
-    assert.ok(archive060,"Нужен закреплённый архив PLANSTAGE_060_ARCHIVE");
-    assert.equal(hash(readFileSync(archive060)),"91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44");
-    const previousDir=join(temp,"previous-060");
+for (const [source, key, digest] of [
+  ["0.6.0", "PLANSTAGE_060_ARCHIVE", "91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44"],
+  ["0.11.0", "PLANSTAGE_0110_ARCHIVE", "47fc62a6d7792ef163ca53c0974ac0d0948df2fbceb96a738de985a1cc3ab576"],
+]) test(`Обновление установленного PlanStage ${source} до 0.12.1`,
+  {skip:!process.env[key] && !(source==="0.6.0" && process.env.PLANSTAGE_ACCEPT_UPGRADE)},()=>{
+    const archive=process.env[key];
+    assert.ok(archive,"Нужен закреплённый архив "+key);
+    assert.equal(hash(readFileSync(archive)),digest);
+    const previousDir=join(temp,"previous-"+source);
     mkdirSync(previousDir);
     writeFileSync(join(previousDir,"package.json"),'{"private":true}');
-    execFileSync("npm",["install","--offline","--no-audit","--no-fund","--ignore-scripts","--omit=peer",resolve(archive060)],{cwd:previousDir});
+    execFileSync("npm",["install","--offline","--no-audit","--no-fund","--ignore-scripts","--omit=peer",resolve(archive)],{cwd:previousDir});
     const old=join(previousDir,"node_modules/planstage/bin/planstage.mjs");
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
-    assert.equal(version(old),"0.6.0");
-    assert.equal(version(bin),"0.12.0");
+    assert.equal(version(old),source);
+    assert.equal(version(bin),"0.12.1");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     previous("init","--non-interactive","--schema","standard","--agents","codex");
@@ -234,7 +237,7 @@ test("Обновление установленного PlanStage 0.6.0 до 0.1
         }
         return path(entries.find(([name])=>name!=="AGENTS.md")[0]);
       }
-      const edited=checkManifest("0.6.0"), prior=read(manifest), body=read(edited);
+      const edited=checkManifest(source), prior=read(manifest), body=read(edited);
       const local=Buffer.concat([body,Buffer.from("\nЛокальное изменение\n")]);
       write(edited,local);
       assert.ok(run(args,1).conflicts.some(c=>c.path===edited));
@@ -243,8 +246,8 @@ test("Обновление установленного PlanStage 0.6.0 до 0.1
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.12.0");
-      checkManifest("0.12.0");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.12.1");
+      checkManifest("0.12.1");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -294,7 +297,7 @@ test("Чтение и откат к 0.10.0 сохраняют SHA-256 докум
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.12.0");
+    assert.equal(candidate.version, "0.12.1");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));

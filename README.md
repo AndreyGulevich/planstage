@@ -34,13 +34,13 @@ Overview, Plans and My work support English and Russian. The builder, catalog an
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-**Optional Codex Desktop pilot.** Run `planstage ui --codex` to check the local installation and preview a discussion. Select your executor ID, review the exact text and copy it only if sharing is allowed. Desktop did not preserve read-only permissions in testing. This build blocks opening chats and sending messages, including implementation tasks. Restart without the flag to disable the pilot. Ordinary UI requires no Codex installation. See `docs/codex-desktop.ru.md` in the matching source checkout.
+**Optional Codex Desktop pilot in the unreleased 0.12.1 build.** [Install the archive](#install-from-an-archive) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
 
-Install the pilot from npm with `npm install --ignore-scripts --save-dev --save-exact planstage@0.12.0`, or [install from an archive](#install-from-an-archive).
+**Even discussions can run with full access to files outside the project and to the network.** Desktop applies its current permissions when it processes the message. PlanStage cannot verify or change them. Review the executor, assignment and full text, then explicitly accept these permissions for each send or continuation. If the installation is incompatible, you can still copy an authorized discussion preview. Restart without `--codex` to disable the integration. Stop pending tasks in Desktop itself. See `docs/codex-desktop.ru.md` in the matching source checkout for recovery instructions.
 
 - **Overview.** Select active plans, overdue reviews, blocked plans or plans awaiting acceptance. Counts reflect document states. The last group includes verifying plans and active plans with all working stages marked delivered.
 - **Plans.** Search and filter across all states. Open a plan to compare graph-confirmed delivery, base eligibility and acceptance. Creating a plan opens its details.
-- **My work.** Enter an executor ID to inspect assignments and personal eligibility. Declared identity is self-reported. Verified identity requires a trusted provider. Local v2 suggestions appear separately. Reading does not change assignments. Local plans remain readable without a registry.
+- **My work.** The header shows your saved choice for this Git working copy or the only configured executor. Select or enter an ID if needed. The same ID applies to assignments, plan cards and Codex. Declared identity is self-reported. Verified identity comes only from a trusted provider. Local v2 suggestions appear separately. Reading does not change assignments. Local plans remain readable without a registry.
 - **Builder (Конструктор).** Define stages, dependencies, paths and checks. Select a stage on the graph to edit it. Switch to YAML to inspect the settings. Choose **Просмотреть** to review the plan text and proposed file changes before creating it.
 - **Catalog (Каталог).** Apply an existing preset. You can also save your own presets in the builder.
 - **Migration (Миграция).** Inspect the changes your project needs. This diagnostic leaves files untouched.
@@ -115,18 +115,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.12.0.tgz"
+ARCHIVE="$PWD/planstage-0.12.1.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.12.0.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.12.1.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.12.0.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.12.1.tgz
 ./node_modules/.bin/planstage --version
 ```
 

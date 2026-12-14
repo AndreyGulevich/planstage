@@ -1,3 +1,4 @@
+import { workspace } from "../../ui/workspace.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { actionFor, createCodexPanel } from "../../ui/codex.js";
@@ -505,4 +506,206 @@ test("Свежий запрет на план важнее раннего акт
   assert.doesNotMatch(menu, /cx-implement/);
   assert.match(menu, /PLAN_INACTIVE/);
   p.dispose();
+});
+
+for (const intent of ["implement", "discuss"]) {
+  test("Desktop требует отдельного согласия на каждый просмотр · " + intent, async () => {
+    const calls = [];
+    let html;
+    const p = createCodexPanel({
+      translate: (_, en) => en,
+      dialog: (_, body) => { html = body; },
+      api: async (method, input) => {
+        if (method === "codexCapabilities") return ready({ canDiscuss: true, canImplement: true });
+        if (method === "codexHistory") return ready([{ mode: "single", links: [chat(undefined)] }]);
+        if (method === "codexPreview") return ready({
+          target: input, head: "main", revision: "rev", text: "exact <task>", requestId: "1",
+          digest: "hash", permissions: "desktop-current", claim: intent === "implement",
+        });
+        calls.push([method, input]);
+        return { status: "BLOCKED", reasons: ["CONFLICT"] };
+      },
+    });
+    await p.render(model, () => {});
+    const review = () => p.handle("cx-" + intent, "", { mode: "single", stage: "ST-01" });
+    const consent = { acceptDesktopPermissions: true };
+    await review();
+    assert.match(html, /full access.*outside the project.*network/i);
+    assert.match(html, /exact &lt;task&gt;/);
+    assert.match(html, /type="checkbox"/);
+    assert.doesNotMatch(html, /\bchecked\b/);
+    await p.handle("cx-send");
+    p.cancel();
+    await p.handle("cx-send", "", consent);
+    assert.deepEqual(calls, []);
+    await review();
+    await p.handle("cx-send", "", consent);
+    await p.handle("cx-send", "", consent);
+    await review();
+    await p.handle("cx-send");
+    assert.deepEqual(calls, [["codexSend", { requestId: "1", digest: "hash", ...consent }]]);
+    p.dispose();
+  });
+}
+
+test("Смена исполнителя сбрасывает историю и опрос даже при возврате к первому ID", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  const p = panel(async (method) => {
+    if (method === "codexCapabilities") return ready({ canImplement: true });
+    if (method === "codexHistory") return history(chat("ST-01", { ...answered, phase: "queued" }));
+    calls.push(method);
+    return ready([]);
+  });
+  await p.render(model, () => {});
+  p.watchRows(["A"], "bob", () => {});
+  p.watchRows(["A"], "alice", () => {});
+  t.mock.timers.tick(10000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, []);
+  assert.doesNotMatch(p.row(model.card, "", true, "alice"), /ST-01/);
+  p.dispose();
+});
+
+test("Моя работа использует текущий ID, игнорирует запоздалый отчёт и исключает ручной ввод в verified", async (t) => {
+  const { header, main } = workspaceDOM(t);
+  let options = { mode: "declared", actor: "alice", actors: ["alice"] };
+  const late = Promise.withResolvers();
+  const report = (stage) => ({ available: [{ stage }], assigned: [], denied: [], legacy: [] });
+  const calls = [];
+  const screens = workspace({
+    main, esc: String, button: (op) => op, icon: () => "", title: String,
+    api: async (method, input) => {
+      if (method === "overview") return { plans: [] };
+      if (method === "actorOptions") return options;
+      calls.push([method, input]);
+      return input.actor === "alice" ? late.promise : report("ST-02");
+    },
+  });
+  const old = screens.show(5);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [["work", { actor: "alice" }]]);
+  options = { mode: "verified", actor: "bob", actors: [] };
+  await screens.show(5, "", true);
+  late.resolve(report("ST-01"));
+  await old;
+  assert.match(header.innerHTML, /bob/);
+  assert.match(main.innerHTML, /ST-02/);
+  assert.doesNotMatch(main.innerHTML, /ST-01|<input/);
+  options.actor = null;
+  await screens.show(5, "", true);
+  assert.match(main.innerHTML, /trusted/i);
+  assert.doesNotMatch(main.innerHTML, /ST-02|<input/);
+  assert.deepEqual(calls, [["work", { actor: "alice" }], ["work", { actor: "bob" }]]);
+});
+
+test("Обновлённый в другой вкладке ID отменяет переход к действию прежнего исполнителя", async (t) => {
+  const calls = [];
+  const { main, dlg } = workspaceDOM(t);
+  let actor = "alice";
+  const screens = workspace({
+    main, dlg, esc: String, button: (op) => op, icon: () => "", title: String,
+    navigate: (...args) => screens.show(...args),
+    api: async (method) => ({
+      actorOptions: { mode: "declared", actor, actors: ["alice", "bob"] },
+      overview: { plans: [{ id: "A", status: "active" }] },
+      detail: { ...model.card, acceptanceReasons: [], acceptanceOpenChecks: [] },
+      work: model.report,
+    })[method],
+  });
+  screens.enableCodex(({ navigate }) => ({
+    probe() {}, dispose() {}, setActor() {}, watchRows() {}, row: () => "",
+    render: ({ actor }) => calls.push(actor),
+    handle: (op) => op === "cx-row" ? navigate("A", "ST-01", false) : calls.push(op),
+  }));
+  await screens.show(3);
+  actor = "bob";
+  await screens.action("cx-row", "A/ST-01");
+  assert.deepEqual(calls, ["bob"]);
+});
+
+function workspaceDOM(t) {
+  const header = {};
+  const dlg = { addEventListener() {} };
+  const main = {
+    addEventListener() {},
+    querySelector: (q) => q === ".cx-content" ? {} : null,
+    querySelectorAll: () => [],
+  };
+  const elements = { ".executor": header, dialog: dlg };
+  for (const [key, value] of Object.entries({
+    scrollY: 0,
+    sessionStorage: { getItem: () => "en" },
+    document: { documentElement: {}, querySelector: (q) => elements[q] ?? {} },
+  })) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => before ? Object.defineProperty(globalThis, key, before) : delete globalThis[key]);
+  }
+  return { header, main, dlg };
+}
+
+test("Опрос одного ID не задерживает другой и не снимает его блокировку поздним ответом", async () => {
+  const polls = { alice: Promise.withResolvers(), bob: Promise.withResolvers() };
+  const calls = [];
+  const p = createCodexPanel({
+    translate: (_, en) => en,
+    dialog: () => {},
+    api: async (method, input) => {
+      if (method === "codexCapabilities") return caps;
+      if (method === "codexHistory")
+        return history(chat("ST-01", { ...answered, requestId: input.actor, phase: "queued" }));
+      if (method === "codexRefresh") {
+        const [requestId] = input.requestIds;
+        calls.push("poll " + requestId);
+        await polls[requestId].promise;
+        return ready([ready({ ...answered, requestId })]);
+      }
+      calls.push("preview " + input.actor);
+      return { status: "BLOCKED", reasons: ["CONFLICT"] };
+    },
+  });
+  const review = () => p.handle("cx-discuss", "", { mode: "split" });
+  await p.render(model, () => {});
+  const alice = p.handle("cx-refresh");
+  await nextTick();
+  await p.render({ ...model, actor: "bob" }, () => {});
+  const first = review();
+  await nextTick();
+  p.cancel();
+  const bob = p.handle("cx-refresh");
+  await nextTick();
+  const before = [...calls];
+  polls.alice.resolve();
+  await alice;
+  const second = review();
+  await nextTick();
+  const waiting = [...calls];
+  polls.bob.resolve();
+  await Promise.all([bob, first, second]);
+  p.dispose();
+  assert.deepEqual(before, ["poll alice", "preview bob", "poll bob"]);
+  assert.deepEqual(waiting, before);
+  assert.deepEqual(calls, [...before, "preview bob"]);
+});
+
+test("Меню и просмотр показывают доверенный источник для verified", async () => {
+  for (const [translate, source] of [[(ru) => ru, /доверенного источника/], [(_, en) => en, /trusted provider/]]) {
+    let html;
+    const p = createCodexPanel({
+      translate,
+      dialog: (_, body) => { html = body; },
+      api: async (method) => {
+        if (method === "codexCapabilities") return caps;
+        if (method === "codexHistory") return ready([]);
+        return ready({ head: "main", revision: "rev", text: "task" });
+      },
+    });
+    await p.render({ ...model, report: { ...model.report, mode: "verified" } }, () => {});
+    await p.handle("cx-options");
+    assert.match(html, source);
+    await p.handle("cx-discuss", "", { mode: "split" });
+    assert.match(html, source);
+    p.dispose();
+  }
 });

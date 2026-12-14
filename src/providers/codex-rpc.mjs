@@ -1,6 +1,28 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ownBin = fileURLToPath(new URL("../../bin/planstage.mjs", import.meta.url));
+function executable(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile() ? realpathSync(path) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function installedCheckCommand(root) {
+  const local = "./node_modules/planstage/bin/planstage.mjs";
+  if (executable(join(root, local)) === ownBin) return local;
+  // Первая исполняемая команда определяет результат поиска. Чужую не пропускаем.
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(dir)) return;
+    const path = executable(join(dir, "planstage"));
+    if (path) return path === ownBin ? "planstage" : undefined;
+  }
+}
 
 export function trustedExecutable(executable, cwd) {
   if (!isAbsolute(executable)) throw Error("CODEX_EXECUTABLE");
