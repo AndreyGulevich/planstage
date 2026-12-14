@@ -87,11 +87,11 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-This guide covers PlanStage 0.10.1. Use Node.js 22.12 or later, Git and npm. Install PlanStage in the root of your Git project and verify the version before trying the examples.
+Install PlanStage in the root of your Git project and verify the version before trying the examples.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.10.1
-npx --offline planstage@0.10.1 --version
+npm install --ignore-scripts --save-dev --save-exact planstage@latest
+npx --offline planstage@latest --version
 ```
 
 Guides and examples follow the main branch. When testing a local build, use the source checkout that produced the archive.
@@ -123,7 +123,7 @@ Keep the archive, package.json and package-lock.json together.
 
 ```sh
 npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.10.1.tgz
-npx --offline planstage@0.10.1 --version
+npx --offline planstage@latest --version
 ```
 
 ### Create your first plan
@@ -257,6 +257,7 @@ npx planstage receipt ID --json
 ```
 
 If a later link update changed the closed plan, use `receipt ID --revision SHA256` with the revision returned by `complete`. When `matchesCurrent` is false, the receipt applies only to the selected historical revision.
+
 - Most commands support `--json`. Exit code 1 indicates a failed check, setup conflict or blocked result. Code 2 indicates an invalid invocation, stale revision, access issue or unknown result. See `planstage --help` for command syntax. Diagnostics are primarily in Russian.
 
 ## Profiles and integrations

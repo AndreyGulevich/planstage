@@ -89,13 +89,13 @@
 
 ## Сборка и установка
 
-При обновлении с 0.1.0 учтите, что для завершения плана нужны доказательства и отпечаток просмотра.
+Для завершения плана нужны доказательства и отпечаток просмотра.
 [Порядок перехода](https://github.com/Krivega/planstage/blob/main/docs/migration.md) ·
 [Проверенные сочетания и ограничения](https://github.com/Krivega/planstage/blob/main/docs/compatibility.md) · Лицензия MIT.
 
 **Несовместимое изменение при переходе с 0.6.1.** Команды `update` и `agent update` отклоняют манифесты 0.6.1. До смены версии [создайте управляемые файлы и манифесты заново](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Планы v2 можно оставить в прежнем формате.
 
-Здесь описан PlanStage 0.10.1. Нужны Node.js от 22.12, Git и npm. Установите PlanStage в корне Git-проекта и проверьте версию перед запуском примеров.
+Установите PlanStage в корне Git-проекта и проверьте версию перед запуском примеров.
 
 ```sh
 npm install --ignore-scripts --save-dev --save-exact planstage@0.10.1

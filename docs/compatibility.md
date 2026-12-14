@@ -4,7 +4,7 @@
 Для проверки локальной сборки без реестра подготовьте кеш зависимостей. Скопируйте
 [локальный архив](../README.ru.md#установка-из-архива) в каталог `vendor/` пустого проекта с package.json.
 Из корня проекта выполните `npm install --offline --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.10.1.tgz`,
-затем выполните `npx --offline planstage@0.10.1 --version` там же. Проверьте версию в
+затем выполните `npx --offline planstage@latest --version` там же. Проверьте версию в
 `node_modules/planstage/package.json` и `integrity` в `package-lock.json`.
 В `devDependencies` и поле `resolved` пакета в `package-lock.json` проверьте путь `file:vendor/planstage-0.10.1.tgz`.
 Храните неизменный архив и lock-файл вместе.
