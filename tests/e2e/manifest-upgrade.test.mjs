@@ -22,7 +22,7 @@ for (const [command, file, managed] of [
   const config = ".planstage/config.yaml";
   save(config, read(config).replace(/^version: 1/m, "version: 2"));
   const old = JSON.parse(read(file));
-  for (const version of ["0.2.1","0.3.0","0.3.1","0.3.2","0.4.0","0.4.1","0.4.2","0.5.0","0.5.1","0.6.0","0.7.0","0.7.1","0.7.2","0.8.0","0.9.0","0.9.1"]) {
+  for (const version of ["0.2.1","0.3.0","0.3.1","0.3.2","0.4.0","0.4.1","0.4.2","0.5.0","0.5.1","0.6.0","0.7.0","0.7.1","0.7.2","0.8.0","0.9.0","0.9.1","0.9.2"]) {
     save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }

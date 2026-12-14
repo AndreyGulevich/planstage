@@ -84,11 +84,11 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-This guide covers [PlanStage 0.9.2](https://www.npmjs.com/package/planstage/v/0.9.2). Use Node.js 22.12 or later, Git and npm. In the root of your Git project, install the published release and verify the version.
+This guide covers [PlanStage 0.9.3](https://www.npmjs.com/package/planstage/v/0.9.3). Use Node.js 22.12 or later, Git and npm. In the root of your Git project, install the published release and verify the version.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.9.2
-npx --offline planstage@0.9.2 --version
+npm install --ignore-scripts --save-dev --save-exact planstage@0.9.3
+npx --offline planstage@0.9.3 --version
 ```
 
 Guides and examples follow the main branch. When testing a local build, use the source checkout that produced the archive.
@@ -108,19 +108,19 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.9.2.tgz"
+ARCHIVE="$PWD/planstage-0.9.3.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.9.2.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.9.3.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.2.tgz
-npx --offline planstage@0.9.2 --version
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.3.tgz
+npx --offline planstage@0.9.3 --version
 ```
 
 ### Create your first plan

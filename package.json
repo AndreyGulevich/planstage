@@ -1,6 +1,6 @@
 {
   "name": "planstage",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
   "license": "MIT",
   "type": "module",

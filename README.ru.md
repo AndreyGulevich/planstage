@@ -92,11 +92,11 @@
 
 **Несовместимое изменение при переходе с 0.6.1.** Команды `update` и `agent update` отклоняют манифесты 0.6.1. До смены версии [создайте управляемые файлы и манифесты заново](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Планы v2 можно оставить в прежнем формате.
 
-Здесь описан [PlanStage 0.9.2](https://www.npmjs.com/package/planstage/v/0.9.2). Нужны Node.js от 22.12, Git и npm.
+Здесь описан [PlanStage 0.9.3](https://www.npmjs.com/package/planstage/v/0.9.3). Нужны Node.js от 22.12, Git и npm.
 Установите опубликованный выпуск из корня Git-проекта с `package.json`.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.9.2
+npm install --ignore-scripts --save-dev --save-exact planstage@0.9.3
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -117,7 +117,7 @@ PF="$PWD/node_modules/.bin/planstage"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.9.2.tgz"
+ARCHIVE="$PWD/planstage-0.9.3.tgz"
 ```
 
 Если архив получен от поставщика, сверьте SHA-256 с его контрольной суммой. Установите инструмент в отдельный
@@ -132,11 +132,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 ```
 
 Для постоянной установки в Node-проекте скопируйте проверенный архив в
-`vendor/planstage-0.9.2.tgz`. Из корня проекта установите его по относительному пути,
+`vendor/planstage-0.9.3.tgz`. Из корня проекта установите его по относительному пути,
 чтобы зависимость работала и в другой копии проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.2.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.3.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```

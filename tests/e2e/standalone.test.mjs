@@ -344,8 +344,8 @@ test("Установленный архив ведёт четыре плана E
   assert.equal(completed.length,4);
 });
 
-test("Установленный архив 0.9.2 содержит автономный конструктор и обе точки входа",()=>{
-  assert.equal(manifest.version,"0.9.2");
+test("Установленный архив 0.9.3 содержит автономный конструктор и обе точки входа",()=>{
+  assert.equal(manifest.version,"0.9.3");
   for(const path of ["ui/index.html","ui/app.js","ui/style.css","dist/cli/ui.mjs","dist/cli/stages.mjs","dist/application/builder.mjs"])
     assert.ok(manifest.files.some(f=>f.path===path),path);
   const {run}=project("lightweight","local");
