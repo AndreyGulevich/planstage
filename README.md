@@ -87,7 +87,12 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-PlanStage 0.10.1 is an unpublished release candidate. Use Node.js 22.12 or later, Git and npm. [Install the local archive](#install-from-an-archive) and verify the version before trying the examples.
+This guide covers PlanStage 0.10.1. Use Node.js 22.12 or later, Git and npm. Install PlanStage in the root of your Git project and verify the version before trying the examples.
+
+```sh
+npm install --ignore-scripts --save-dev --save-exact planstage@0.10.1
+npx --offline planstage@0.10.1 --version
+```
 
 Guides and examples follow the main branch. When testing a local build, use the source checkout that produced the archive.
 

@@ -10,11 +10,11 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the CLI separately
 
-Set `ARCHIVE` to the absolute path of the [verified 0.10.1 candidate archive](../README.md#install-from-an-archive). Install it in a temporary tool directory and select its executable explicitly.
+Install PlanStage in a temporary tool directory and select its executable explicitly. If you are testing a local build, use the absolute path to the [verified archive](../README.md#install-from-an-archive) in place of the npm version.
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts --omit=peer "$ARCHIVE"
+npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.10.1
 PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
