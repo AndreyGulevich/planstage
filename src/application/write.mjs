@@ -1,3 +1,4 @@
+import {assertWriteMode} from "../storage/transactions.mjs";
 import { assertFormat, readHeader } from '../core/diagnostics.js';
 import { branchSlug, inspectPlan } from '../validation/plan.mjs';
 import { readFileSync } from 'node:fs';
@@ -90,8 +91,10 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
     throw Error('Укажите вид карточки или раздел');
   const dry = Boolean(options.dryRun || options['dry-run']);
   function editPlan(plan, input) {
-    const profile = storage.portable?.profile;
-    const { strategy } = readHeader(plan.text, storage.format, profile?.id);
+    const resolved = storage.resolveDocument?.(plan.text);
+    assertWriteMode(storage.root,resolved?.header.schemaVersion);
+    const profile = storage.portable && (resolved?.profile ?? storage.portable.profile);
+    const { strategy } = resolved?.header ?? readHeader(plan.text, storage.format, profile?.id);
     const target = "refs/heads/" + (strategy.epic ?? strategy.target);
     if (assignment && assignment.target.ref !== target)
       throw Error("Изменилась цель назначения. Повторите coordinate.");
@@ -105,7 +108,10 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
       ? edit(plan, entity, id, input, storage.stage, strategy.delivery === "commit")
       : { text: section(plan.text, key, input, profile) };
     const text = profile ? patch.text : rebuild(patch.text, !entity, storage);
-    assertFormat(text, storage.format, profile?.id);
+    if (resolved?.header.schemaVersion===3) {
+      const updated=storage.resolveDocument(text);
+      if (!updated.policy || !updated.parsed.plan) throw Error("Проверьте правила плана");
+    } else assertFormat(text, storage.format, profile?.id);
     const pending = profile ? storage.portable.parse(text).diagnostics.map(d => d.message) : checkDraft(text, plan, storage);
     return { text, result: {
       id: plan.id,

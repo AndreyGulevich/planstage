@@ -1,3 +1,4 @@
+import {assertWriteMode} from "../storage/transactions.mjs";
 import { marker } from "../markdown/render.js";
 import { redirect } from "../storage/links.mjs";
 import { validStrategy, type PlanStrategy } from "../core/strategy.js";
@@ -108,6 +109,7 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     return { ...record, id:key, revision:expected };
   }
   const doc = original();
+  assertWriteMode(root,project.parse?.(doc.text).plan?.schemaVersion);
   // Сеть используется только между двумя короткими секциями под блокировкой.
   const paths = new Set<string>();
   function account(files: Change[],token?: string) {

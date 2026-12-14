@@ -1,3 +1,4 @@
+import {readSelector} from "../core/diagnostics.js";
 import { verifiedCatalog } from "../storage/catalog.js";
 import { revision } from "../markdown/entities.mjs";
 import { cards, decisionsFor, review } from "./graph.js";
@@ -22,7 +23,24 @@ function parseEvidence(raw: string): DeliveryOptions | CatalogEvidence {
 
 function document({record}: Entry) {
   if (!record.feature || !record.id) throw Error("Нужен паспорт плана функции");
+  if (readSelector(record.text).schemaVersion===3) throw Error("Выберите исполнителя в подключённом проекте");
   return {...record,id:record.id,revision:revision(record.text) as string};
+}
+
+export function checkBundle(input:DeliveryOptions | CatalogEvidence | undefined,key?:string) {
+    if (input && "byPlan" in input && (key || Object.keys(input).length !== 1 || !record(input.byPlan) ||
+        Object.entries(input.byPlan).some(([id,value]) =>
+          !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || !record(value) || "byPlan" in value)))
+      throw Error("Для общего выбора укажите только byPlan с полными ID");
+}
+
+export function orderedEntries(entries:Entry[]) {
+    const order=(entry:Entry)=>{
+      const priority=entry.fields.get("Приоритет") ?? "";
+      const date=review({...entry.record,id:entry.record.id??"",revision:""},entry.record.status)?.date;
+      return [/^P[0-3]$/.test(priority)?priority:"P9",date??"9999-99-99",entry.record.id].join("/");
+    };
+    return entries.map(entry=>({entry,sort:order(entry)})).sort((a,b)=>a.sort<b.sort?-1:a.sort>b.sort?1:0);
 }
 
 export function selectionApi(project: Args[0], config: Args[1], provider: Args[2]) {
@@ -69,20 +87,12 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
           issues:issues.map(i=>i.code) };
       }
     } else input = structuredClone(evidence);
-    if (input && "byPlan" in input && (key || Object.keys(input).length !== 1 || !record(input.byPlan) ||
-        Object.entries(input.byPlan).some(([id,value]) =>
-          !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id) || !record(value) || "byPlan" in value)))
-      throw Error("Для общего выбора укажите только byPlan с полными ID");
+    checkBundle(input,key);
     const candidates:Choice[]=[];
     const unavailable:Choice[]=[];
     const failed:string[]=[];
     const guards: Array<() => void> = [];
-    const order=(entry:Entry)=>{
-      const priority=entry.fields.get("Приоритет") ?? "";
-      const date=review({...entry.record,id:entry.record.id??"",revision:""},entry.record.status)?.date;
-      return [/^P[0-3]$/.test(priority)?priority:"P9",date??"9999-99-99",entry.record.id].join("/");
-    };
-    const sorted=entries.map(entry=>({entry,sort:order(entry)})).sort((a,b)=>a.sort<b.sort?-1:a.sort>b.sort?1:0);
+    const sorted=orderedEntries(entries);
     for(const {entry} of sorted) {
       try {
         const doc=document(entry);

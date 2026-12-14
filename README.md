@@ -14,7 +14,7 @@ The CLI and JavaScript API work with the same files.
 
 [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
-This guide covers the **0.6.1 release candidate**. Install it from the local archive below.
+This guide covers the **0.7.1 release candidate**. Install it from the local archive below.
 Links to guides and examples follow the main branch. For the exact instructions that match your build, use the same source checkout.
 
 ![Work locally, trace plan changes in Git and verify each stage against its checks.](assets/planstage-benefits.svg)
@@ -27,7 +27,7 @@ Split work into stages and record which ones depend on each other. If an externa
 
 ## Project schema
 
-Choose one [schema for the project](https://github.com/Krivega/planstage/blob/main/docs/schemas.md). Four sections cover a small task. Use `strict` to trace each requirement to a check.
+Choose the default schema at `init`. Managed v3 plans can [use different schemas in one project](https://github.com/Krivega/planstage/blob/main/docs/schemas.md#two-plans-in-one-project). For example, a feature can use `strict`, parallel stages and merge requests while a bug fix uses `standard`, sequential stages and commits. Project restrictions apply to both.
 
 ![lightweight, standard, strict require 4, 7 and 10 sections respectively. Enterprise has 24. Derive a local schema from a built-in profile.](assets/planstage-schemas.svg)
 
@@ -37,9 +37,9 @@ Each plan can use a delivery strategy allowed by the project. These four example
 
 ![Send commits or merge requests to main or to an epic branch. In these examples the epic then merges into main.](assets/planstage-delivery.svg)
 
-All profiles require `version: 2` in the project configuration and `schemaVersion: 2` with a saved `strategy` in every plan. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
+All profiles use project configuration `version: 2`. Plans store their strategy in v2 or in the managed v3 format. After [enrollment](https://github.com/Krivega/planstage/blob/main/docs/coordination.md), use `await plans.next(id, {actor: "alice"})` and `plans.managed.claim` to reserve a stage. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
 
-**[Enterprise and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#enterprise)** require `--delivery` and `--target` on every new plan. For the default GitLab setup choose `--delivery mr --target next`.
+**[Enterprise and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#enterprise)** require an explicit strategy. For the default GitLab setup use `--delivery mr --target next` in v2 or `--composition '{"strategy":{"delivery":"mr","target":"next"}}'` in v3.
 
 ### Portable schemas
 
@@ -61,19 +61,19 @@ Use Node.js 22.12 or later, Git and npm. In the source checkout build the archiv
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.6.1.tgz"
+ARCHIVE="$PWD/planstage-0.7.1.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit. Substitute your local target branch for `main` if needed.
-Copy the verified archive to `vendor/planstage-0.6.1.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.7.1.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.1.tgz
-npx --offline planstage@0.6.1 --version
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.7.1.tgz
+npx --offline planstage@0.7.1 --version
 npx planstage init --non-interactive --schema lightweight --language en --branch main --agents none --dry-run
 ```
 
@@ -194,7 +194,7 @@ import { createPlanStage } from "planstage";
 
 const plans = createPlanStage({ root: process.cwd() });
 for (const { id } of plans.list({ type: "feature" })) {
-  console.log(id, plans.status(id), plans.next(id));
+  console.log(id, plans.status(id), await plans.next(id));
 }
 ```
 

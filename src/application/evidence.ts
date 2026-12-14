@@ -143,13 +143,7 @@ function proof(root: string, options: DeliveryOptions | string, final: boolean, 
   }
 }
 
-function inputs(project: Project & {configRevision?: string | null}, policy: Policy, bundle: DeliveryOptions, strategy: PlanStrategy, final = false) {
-  const { root, portable } = project;
-  const config = fingerprint(root, configPath(root));
-  const profile = loadSchema(root, project.profile?.id ?? portable?.profile.id ?? "enterprise");
-  if ((project.configRevision !== undefined && config !== project.configRevision) ||
-      (portable && snapshotDigest(json(profile)) !== snapshotDigest(json(portable.profile))))
-    throw Error("Изменились правила или схема, заново откройте проект");
+export function deliveryPosition({root,portable}: Project, strategy: PlanStrategy, final: boolean) {
   const target = "refs/heads/" + (strategy.epic ?? strategy.target);
   const localSha = (ref: string): string | null => {
     try { return resolveBranch(root,ref); } catch { return null; }
@@ -158,10 +152,20 @@ function inputs(project: Project & {configRevision?: string | null}, policy: Pol
   const stageRemote = !portable && strategy.delivery === "mr"
     ? localSha("refs/remotes/origin/"+(strategy.epic ?? strategy.target)) : undefined;
   const targetSha = strategy.delivery === "mr" && !gitMerge ? stageRemote ?? null : localSha(target);
-  const position = { branch: runGit(root, "rev-parse", "--abbrev-ref", "HEAD") as string, head: resolveCommit(root, "HEAD") as string,
+  return { branch: runGit(root, "rev-parse", "--abbrev-ref", "HEAD") as string, head: resolveCommit(root, "HEAD") as string,
     target, targetSha, ...(stageRemote !== undefined && {stageRemote}), ...((strategy.delivery === "commit" || gitMerge) && { shallow:gitIsShallow(root) }),
     ...(gitMerge && { integrationSha:localSha("refs/heads/" + strategy.target) }),
     project: contractProject(root) ?? null };
+}
+
+function inputs(project: Project & {configRevision?: string | null}, policy: Policy, bundle: DeliveryOptions, strategy: PlanStrategy, final = false) {
+  const { root, portable } = project;
+  const config = fingerprint(root, configPath(root));
+  const profile = loadSchema(root, project.profile?.id ?? portable?.profile.id ?? "enterprise");
+  if ((project.configRevision !== undefined && config !== project.configRevision) ||
+      (portable && snapshotDigest(json(profile)) !== snapshotDigest(json(portable.profile))))
+    throw Error("Изменились правила или схема, заново откройте проект");
+  const position = deliveryPosition(project,strategy,final);
   if (!bundle || (bundle.records !== undefined && !Array.isArray(bundle.records)))
     throw Error("Проверьте подтверждения");
   const logs = bundle.records?.map(r => {
@@ -350,9 +354,12 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
                                        options: DeliveryOptions | string = {},
                                        current = () => currentPlan(project.root, doc.path), final = false, operation = new Set<string>()) {
   const { root } = project;
-  const model = readHeader(doc.text,project.format,project.profile?.id ?? project.portable?.profile.id);
+  const resolved = project.resolveDocument?.(doc.text);
+  const model = resolved?.header ?? readHeader(doc.text,project.format,project.profile?.id ?? project.portable?.profile.id);
+  if (model.schemaVersion===3 && (!resolved?.policy || resolved.parsed.diagnostics.length))
+    throw Error("Проверьте действующие правила и определения плана");
   const { strategy } = model;
-  config = project.policy(model);
+  config = resolved?.policy ?? project.policy(model);
   const recovering = final && operation.size > 0;
   const bundle = proof(root,options,final,recovering);
   const local = inputs(project,config,bundle,strategy,final);
@@ -381,6 +388,8 @@ export async function deliverySnapshot(project: Project, config: Policy, provide
     !bundle.records?.some(item=>item?.plan===r.plan && item.stage===r.stage && item.check===r.check && item.revision===r.revision)));
   const agentInput = usesAgent ? cleanInput(root,operation) : undefined;
   const guardLocal = () => {
+    if (model.schemaVersion===3 && project.resolveDocument?.(doc.text).parsed.diagnostics.length)
+      throw Error("Изменились определения плана");
     if (agentInput && agentInput.index !== cleanInput(root,operation).index)
       throw Error("Изменился индекс Git");
     if (inputs(project,config,proof(root,options,final,recovering),strategy,final).localDigest !== local.localDigest ||

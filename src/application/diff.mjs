@@ -5,7 +5,7 @@ import { roots } from '../config/roots.mjs';
 import { readPlan } from '../markdown/directory.js';
 import { marker } from '../markdown/render.js';
 import { baseline } from '../storage/source.mjs';
-import { markdown, passport } from '../markdown/parser.mjs';
+import { describe } from '../storage/catalog.js';
 import { comparisonCards } from '../markdown/entities.mjs';
 import { rows } from '../markdown/sections.mjs';
 import { ids } from '../validation/plan.mjs';
@@ -14,7 +14,7 @@ const sections = { 6: 'US', 8: 'FR', 9: 'NFR', 15: 'CHECK', 17: 'ST', 18: 'ST' }
 const ordered = (values) =>
   [...new Set(values)].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 
-export function snapshotPlans(root, ref, config = {}, baselineHeader) {
+export function snapshotPlans(root, ref, config = {}, baselineHeader, includeConfig = false) {
   requireRoot(root);
   const sha = resolveCommit(root, ref);
   let source;
@@ -46,19 +46,13 @@ export function snapshotPlans(root, ref, config = {}, baselineHeader) {
     if (mode !== '100644') throw Error('Недопустимый тип Markdown — ' + path);
     let text = decoder.decode(git(root, ['cat-file', 'blob', blob]));
     if (text.startsWith(marker)) text = readPlan(source ??= baseline(root, sha), path, text);
-    if (!text.includes('Вид плана') && !text.includes('Plan type')) continue;
-    const parts = markdown(text.replace(/^\uFEFF/, ''));
-    const fields = passport(
-      parts[0].body + '\n' + (parts.find((p) => p.title.startsWith('1. '))?.body ?? ''),
-    );
-    if (fields.get('Вид плана') !== 'feature') continue;
-    check?.(text);
-    const state = (fields.get('Статус') ?? fields.get('Состояние работы') ?? match[1])
-      .split(/\s+/)[0]
-      .replace(/[.,;:]+$/, '');
-    plans.push({ id: fields.get('ID'), slug: match[2], status: match[1], path, text, state });
+    const { record } = describe(path, text, "", match[1]);
+    if (!record.supported) continue;
+    const header = check?.(text);
+    plans.push({ id: record.id, slug: match[2], status: match[1], path, text, state: record.status,
+      type: header?.type ?? record.type, schema: header?.schema, schemaVersion:header?.schemaVersion });
   }
-  return { sha, plans };
+  return { sha, plans, ...(includeConfig && { config: check?.config }) };
 }
 
 // Разрешаем ссылки до выделения карточек и разделов: определение может быть в другом разделе.

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import {
@@ -13,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { hostname } from "node:os";
 import { isDeepStrictEqual as same } from "node:util";
 import { safe, stat } from "../config/roots.mjs";
 
@@ -36,8 +38,36 @@ export function read(root, name, binary = false) {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
 }
 
+// Только для записей managed. Прежние маркеры с одним PID и чужие хосты
+// не дают достаточных сведений для автоматического снятия блокировки.
+function releaseStopped(path) {
+  const info = stat(path);
+  if (!info?.isFile() || info.size > 1024) return false;
+  const text = readFileSync(path,"utf8");
+  let owner;
+  try { owner = JSON.parse(text); } catch { return false; }
+  if (owner?.host !== hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 ||
+      !/^[a-f0-9-]{36}$/.test(owner.token)) return false;
+  try {
+    process.kill(owner.pid,0);
+    return false;
+  } catch (error) {
+    if (error.code !== "ESRCH") return false;
+  }
+  // Два восстановителя не должны удалить блокировку, которую один из них
+  // успел получить после проверки PID. Сравниваем и поколение, и сам файл.
+  const claim = path + ".recover-" + owner.token;
+  linkSync(path,claim);
+  try {
+    if (stat(claim)?.ino !== info.ino || stat(path)?.ino !== info.ino || readFileSync(path,"utf8") !== text)
+      return false;
+    unlinkSync(path);
+    return true;
+  } finally { unlinkSync(claim); }
+}
+
 // Общий протокол с прежним CLI. У каждого связанного рабочего дерева свой Git-каталог.
-export function locked(root, work) {
+function acquire(root, managed = false) {
   const marker = join(root, ".git");
   if (stat(marker)?.isSymbolicLink() || realpathSync(git(root, "rev-parse", "--show-toplevel")) !== root)
     throw Error("Нужен корень рабочего дерева Git");
@@ -51,21 +81,93 @@ export function locked(root, work) {
   try {
     fd = openSync(path, "wx", 0o600);
   } catch (e) {
-    if (e.code === "EEXIST") throw Error("Занята блокировка " + path + ". Проверьте PID.");
-    throw e;
+    if (e.code !== "EEXIST") throw e;
+    if (!managed || !releaseStopped(path))
+      throw Object.assign(Error("Занята блокировка " + path + ". Проверьте PID."),{code:"WORKTREE_BUSY"});
+    fd = openSync(path, "wx", 0o600);
   }
+  const owner = managed ? JSON.stringify({host:hostname(),pid:process.pid,token:randomUUID()}) : String(process.pid);
+  const matches = () => stat(path)?.ino === fstatSync(fd).ino && readFileSync(path, "utf8") === owner;
+  const release = () => {
+    try { if (matches()) unlinkSync(path); }
+    finally { closeSync(fd); }
+  };
+  const check = () => {
+    if (!matches()) throw Error("Изменилась блокировка " + path);
+  };
   try {
-    writeFileSync(fd, String(process.pid));
-    const check = () => {
-      if (stat(path)?.ino !== fstatSync(fd).ino || readFileSync(path, "utf8") !== String(process.pid))
-        throw Error("Изменилась блокировка " + path);
-    };
-    return work(join(dir, "agent-plan-create.json"), check);
-  } finally {
-    const ours = stat(path)?.ino === fstatSync(fd).ino && readFileSync(path, "utf8") === String(process.pid);
-    closeSync(fd);
-    if (ours) unlinkSync(path);
+    writeFileSync(fd, owner);
+    return { lock:{ root, journal:join(dir, "agent-plan-create.json"), check }, release };
+  } catch (error) {
+    release();
+    throw error;
   }
+}
+
+// Внутри подготовки уже удерживается блокировка этой копии. Контекст
+// ограничен одной командой, включая ожидание её провайдера.
+const preparations = new AsyncLocalStorage();
+
+async function prepareUnderLock(lock, work) {
+  const context = { lock };
+  lock.check();
+  try {
+    const result = await preparations.run(context, work);
+    lock.check();
+    return { change:context.change, result };
+  } finally { context.done = true; }
+}
+
+export async function collectChanges(lock, work) {
+  const {change,result} = await prepareUnderLock(lock,work);
+  if (!change) throw Error("Команда не подготовила запись");
+  return { ...change, result };
+}
+
+export async function previewUnderLock(lock, work) {
+  return (await prepareUnderLock(lock,work)).result;
+}
+
+function preparation(root) {
+  const context = preparations.getStore();
+  if (!context) return;
+  if (context.done || context.lock.root !== root) throw Error("Проверьте контекст подготовки записи");
+  context.lock.check();
+  return context;
+}
+
+function capture(root, change) {
+  const context = preparation(root);
+  if (!context) return false;
+  if (context.change) throw Error("Команда подготовила несколько операций");
+  context.change = change;
+  return true;
+}
+
+export function locked(root, work) {
+  const context = preparation(root);
+  if (context) return work(context.lock.journal, context.lock.check);
+  const { lock, release } = acquire(root);
+  try { return work(lock.journal, lock.check); }
+  finally { release(); }
+}
+
+/** @template T
+ * @param {string} root
+ * @param {(lock:{root:string,journal:string,check:()=>void})=>Promise<T>} work */
+export async function lockedAsync(root, work) {
+  const { lock, release } = acquire(root,true);
+  try { return await work(lock); }
+  finally { release(); }
+}
+
+export function getWorktreeId(lock) {
+  lock.check();
+  const root = stat(lock.root);
+  const dir = stat(dirname(lock.journal));
+  return createHash("sha256").update(JSON.stringify([
+    lock.root, root.dev, root.ino, dirname(lock.journal), dir.dev, dir.ino,
+  ])).digest("hex");
 }
 
 function atomic(path, text, check, exclusive, mode, tmp = join(dirname(path), ".agent-plan-" + randomUUID())) {
@@ -88,6 +190,7 @@ export function replace(root, path, before, after, guard, tmp, modeFrom, binary 
     if (read(root, path, binary) !== before) throw Error("Файл изменился, перечитайте " + path);
   };
   check();
+  if (capture(root, { files:[{path,before,after,modeFrom,binary}], dirs:[], guard })) return;
   const target = safe(root, path);
   if (after === null) {
     check();
@@ -98,7 +201,7 @@ export function replace(root, path, before, after, guard, tmp, modeFrom, binary 
   }
 }
 
-function position(root) {
+export function position(root) {
   return {
     branch: git(root, "symbolic-ref", "HEAD"),
     head: git(root, "rev-parse", "--verify", "HEAD^{commit}"),
@@ -109,6 +212,55 @@ function position(root) {
 // мог измениться, поэтому transaction заново сверяет его под блокировкой.
 export function temporaryPath(path, token, index) {
   return path.slice(0, path.lastIndexOf("/") + 1) + ".agent-plan-" + token + "-" + index;
+}
+
+export function clearTemps(root, files, token, rollback, ensure) {
+  for (const [i,f] of files.entries()) {
+    const name = temporaryPath(f.path,token,i);
+    const leftover = read(root, name, f.binary);
+    if (leftover === null) continue;
+    if (leftover !== f.after && (!rollback || leftover !== f.before)) throw Error("Сверьте временный файл " + name);
+    ensure();
+    unlinkSync(safe(root, name));
+  }
+}
+
+export function applyFiles(root, { files, dirs, token }, state, ensure, written = []) {
+  for (const dir of dirs) mkdirSync(safe(root, dir), { recursive: true });
+  for (const [i,f] of files.entries()) {
+    if (state.get(f.path) === f.after) continue;
+    replace(root, f.path, f.before, f.after, ensure, safe(root, temporaryPath(f.path,token,i)), f.modeFrom, f.binary);
+    state.set(f.path, f.after);
+    written.push(f);
+  }
+}
+
+export function journalText(lock) {
+  lock.check();
+  const info = stat(lock.journal);
+  if (!info) return null;
+  if (!info.isFile() || info.size > 128*1024*1024) throw Error("Проверьте журнал " + lock.journal);
+  return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(readFileSync(lock.journal));
+}
+
+export function checkBackup(lock, backup) {
+  if (backup && read(dirname(lock.journal),"planflow-" + backup.id + ".json") !== backup.text)
+    throw Error("Проверьте резервную копию");
+}
+
+export function saveJournal(lock, text, check, backup) {
+  if (Buffer.byteLength(text) > 128*1024*1024) throw Error("Слишком большой журнал");
+  if (backup) {
+    const file = safe(dirname(lock.journal), "planflow-" + backup.id + ".json");
+    if (!stat(file)) atomic(file, backup.text, check, true, 0o600);
+    checkBackup(lock,backup);
+  }
+  atomic(lock.journal, text, check, true, 0o600);
+}
+
+export function removeJournal(lock, text) {
+  if (journalText(lock) !== text) throw Error("Изменился журнал " + lock.journal);
+  unlinkSync(lock.journal);
 }
 
 export function pendingTransaction(root, params) {
@@ -187,6 +339,12 @@ export function transaction(root, params, dry, prepare, verify, checks) {
         if (read(root, f.path, f.binary) !== state.get(f.path)) throw Error("Изменился файл " + f.path);
     };
     checks?.guard(saved?.token);
+    if (preparation(root)) {
+      if (info || checks?.rollback) throw Error("Сначала завершите операцию по журналу " + journal);
+      capture(root, { files, dirs, guard:token => { guard(); checks?.guard(token); }, verify:() => verify(plan),
+        ...(op.backup && { backup:{id:plan.backup,text:op.backup} }) });
+      return plan;
+    }
     if (dry) return plan;
     if (op.backup) {
       const file = backupPath(plan.backup);
@@ -199,14 +357,7 @@ export function transaction(root, params, dry, prepare, verify, checks) {
       op.rollback = true;
     }
     const temp = f => temporaryPath(f.path,token,files.indexOf(f));
-    if (info)
-      for (const f of files) {
-        const leftover = read(root, temp(f), f.binary);
-        if (leftover === null) continue;
-        if (leftover !== f.after && (!op.rollback || leftover !== f.before)) throw Error("Сверьте временный файл " + temp(f));
-        ensure();
-        unlinkSync(safe(root, temp(f)));
-      }
+    if (info) clearTemps(root,files,token,op.rollback,ensure);
     if (op.rollback) {
       for (const f of [...files].reverse()) {
         if (state.get(f.path) === f.before) continue;
@@ -221,13 +372,7 @@ export function transaction(root, params, dry, prepare, verify, checks) {
     }
     const written = [];
     try {
-      for (const dir of dirs) mkdirSync(safe(root, dir), { recursive: true });
-      for (const f of files) {
-        if (info && state.get(f.path) === f.after) continue;
-        replace(root, f.path, f.before, f.after, ensure, safe(root, temp(f)), f.modeFrom, f.binary);
-        state.set(f.path, f.after);
-        written.push(f);
-      }
+      applyFiles(root, op, state, ensure, written);
       verify(plan);
       ensure();
       if (
@@ -282,4 +427,10 @@ export function withSetupLock(root, prepare) {
     assertNoDeliveryMigration(directory);
     return prepare(directory);
   });
+}
+
+// При вызове из управляемой операции подготовка идёт под блокировкой копии.
+// Проверяем версию по реальному документу, включая восстановленный из журнала.
+export function assertWriteMode(root, schemaVersion) {
+  if (schemaVersion===3 && !preparation(root)) throw Error("Нужен управляемый режим");
 }

@@ -1,3 +1,4 @@
+import { readSelector } from "../core/diagnostics.js";
 import { markdown, passport, planHeading } from "../markdown/parser.mjs";
 import { readPlan } from "../markdown/directory.js";
 import { live, prefix } from "./source.mjs";
@@ -24,9 +25,19 @@ export function describe(path: string, text: string, scope: string, state: strin
   const validStatus = folderOf(current) === state;
   const status = planStates.includes(folderOf(current)) ? current : state;
   const slug = planSlug(path.slice(path.lastIndexOf("/") + 1))!;
+  const type = fields.get("Вид плана") || undefined;
+  let composed = false;
+  if (type !== "feature") {
+    try { composed = readSelector(text).schemaVersion === 3; }
+    catch {
+      const header = text.replace(/^\uFEFF/, "").split(/^---[ \t]*\r?$/m, 3);
+      composed = header[0] === "" && /^schemaVersion:[ \t]*3[ \t]*(?:#.*)?$/m.test(header[1] ?? "");
+    }
+  }
+  const supported = type === "feature" || composed;
   const record = {
     id: fields.get("ID") || undefined, slug, path, scope, status,
-    feature: fields.get("Вид плана") === "feature", text, title: planHeading(text) || "",
+    feature: supported, supported, type, text, title: planHeading(text) || "",
   };
   return { record, fields, validStatus };
 }

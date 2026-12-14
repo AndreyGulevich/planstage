@@ -5,9 +5,9 @@ const commands = {
   list: "[--scope NAME] [--status active|blocked|verifying|completed|cancelled] [--type feature|legacy] [--search TEXT]",
   create: "--name TITLE --slug SLUG --issue TEXT [--delivery commit|mr|pr|manual [--target BRANCH] [--epic BRANCH [--epic-merge none|git|mr]]] [--base REF] [--scope NAME] [--dry-run]",
   status: "ID [--stage ST]",
-  next: "[ID] [--verified [--file FILE] [--project HTTPS_URL]]",
-  why: "ID ST [--file FILE] [--project HTTPS_URL]",
-  context: "ID ST --revision SHA256 --eligibility-digest SHA256 [--file FILE] [--project HTTPS_URL]",
+  next: "[ID] [--actor NAME] [--verified [--file FILE] [--project HTTPS_URL]]",
+  why: "ID ST [--actor NAME] [--file FILE] [--project HTTPS_URL]",
+  context: "ID ST --revision SHA256 --eligibility-digest SHA256 [--actor NAME] [--file FILE] [--project HTTPS_URL]",
   read: "ID SECTION [--links]",
   write: "ID SECTION|--entity KIND [--id KEY] --file PATH|- --revision SHA256 [--dry-run]",
   roadmap: "ID [--stage ST]",
@@ -29,15 +29,25 @@ export const planHelp = [
 ];
 export const planCommand = (op) => Object.hasOwn(commands, op);
 
-export async function runPlan(root, op, args) {
-  if (args.length === 1 && ["--help", "-h"].includes(args[0])) return { help: usage(op) };
+export function parseOptions(args, spec) {
   const options = Object.fromEntries(
-    [...commands[op].matchAll(/--([\w-]+)/g)].map(([, name]) => [
+    [...spec.matchAll(/--([\w-]+)/g)].map(([, name]) => [
       name,
       { type: ["dry-run", "links", "verified"].includes(name) ? "boolean" : "string" },
     ]),
   );
-  const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
+  const parsed = parseArgs({ args, options, allowPositionals: true, tokens:true });
+  const seen = new Set();
+  for (const token of parsed.tokens) if (token.kind === "option") {
+    if (seen.has(token.name)) throw Error("Повтор параметра --"+token.name);
+    seen.add(token.name);
+  }
+  return parsed;
+}
+
+export async function runPlan(root, op, args) {
+  if (args.length === 1 && ["--help", "-h"].includes(args[0])) return { help: usage(op) };
+  const {values,positionals} = parseOptions(args,commands[op]);
   const [key, section] = positionals;
   const count = ["list", "create"].includes(op) || (op === "next" && values.verified && !key)
     ? 0
@@ -57,16 +67,16 @@ export async function runPlan(root, op, args) {
     throw Error(op + " требует профиля enterprise. Для переносимых схем используйте graph и delivery.");
   switch (op) {
     case "next":
-      if (values.verified) return api.verifiedNext(key,values.file);
+      if (values.verified) return api.verifiedNext(key,values.file,{actor:values.actor});
       if (values.file || values.project) throw Error(usage(op));
-      return api.next(key);
+      return api.next(key,{actor:values.actor});
     case "readiness":
       return api.readiness(key,{...values,evidence:values.file});
     case "why":
-      return api.eligibility(key,section,values.file);
+      return api.eligibility(key,section,values.file,{actor:values.actor});
     case "context":
       if (!values.revision || !values["eligibility-digest"]) throw Error(usage(op));
-      return api.verifiedContext(key,section,{revision:values.revision,eligibilityDigest:values["eligibility-digest"],evidence:values.file});
+      return api.verifiedContext(key,section,{actor:values.actor,revision:values.revision,eligibilityDigest:values["eligibility-digest"],evidence:values.file});
     case "list":
       return { plans: api.list(values) };
     case "create": {

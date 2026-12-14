@@ -1,0 +1,22 @@
+import {readFileSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+import {createPlanStage} from "../../dist/index.js";
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {connect,setup,draft,request,ready} from "../helpers/managed.mjs";
+test("Создание и общая редакция",async()=>{
+  const {api,m,root}=setup();
+  await connect(m);
+  const d=await draft(m);
+  const other=await draft(m,{slug:"other",composition:{review:{plan:"required"}}});
+  assert.equal(api.model(d.plan).plan.composition.execution.maxParallel,3);
+  assert.notEqual((await m.claim(request({...d,stage:"ST-01"}))).status,"READY");
+  assert.equal((await m.publishBasis(request(other))).status,"UNKNOWN");
+  ready(await m.publishBasis(request(d)));
+  const config=join(root,".planstage/config.yaml");
+  writeFileSync(config,readFileSync(config,"utf8").replace("maxParallel: 3","maxParallel: 2"));
+  const updated=createPlanStage({root});
+  assert.equal(updated.model(d.plan).plan.composition.execution.maxParallel,3);
+  const recent=await draft(updated.managed,{slug:"recent"});
+  assert.equal(updated.model(recent.plan).plan.composition.execution.maxParallel,2);
+});

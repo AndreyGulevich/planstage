@@ -1,3 +1,4 @@
+import {assertWriteMode} from "../storage/transactions.mjs";
 import { documents } from "../storage/links.mjs";
 import { roots } from "../config/roots.mjs";
 import type { ParseResult } from "../core/model.js";
@@ -80,6 +81,7 @@ export function migrate(directory: string, config: object, key: string, options:
     const { files: before, directory: split, text } = snapshot(source, path);
     if (text !== record.text) throw Error("Редакция изменилась");
     const model = parse(text);
+    assertWriteMode(root,model.plan?.schemaVersion);
     const duplicate = model.diagnostics.find(d => d.code === "DUPLICATE_ID");
     if (duplicate) throw Error(duplicate.message + " " + duplicate.entityId);
     if (!model.plan) throw Error("Проверьте формат плана");

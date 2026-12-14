@@ -1,0 +1,146 @@
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { safe, stat } from "../config/roots.mjs";
+import { read } from "./transactions.mjs";
+
+export const hash = data => createHash("sha256").update(data).digest("hex");
+function git(root,...args) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const {status,stdout,stderr} = spawnSync("git",args,{cwd:root,env,encoding:"utf8"});
+  if (status !== 0 || stderr.trim()) throw Error("Проверьте служебные каталоги Git");
+  return stdout.replace(/\n$/,"");
+}
+
+export function marker(root) {
+  let directory = realpathSync(root);
+  for (;;) {
+    if (stat(join(directory,".git"))) return directory;
+    if (directory === dirname(directory)) return null;
+    directory = dirname(directory);
+  }
+}
+
+// Не доверяем commondir или gitdir по отдельности. В связанной копии оба
+// указателя должны образовывать пару в пределах одного зарегистрированного Git.
+export function gitIdentity(root) {
+  const directory = realpathSync(root);
+  const [top,dir,common,...extra] = git(directory,"rev-parse","--show-toplevel","--absolute-git-dir",
+    "--path-format=absolute","--git-common-dir").split("\n");
+  if (extra.length || marker(root) !== top || !common || realpathSync(common) !== common ||
+      !dir || realpathSync(dir) !== dir || !stat(common).isDirectory()) throw Error("Проверьте корень Git");
+  const file = join(top,".git");
+  if (dir === common) {
+    if (dir !== file || !stat(file)?.isDirectory()) throw Error("Изменилась привязка .git");
+  } else {
+    const back = read(dir,"gitdir")?.trim(), base = read(dir,"commondir")?.trim();
+    if (!stat(file)?.isFile() || !back || resolve(dir,back) !== file || !base || resolve(dir,base) !== common ||
+        dirname(dir) !== join(common,"worktrees") || join(dirname(common),".git") !== common ||
+        !git(directory,"worktree","list","--porcelain","-z").split("\0\0")
+          .some(line => line.split("\0")[0] === "worktree " + top)) throw Error("Неверная привязка рабочего дерева");
+  }
+  const location = relative(top,directory) || ".";
+  const clone = hash(JSON.stringify([common,location]));
+  return {top,dir,common,location,clone};
+}
+
+export function slot(identity, key, binding = false) {
+  const id = (binding ? "binding-" : "") + hash(key);
+  const file = "planstage/" + id + "/" + (binding ? "binding.json" : "snapshot.json");
+  const anchor = "planstage-" + id + ".registered";
+  const seal = hash(JSON.stringify([identity.clone,id]));
+  return {identity,id,file,anchor,seal};
+}
+
+function load(common,name) {
+  const path = safe(common,name);
+  const info = stat(path);
+  if (!info) return null;
+  if (!info.isFile() || info.nlink !== 1 || info.size > 128*1024*1024) throw Error("Проверьте файл реестра");
+  return readFileSync(path,"utf8");
+}
+
+export function loadSlot({identity:{common},file,anchor,seal}) {
+  const marker = load(common,anchor);
+  const text = load(common,file);
+  if (marker === null && text === null) return null;
+  if (marker !== seal || !text) throw Error("Утрачена привязка или состояние реестра");
+  const value = JSON.parse(text);
+  if (!value || typeof value !== "object") throw Error("Проверьте содержимое реестра");
+  return value;
+}
+
+function durable(path, text) {
+  const fd = openSync(path,"wx",0o600);
+  try { writeFileSync(fd,text); fsyncSync(fd); }
+  finally { closeSync(fd); }
+}
+
+function syncDirectory(path) {
+  if (process.platform === "win32") return;
+  const fd = openSync(path,"r");
+  try { fsyncSync(fd); }
+  finally { closeSync(fd); }
+}
+
+// Публикуем каталог с уникальным именем владельца внутри. После аварии
+// удаляется только имя заведомо завершившегося процесса на этой машине.
+function claim(directory) {
+  const lock = safe(directory,"lock"), host = hash(hostname());
+  const token = host+"-"+process.pid+"-"+randomUUID();
+  const temp = join(directory,".lock-"+randomUUID());
+  mkdirSync(temp,{mode:0o700});
+  const owner = join(temp,token);
+  try {
+    durable(owner,"");
+    try { renameSync(temp,lock); }
+    catch (e) {
+      if (!stat(lock)?.isDirectory()) throw e;
+      const names = readdirSync(lock);
+      const match = names.length === 1 && names[0].match(/^([a-f0-9]{64})-(\d+)-([a-f0-9-]{36})$/);
+      if (!match || match[1] !== host) throw e;
+      try { process.kill(Number(match[2]),0); throw e; }
+      catch (reason) { if (reason.code !== "ESRCH") throw e; }
+      unlinkSync(safe(lock,names[0]));
+      renameSync(temp,lock);
+    }
+  } finally {
+    if (stat(owner)) unlinkSync(owner);
+    if (stat(temp)) rmdirSync(temp);
+  }
+  return () => {
+    unlinkSync(safe(directory,"lock/"+token));
+    try { rmdirSync(lock); } catch (e) { if (e.code !== "ENOTEMPTY") throw e; }
+  };
+}
+
+export function changeSlot(root, entry, change) {
+  const {identity:{common,clone},file,anchor,seal} = entry;
+  const directory = dirname(safe(common,file));
+  mkdirSync(directory,{recursive:true,mode:0o700});
+  const release = claim(directory);
+  try {
+    const current = loadSlot(entry);
+    const {value,result} = change(current);
+    if (value !== current) {
+      const text = JSON.stringify(value);
+      if (Buffer.byteLength(text) > 128*1024*1024) throw Error("Слишком большой реестр");
+      const tmp = join(directory,".tmp-"+randomUUID());
+      durable(tmp,text);
+      try {
+        if (gitIdentity(root).clone !== clone || JSON.stringify(loadSlot(entry)) !== JSON.stringify(current))
+          throw Error("Изменилась привязка или состояние");
+        if (current === null) {
+          durable(safe(common,anchor),seal);
+          syncDirectory(common);
+        }
+        renameSync(tmp,safe(common,file));
+        syncDirectory(directory);
+      } finally { if (stat(tmp)) unlinkSync(tmp); }
+    }
+    return result;
+  } finally { release(); }
+}

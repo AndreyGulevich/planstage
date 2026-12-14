@@ -1,3 +1,12 @@
+import { connectApi } from "./application/managed.mjs";
+import type { ManagedApi, ActorOptions, Selection } from "./application/managed-api.js";
+export type * from "./application/managed-api.js";
+export type { Authority, AuthorityRequest, Attestation, Role } from "./application/authority.js";
+export type { Registry, Snapshot, Operation, Outcome, StoredOutcome, Mutation, Decision, Query } from "./core/registry.js";
+export { protocol, emptySnapshot, reduce, transition as applyOperation } from "./core/registry.js";
+export { localRegistry } from "./storage/git-registry.js";
+export { transfer, type TransferRequest } from "./application/transfer.js";
+export { compose } from "./config/composition.js";
 import { assertNoDeliveryMigration } from "./storage/transactions.mjs";
 export * from "./application/migrate-delivery.js";
 export { listAgents, agentSkills, type AgentOptions } from "./agents/install.js";
@@ -18,13 +27,15 @@ import { createPlanStage as open, checkStrategyRules } from "./storage/repositor
 import { policyFor, resolveStrategy } from "./config/strategy.js";
 import type { StrategyInput, PlanStrategy } from "./core/strategy.js";
 import { parsePlan as parse, type Plan } from "./core/model.js";
-import { readHeader, type FormatOptions } from "./core/diagnostics.js";
+import { PlanFormatError, readSelector, type FormatOptions, type StageFiles } from "./core/diagnostics.js";
 import type { Source } from "./storage/catalog.js";
 import { roots } from "./config/roots.mjs";
 import { profileFiles } from "./storage/profiles.mjs";
 import { resolveConfig, resolveProject } from "./config/resolve.js";
 import { loadSchema, type Language, type Data } from "./schemas/registry.js";
 import { renderPlan, type PlanInput } from "./schemas/document.js";
+import { resolveComposition as composeDocument, resolveDocument, tryParseDocument } from "./application/document.js";
+import type { Composition } from "./core/composition.js";
 
 export * from "./index.mjs";
 export * from "./core/model.js";
@@ -32,7 +43,8 @@ export { snapshotDigest, type JsonValue } from "./core/delivery.js";
 export type { CompleteOptions, CompletionReport, Receipt } from "./application/complete.js";
 export type { EpicResult } from "./application/epic.js";
 export type { AcceptanceReport } from "./application/acceptance.js";
-export type { PlanInput, StrategyInput, PlanStrategy };
+export type { PlanInput, StrategyInput, PlanStrategy, Composition, StageFiles };
+export { readSelector };
 export type { EpicMerge } from "./core/strategy.js";
 export type { CatalogEvidence, DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
 export { resolveConfig, renderPlan };
@@ -49,7 +61,7 @@ export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
 );
 export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").planRecord>,"text"|"title"> & {
   schema?: string;
-  schemaVersion?: 2;
+  schemaVersion?: 2 | 3;
   strategy?: PlanStrategy;
   deliveryPolicy?: ReturnType<typeof import("./core/strategy.js").deliveryPolicy>;
   planDelivery?: import("./core/strategy.js").DeliveryLimits;
@@ -57,6 +69,7 @@ export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").
 };
 export interface CreateOptions extends StrategyInput {
   name: string; slug: string; issue: string; base?: string; scope?: string; dryRun?: boolean;
+  composition?: Data; stageFiles?: StageFiles; sections?: Record<string, string>;
 }
 export type WriteOptions = { revision: string; dryRun?: boolean } & (
   { section: string; entity?: never; id?: never } | { entity: string; id?: string; section?: never }
@@ -67,6 +80,8 @@ export interface PlanStageOptions {
   config?: FormatOptions & Data;
   trusted?: Data;
   provider?: unknown;
+  registry?: import("./core/registry.js").Registry;
+  authority?: import("./application/authority.js").Authority;
   hooks?: {
     closure?: (input: {id:string; scope:string; sourceRevision:string; resultRevision:string}) => string | undefined;
     unstarted?: (input: {id:string; path:string; strategy:PlanStrategy; planning:string}) => boolean;
@@ -80,7 +95,22 @@ import { legacyProfile as legacy } from "./markdown/sections.mjs";
 export const parsePlan = (source: string, config: FormatOptions = {}) => parse(source, config, legacy);
 export type PlanStage = ReturnType<typeof createPlanStage>;
 
-export function createPlanStage({ root, config, provider, trusted, hooks = {} }: PlanStageOptions) {
+export function createPlanStage(options: PlanStageOptions) {
+  let storage!: {root:string; checkRules:()=>void};
+  const api=createRawPlanStage(options,value=>{storage=value as typeof storage;});
+  const settings=resolveProject(storage.root,options.config,options.trusted).config;
+  type Raw=typeof api;
+  return connectApi({root:storage.root,storage,api,settings,provider:options.provider,
+    authority:options.authority,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"next"|"verifiedNext"|"eligibility"|"verifiedContext"> & {
+      managed: ManagedApi;
+      next(key:string,options?:ActorOptions):Promise<Selection>;
+      verifiedNext(key?:string,evidence?:Parameters<Raw["verifiedNext"]>[1],options?:ActorOptions):ReturnType<Raw["verifiedNext"]>;
+      eligibility(key:string,stage:string,evidence?:Parameters<Raw["eligibility"]>[2],options?:ActorOptions):ReturnType<Raw["eligibility"]>;
+      verifiedContext(key:string,stage:string,options:Parameters<Raw["verifiedContext"]>[2] & ActorOptions):ReturnType<Raw["verifiedContext"]>;
+    };
+}
+
+function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: PlanStageOptions, onStorage?: (storage: unknown) => void) {
   assertNoDeliveryMigration(root);
   const { config: settings, profile, configRevision, portable } = resolveProject(root, config, trusted);
   if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure"].includes(name) || typeof fn !== "function"))
@@ -88,31 +118,55 @@ export function createPlanStage({ root, config, provider, trusted, hooks = {} }:
   const check = () => checkStrategyRules(root,profile,configRevision);
   const language = (settings.project as Data)?.language as Language | undefined;
   const limits = structuredClone(trusted ?? {});
-  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy">) => { check(); return policyFor(settings, limits, plan); };
+  const overrides = structuredClone(config);
+  const resolveText = (text: string) => resolveDocument(root, text, limits, undefined, overrides);
+  const resolveComposition = (input: Data | Composition) => composeDocument(root, { ...input }, limits, overrides);
+  const policy = (plan: Pick<Plan, "schemaVersion" | "strategy"> | Plan) => {
+    if (plan.schemaVersion === 3 && "source" in plan) {
+      const current = resolveText(plan.source);
+      if (!current.policy)
+        throw new PlanFormatError(current.parsed.diagnostics.some(d => d.code === "DEFINITIONS_CHANGED")
+          ? "DEFINITIONS_CHANGED" : "INVALID_COMPOSITION");
+      return current.policy;
+    }
+    check();
+    return policyFor(settings, limits, plan);
+  };
   const verifyStrategy = (strategy: PlanStrategy) => policy({schemaVersion:2, strategy});
   const resolve = (input: StrategyInput) => resolveStrategy(settings, limits, input);
-  const render = (input: PlanInput, lang = language) => {
+  const render = (input: PlanInput | (Omit<PlanInput, "strategy"> & { composition: Data | Composition; stageFiles?: StageFiles }), lang = language) => {
+    if ("composition" in input) {
+      const { profile, definitionsSha256, composition } = resolveComposition(input.composition);
+      return renderPlan(profile, {...input, composition, definitionsSha256}, lang);
+    }
     const strategy = input.strategy === undefined ? resolve({}) : input.strategy;
     verifyStrategy(strategy);
     return renderPlan(profile, {...input,strategy}, lang);
   };
-  const format = { ...settings as FormatOptions, family:profile.family, verifyStrategy };
-  const parseText = (text: string) => parse(text, format, profile, (settings.size as Data)?.limit as number | undefined);
-  const overrides = structuredClone(config);
+  const parseText = (text: string) => tryParseDocument(() => resolveText(text));
   function baselineHeader(source: Source) {
     const files = profileFiles(root, source);
+    // В ранних переносимых проектах настройки могли оставаться вне Git.
+    // Для чтения v2 сохраняем прежний поиск каталогов, а определения берём из исторического источника.
     const prior = portable && files.read(files.config) === undefined
-      ? {config:settings, profile, portable}
+      ? undefined
       : resolveProject(root, overrides, limits, files);
-
-    const verifyStrategy = (strategy: PlanStrategy) => resolveStrategy(prior.config, limits, strategy);
-    const format = { ...prior.config as FormatOptions, family:prior.profile.family, verifyStrategy };
-    if (portable !== prior.portable) throw Error("Смена формата требует verify-delivery-boundary");
-    return Object.assign((text: string) => readHeader(text, format, prior.profile.id),
-      { owners: roots(root,prior.config).owners, config:prior.config });
+    if (prior && portable !== prior.portable) throw Error("Смена формата требует verify-delivery-boundary");
+    const header = (text: string) => {
+      const selector = readSelector(text);
+      if (!prior && selector.schemaVersion === 3 && !overrides) throw new PlanFormatError("INVALID_COMPOSITION");
+      const historicalOverrides = !prior && selector.schemaVersion === 2 ? settings : overrides;
+      const document = resolveDocument(root, text, limits, source, historicalOverrides);
+      const invalid = document.parsed.diagnostics.find(d =>
+        ["DEFINITIONS_CHANGED","INVALID_COMPOSITION","INVALID_METADATA"].includes(d.code));
+      if (invalid && document.header.schemaVersion === 3) throw new PlanFormatError(invalid.code);
+      return { ...document.header, schema:document.profile.id };
+    };
+    const historicalConfig = prior?.config ?? settings;
+    return Object.assign(header, { owners: roots(root,historicalConfig, () => undefined).owners, config:historicalConfig });
   }
-  const api = open({ root, config: settings, configRevision, provider, hooks: {...hooks}, portable,
-    document: { render, parse: parseText, profile, policy, verifyStrategy, resolve, baselineHeader } });
+  const api = open({ root, config: settings, configRevision, provider, hooks: {...hooks}, portable, onStorage,
+    document: { render, parse: parseText, profile, policy, verifyStrategy, resolve, baselineHeader, resolveDocument: resolveText, resolveComposition } });
   const change = (action: ChangeAction, request: ChangeRequest) => {
     if (!portable) check();
     const effective = { ...settings, size: {...settings.size as Data, classify:hooks.classify} };
@@ -126,7 +180,7 @@ export function createPlanStage({ root, config, provider, trusted, hooks = {} }:
     }),
     ...api, change, ci: (request: ChangeRequest) => change("ci", request),
     planDelivery: structuredClone(settings.planDelivery) as {allowed:string[]; epicMerge:string[]} | undefined,
-    profile: structuredClone(profile), render, parse: parseText,
+    profile: structuredClone(profile), render, parse: parseText, resolveDocument: resolveText, resolveComposition,
     model: (key: string) => parseText(api.locate(key).text ?? "")
   };
 }

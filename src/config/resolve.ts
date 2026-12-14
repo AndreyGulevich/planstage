@@ -1,3 +1,4 @@
+import { mergeCompositionSettings } from "./composition.js";
 import { branch, deliveryKinds, mergeKinds, hasLimits, integrations, enterpriseKinds } from "../core/strategy.js";
 import { revision } from "../markdown/entities.mjs";
 import { profileFiles } from "../storage/profiles.mjs";
@@ -59,7 +60,8 @@ function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "
     const field = prefix + key;
     const rule = Object.hasOwn(fields, key) ? fields[key] : validId(key) && key !== "*" ? fields["*"] : undefined;
     const prior = base[key];
-    if (record(rule) && record(value)) result[key] = merge(file, record(prior) ? prior : {}, value, rule, field + ".", lock);
+    if (!prefix && key === "composition") result[key] = mergeCompositionSettings(prior, value);
+    else if (record(rule) && record(value)) result[key] = merge(file, record(prior) ? prior : {}, value, rule, field + ".", lock);
     else if (prefix === "planDelivery." && Array.isArray(prior) && typeof rule === "function" && rule(value)) {
       const common = prior.filter(v => (value as unknown[]).includes(v));
       if (!common.length && key !== "epicMerge") throw new ProfileError(field, file);
@@ -73,16 +75,23 @@ function merge(file: string, base: Data, patch: Data, fields = shape, prefix = "
 
 export const resolveConfig = (root: string, overrides?: Data, trusted?: Data) => resolveProject(root, overrides, trusted).config;
 
-export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}, files = profileFiles(root)) {
+export function resolveProject(root: string, overrides: Data = {}, trusted: Data = {}, files = profileFiles(root), documentSchema?: string) {
   const file = files.config;
   const raw = files.read(file);
   const local = raw === undefined ? {} : yaml(raw, file);
-  const schema = String(trusted.schema ?? overrides.schema ?? local.schema ?? "enterprise");
+  const projectSchema = String(trusted.schema ?? overrides.schema ?? local.schema ?? "enterprise");
+  const schema = documentSchema ?? projectSchema;
+  if (documentSchema !== undefined && trusted.schema !== undefined && trusted.schema !== schema)
+    throw new ProfileError("schema", file);
+  const ownSchema = (settings: Data) => documentSchema === undefined ? settings :
+    Object.fromEntries(Object.entries(settings).filter(([key]) => key !== "schema"));
   const { profile, portable } = resolveSchema(root, schema, files);
+  if (schema !== projectSchema && portable !== resolveSchema(root, projectSchema, files).portable)
+    throw new ProfileError("schema", file, "Нельзя смешивать семейства схем");
   const fields = portable ? shape : enterpriseShape;
   if ((raw === undefined ? overrides.version ?? (portable ? 2 : undefined) : local.version) !== 2)
     throw new ProfileError("planDelivery.version", file, "Нужна миграция на версию 2 (migrate-delivery)");
-  if (raw !== undefined && schema !== (local.schema ?? "enterprise") &&
+  if (raw !== undefined && projectSchema !== (local.schema ?? "enterprise") &&
       (!portable || !resolveSchema(root, String(local.schema ?? "enterprise"), files).portable))
     throw new ProfileError("schema", file);
   if (!portable && !hasLimits((raw === undefined ? overrides : local).planDelivery))
@@ -90,13 +99,13 @@ export function resolveProject(root: string, overrides: Data = {}, trusted: Data
   const defaults = { ...(profile.planDelivery && {planDelivery:profile.planDelivery}), version: 2, schema, project: { language: "ru" },
     ...(portable && {git:{target:"refs/heads/main"},provider:{type:"local"}}),
     workflow: portable ? {delivery:"commit", ...profile.workflow} : profile.workflow };
-  const disk = merge(file, defaults, local, fields);
+  const disk = merge(file, defaults, ownSchema(local), fields);
   if (!portable && raw !== undefined) validateEnterprise(disk, file, !!profile.planDelivery);
-  const project = merge(file, disk, overrides, fields, "", !portable && raw !== undefined);
+  const project = merge(file, disk, ownSchema(overrides), fields, "", !portable && raw !== undefined);
   if (!portable) validateEnterprise(project, file, raw !== undefined || !!profile.planDelivery);
   if (portable && trusted.planDelivery && !project.planDelivery)
     project.planDelivery = {allowed:["direct-" + (project.workflow as Data).delivery], epicMerge:[]};
-  const config = merge(file, project, trusted, fields, "", true);
+  const config = merge(file, project, ownSchema(trusted), fields, "", true);
   if (portable) {
     const target = (config.git as Data).target;
     if (typeof target !== "string" || !target.startsWith("refs/heads/") || !branch(target.slice(11)))

@@ -4,7 +4,9 @@ import { catalog, type Issue, type Source, type Storage as CatalogStorage } from
 import { baseline, linkTarget, live } from "../storage/source.mjs";
 import { parseDocument } from "../markdown/parser.mjs";
 
-type Storage = CatalogStorage & Pick<import("../core/lifecycle.js").Project, "portable" | "format" | "profile">;
+type Storage = CatalogStorage & Pick<import("../core/lifecycle.js").Project, "portable" | "format" | "profile"> & {
+  resolveDocument?: (text: string) => ReturnType<typeof import("../application/document.js").resolveDocument>;
+};
 export function validDate(value: string) {
   const ms = Date.parse(value);
   return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
@@ -96,7 +98,7 @@ function audit(storage: Storage, source: Source, today: string, checkHeader?: He
     const { text, ...meta } = record;
     const { path, id, status } = meta;
     const report = (code: string, fix: string, detail?: string) => errors.push({ code, path, fix, detail });
-    if (checkHeader && meta.feature) {
+    if (checkHeader && meta.supported) {
       try {
         checkHeader(text);
       } catch (error) {
@@ -109,7 +111,7 @@ function audit(storage: Storage, source: Source, today: string, checkHeader?: He
     else if (!/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id)) report("INVALID_ID", "Укажите ID вида PLAN-YYYYMMDD-NAME", id);
     if (!validStatus) report("INVALID_STATUS", "Сверьте статус и каталог плана", fields.get("Статус") ?? fields.get("Состояние работы"));
     const type = fields.get("Вид плана");
-    if (type !== undefined && !["feature", "legacy"].includes(type)) report("INVALID_TYPE", "Уточните вид плана", type);
+    if (type !== undefined && !meta.supported && type !== "legacy") report("INVALID_TYPE", "Уточните вид плана", type);
     for (const field of ["Начат / обновлён", "Следующий пересмотр"]) {
       const value = fields.get(field);
       if (value === undefined) continue;
@@ -150,7 +152,14 @@ export function workspace(storage: Storage, { base }: { base?: string } = {},
   const today = new Date().toISOString().slice(0, 10);
   const prior = base === undefined ? undefined : baseline(storage.root, base);
   const profile = storage.profile ?? storage.portable?.profile;
-  const current = profile && ((text: string) => readHeader(text, storage.format, profile.id));
+  const current = profile && ((text: string) => {
+    const doc = storage.resolveDocument?.(text);
+    if (!doc) return readHeader(text, storage.format, profile.id);
+    if (doc.header.schemaVersion !== 3) return;
+    const invalid = doc.parsed.diagnostics.find(d =>
+      ["INVALID_COMPOSITION", "DEFINITIONS_CHANGED", "INVALID_METADATA"].includes(d.code));
+    if (invalid) throw new PlanFormatError(invalid.code);
+  });
   const result = audit(storage, live(storage.root), today, current);
   const legacy: Issue[] = [];
   if (prior) {
@@ -164,7 +173,7 @@ export function workspace(storage: Storage, { base }: { base?: string } = {},
     result.errors = result.errors.filter(issue => {
       const key = JSON.stringify(issue), count = keys.get(key);
       if (!count || issue.code === "DUPLICATE_ID" ||
-          ["MIGRATION_REQUIRED","INVALID_STRATEGY","INVALID_METADATA","UNSUPPORTED_SCHEMA",
+          ["DEFINITIONS_CHANGED","INVALID_COMPOSITION","MIGRATION_REQUIRED","INVALID_STRATEGY","INVALID_METADATA","UNSUPPORTED_SCHEMA",
            "UNSUPPORTED_SCHEMA_VERSION","UNREADABLE_FILE","UNREADABLE_DIRECTORY"].includes(issue.code)) return true;
       keys.set(key, count - 1);
       legacy.push(issue);

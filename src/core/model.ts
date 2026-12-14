@@ -46,12 +46,11 @@ export interface Decision extends Span {
   decision: string;
   condition: string;
 }
-export interface Plan {
+interface PlanModel {
   source: string;
   id: string;
   schema: string;
   sections: Record<string, string>;
-  schemaVersion: 2;
   strategy: PlanStrategy;
   title: string;
   status: (typeof states)[number];
@@ -66,6 +65,9 @@ export interface Plan {
   links: Link[];
   decisions: Decision[];
 }
+export type Plan = PlanModel & Omit<Extract<ReturnType<typeof readHeader>, {schemaVersion: 2}>, "offset"> |
+  PlanModel & Omit<Extract<ReturnType<typeof readHeader>, {schemaVersion: 3}>, "offset">;
+
 export interface ParseResult {
   plan: Plan | null;
   diagnostics: Diagnostic[];
@@ -85,11 +87,13 @@ function validate(plan: Plan, diagnostics: Diagnostic[]) {
   // Удаляем вершины без зависимостей без рекурсии по пользовательскому графу.
   const pending = new Map(plan.stages.map((stage) => [stage.id, new Set<string>()]));
   const dependents = new Map<string, string[]>();
+  const order = new Map(plan.stages.map((stage, index) => [stage.id, index]));
   for (const { id, dependencies, status } of plan.stages) {
     if (status === "Retired") continue;
     const deps = pending.get(id)!;
     for (const dep of dependencies) {
-      if (!targets.has(dep) || deps.has(dep)) {
+      if (!targets.has(dep) || deps.has(dep) || (plan.schemaVersion === 3 &&
+          plan.composition.execution.mode === "sequential" && order.get(dep)! >= order.get(id)!)) {
         diagnostics.push(diagnostic("UNKNOWN_DEPENDENCY", id));
         continue;
       }
@@ -234,9 +238,10 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
   const title = planHeading(body);
   const state = (fields.get("Статус") ?? fields.get("Состояние работы"))?.split(/\s+/)[0];
   const status = states.find((value) => value === state);
-  if (!id || !title) diagnostics.push(diagnostic("INVALID_METADATA"));
+  const matchingType = format.schemaVersion === 2 || fields.get("Вид плана") === format.type;
+  if (!id || !title || !matchingType) diagnostics.push(diagnostic("INVALID_METADATA"));
   if (!status) diagnostics.push(diagnostic("INVALID_STATUS", id));
-  if (!id || !title || !status) return { plan: null, diagnostics };
+  if (!id || !title || !status || !matchingType) return { plan: null, diagnostics };
   const items = (number: number) => registries.get(number) ?? [];
   const plan: Plan = {
     id,
@@ -264,6 +269,11 @@ export function parsePlan(source: string, config: FormatOptions = {}, profile?: 
       diagnostics.push(diagnostic("UNKNOWN_REFERENCE", "traceability"));
     for (const key of ["stages", "checks"] as const)
       if (!plan[key].length && !diagnostics.some(d => d.entityId === key)) diagnostics.push(diagnostic("MISSING_SECTION", key));
+  }
+  if (plan.schemaVersion === 3) {
+    const stageIds = new Set(plan.stages.map(stage => stage.id));
+    for (const stage of Object.keys(plan.stageFiles))
+      if (!stageIds.has(stage)) diagnostics.push(diagnostic("INVALID_METADATA", stage));
   }
   validate(plan, diagnostics);
   return { plan, diagnostics };

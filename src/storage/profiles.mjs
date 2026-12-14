@@ -22,6 +22,7 @@ export function profileFiles(root, source) {
     config: dir + "/config.yaml",
     folder,
     schema: id => folder + "/" + id + "/schema.yaml",
+    type: id => dir + "/types/" + id + "/type.yaml",
     read(path) {
       if (!source) return projectText(root, path);
       const text = source.read(path);

@@ -15,7 +15,7 @@ const {revision} = api.read("timer", "goal");
 if (plans.length !== 1 || !api.validate("timer").errors.length) throw Error("draft");
 if (createPlanflow({root:"."}).read("timer","goal").revision !== revision) throw Error("alias");
 const result = api.write("timer", {section:"goal", input:"Пример", revision, dryRun:true});
-const next = api.next("timer");
+const next = await api.next("timer");
 const draft = api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:true });
 `;
   writeFileSync(join(cwd, "client.mjs"), client);

@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-In PlanStage 0.6.1 every plan has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
+Before [enrollment](coordination.md), every plan in PlanStage 0.7.1 has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |
@@ -11,7 +11,9 @@ In PlanStage 0.6.1 every plan has `schemaVersion: 2` and a saved `strategy`. Set
 | Several developers need review and CI per stage | One MR into epic/team | Also verify the final MR into main. Requires GitLab access |
 | One series of changes needs a single review | One commit on epic/solo | Git verifies ancestry in main. Select mr for squash |
 
-[Choose the document schema](schemas.md) once per project. Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. See [enterprise](#enterprise) for mandatory explicit selection.
+The examples below use v2 and the [project schema](schemas.md). For [managed v3 plans](schemas.md#two-plans-in-one-project), select the schema and strategy per plan. Set the strategy with `--preset` or `--composition '{"strategy":{"delivery":"mr","target":"main"}}'`. The v2 creation flags `--delivery`, `--target`, `--epic` and `--epic-merge` correspond to the fields `delivery`, `target`, `epic` and `epicMerge` inside `strategy` in v3.
+
+ Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. See [enterprise](#enterprise) for mandatory explicit selection.
 
 ## Review the plan first
 

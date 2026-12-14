@@ -7,7 +7,7 @@ import { delivery } from "../application/evidence.js";
 import { finalIssues } from "../core/lifecycle.js";
 import { transition } from "../application/transition.js";
 import { stringify } from "yaml";
-import { readHeader, assertTemplate } from "../core/diagnostics.js";
+import { readHeader, assertTemplate, PlanFormatError } from "../core/diagnostics.js";
 
 
 import { readiness } from "../application/readiness.mjs";
@@ -31,7 +31,7 @@ import { roots } from "../config/roots.mjs";
 import { markdown } from "../markdown/parser.mjs";
 import { planTitles, selection } from "../markdown/sections.mjs";
 import { configPath } from "./profiles.mjs";
-import { resolveSchema } from "../schemas/registry.js";
+import { resolveSchema, validId } from "../schemas/registry.js";
 import { isDeepStrictEqual } from "node:util";
 import { strategyKeys } from "../core/strategy.js";
 import { assertNoDeliveryMigration, fingerprint, pendingTransaction, git, read, transaction } from "./transactions.mjs";
@@ -41,12 +41,12 @@ function scan(storage, scope, status) {
 }
 
 function list(storage, { scope, status = "active", type, search = "" } = {}) {
-  if (type && !["feature", "legacy"].includes(type)) throw Error("Проверьте --type");
+  if (type !== undefined && !validId(type)) throw Error("Проверьте --type");
   const terms = search.trim().toLowerCase().split(/\s+/);
   return scan(storage, scope, status)
-    .filter(({ feature, id, slug, title, path }) => {
+    .filter(({ supported, type: kind, id, slug, title, path }) => {
       const haystack = [id, slug, title, path].join(" ").toLowerCase();
-      return (!type || feature === (type === "feature")) && terms.every((term) => haystack.includes(term));
+      return (!type || (type === "legacy" ? !supported : kind === type)) && terms.every((term) => haystack.includes(term));
     })
     .map(({ text, title, ...meta }) => {
       try { return { ...meta, ...storage.metadata(text) }; }
@@ -101,12 +101,17 @@ function create(storage, options) {
   const { root, owners } = storage;
   const { name, slug, issue, base = storage.base, scope = storage.scope } = options;
   const input = Object.fromEntries(strategyKeys.filter(key => options[key] !== undefined).map(key => [key, options[key]]));
-  if (!storage.portable && (!input.delivery || !input.target || base !== storage.base || options["target-branch"] !== undefined))
+  const compositionInput = options.composition === undefined ? undefined : structuredClone(options.composition);
+  const composed = compositionInput === undefined ? undefined : storage.resolveComposition(compositionInput);
+  const stageFiles = composed ? structuredClone(options.stageFiles ?? {}) : undefined;
+  const sections = composed ? structuredClone(options.sections ?? {}) : undefined;
+  if (composed && Object.keys(input).length) throw Error("Укажите strategy в composition");
+  if (!composed && !storage.portable && (!input.delivery || !input.target || base !== storage.base || options["target-branch"] !== undefined))
     throw Error("Для enterprise укажите --delivery и --target из настроек проекта");
-  if (Object.keys(input).length && !input.delivery)
-    throw Error("Проверьте --delivery и схему плана");
-  const strategy = storage.resolve(input);
-  const params = { schema:storage.profile.id, name, slug, issue, base, scope, strategy, configRevision: storage.configRevision };
+  if (Object.keys(input).length && !input.delivery) throw Error("Проверьте --delivery и схему плана");
+  const strategy = composed?.composition.strategy ?? storage.resolve(input);
+  const params = { schema:composed?.profile.id ?? storage.profile.id, name, slug, issue, base, scope, strategy, configRevision: storage.configRevision,
+    ...(composed && { composition:composed.composition, definitionsSha256:composed.definitionsSha256, stageFiles, sections }) };
   const owner = owners.get(scope);
   if (!owner || typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
     throw Error("Проверьте --scope и --slug");
@@ -141,7 +146,18 @@ function create(storage, options) {
     const verify = ["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify", "--end-of-options"];
     const sha = saved?.baseSha ?? git(root, ...verify, base + "^{commit}");
     if (typeof sha !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha)) throw Error("Проверьте SHA базы");
-    const text = storage.portable ? storage.portable.render({ id, title: name, strategy }) : render(owner, params, id, date, pos, sha, branch);
+    let text;
+    if (composed) {
+      const content = { ...sections };
+      if (!storage.portable) {
+        const original = render(owner, params, id, date, pos, sha, branch);
+        const first = markdown(original)[1].body.replace(/^- \*\*(?:Вид плана|ID|Статус|Приоритет):\*\*.*\n/gm, "");
+        content.passport = first.trim() + (content.passport ? "\n\n" + content.passport : "");
+      }
+      text = storage.render({ id, title: name, composition: compositionInput, stageFiles, sections: content });
+    } else {
+      text = storage.portable ? storage.portable.render({ id, title: name, strategy }) : render(owner, params, id, date, pos, sha, branch);
+    }
     const row = storage.portable && before?.includes("| Priority")
       ? "| Pending | [" + name + "](" + file + ") | Fill in the plan | Pending |"
       : "| Уточнить | [" + name + "](" + file + ") | Заполнить паспорт | Уточнить |";
@@ -162,7 +178,12 @@ function create(storage, options) {
       ],
     };
   }
-  const checks = { saved: pendingTransaction(root, params), guard:storage.checkRules, rollback: false };
+  function guard() {
+    storage.checkRules();
+    if (composed && !isDeepStrictEqual(storage.resolveComposition(compositionInput), composed))
+      throw new PlanFormatError("DEFINITIONS_CHANGED");
+  }
+  const checks = { saved: pendingTransaction(root, params), guard, rollback: false };
   return transaction(root, params, options.dryRun || options["dry-run"], prepare, (plan) => {
     const found = matches(plan);
     if (found.length !== 1 || found[0].id !== plan.id || found[0].path !== plan.path)
@@ -178,7 +199,7 @@ export function checkStrategyRules(root, profile, configRevision) {
     throw Error("Изменилась конфигурация или схема. Перечитайте проект через createPlanStage.");
 }
 
-export function createPlanStage({ root, config = {}, configRevision = undefined, provider, hooks, portable: isPortable, document }) {
+export function createPlanStage({ root, config = {}, configRevision = undefined, provider, hooks, portable: isPortable, document, onStorage }) {
   const portable = isPortable ? document : undefined;
   const storage = Object.assign(roots(root, config), document, {hooks, size:{...config.size, classify:hooks.classify}});
   storage.configRevision = configRevision;
@@ -190,12 +211,14 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
   }};
   storage.portable = portable && { ...portable, checkRules, delivery: config.workflow?.delivery };
   function metadata(text) {
-    checkRules();
-    const { strategy } = readHeader(text,storage.format,document.profile.id);
-    const { deliveryPolicy } = document.policy({schemaVersion:2,strategy});
-    return {schema:document.profile.id,schemaVersion:2,strategy,deliveryPolicy,planDelivery:structuredClone(config.planDelivery)};
+    const { header, parsed, policy, profile: selected } = document.resolveDocument(text);
+    if (header.schemaVersion === 2) checkRules();
+    const { offset, ...format } = header;
+    return { schema:selected.id, ...format, deliveryPolicy:policy?.deliveryPolicy, planDelivery:structuredClone(policy?.planDelivery),
+      ...(header.schemaVersion === 3 && { diagnostics:parsed.diagnostics }) };
   }
   storage.metadata = metadata;
+  onStorage?.(storage);
   function card(key, inspect) {
     const doc = get(key);
     return {...inspect(doc), ...metadata(doc.text)};
@@ -222,9 +245,9 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
   const snapshot = (ref) => snapshotPlans(storage.root, ref, config, document.baselineHeader);
   /** @param {string} key @param {import("../application/history.js").HistoryOptions} [options] */
   const contracts = (key, options = {}) =>
-    contractHistory(storage.root, key, options, snapshot, () => scan(storage).filter(p => p.feature));
-  function review(plan, options) {
-    const report = planReview(storage.root, plan, options, storage);
+    contractHistory(storage.root, key, options, snapshot, () => scan(storage).filter(p => p.supported));
+  function review(plan, options, snapshotConfig) {
+    const report = planReview(storage.root, plan, options, snapshotConfig ? { ...storage, ...roots(storage.root, snapshotConfig, () => undefined) } : storage);
     const history = contractHistory(storage.root, plan.id, {
       from:report.comparison.base, to:options.head, stage:options.stage
     }, snapshot, () => [plan]);
@@ -246,11 +269,11 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {{base?: string, head?: string, [key: string]: unknown}} [options] */
     review: (key, { base = storage.base, head, ...options } = {}) => {
       if (head === undefined) return review(get(key), { ...options, base });
-      const { sha, plans } = snapshot(head);
+      const { sha, plans, config: snapshotConfig } = snapshotPlans(storage.root, head, config, document.baselineHeader, true);
       const matches = plans.filter((p) => p.id === key || p.slug === key);
       if (matches.length !== 1 || !matches[0].id || plans.some((p) => p !== matches[0] && p.id === matches[0].id))
         throw Error("Укажите один план функции в редакции " + sha);
-      return review(matches[0], { ...options, base, head: sha });
+      return review(matches[0], { ...options, base, head: sha }, snapshotConfig);
     },
     /** @param {string} key @param {{refs?: string[]}} [options] */
     overlaps: (key, { refs = [] } = {}) => {
@@ -264,7 +287,11 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     /** @param {string} key @param {import("../index.js").ValidationOptions} [options] */
     validate: (key, options) => {
       const plan = get(key);
-      if (!portable) return validate(storage, plan, options);
+      if (!portable) {
+        const result = validate(storage, plan, options);
+        result.errors.push(...(plan.diagnostics ?? []));
+        return result;
+      }
       const { mode = "review", stage } = options ?? {};
       if (!["draft", "review", "stage", "final"].includes(mode) || (mode === "stage") !== Boolean(stage)) throw Error("Проверьте режим проверки");
       const result = portable.parse(plan.text);
@@ -296,7 +323,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
       portable ? overview(key, stage) : card(key, doc => stage ? projectStage(doc, stage, storage) : view(doc, "roadmap", undefined, storage)),
     /** @param {string} key @param {string} id @param {{full?:boolean,revision?:string}} [options] */
     context: (key, id, options) => relatedStage(storage, get(key), id, options),
-    /** @param {{scope?: string, status?: string, type?: "feature"|"legacy", search?: string}} [options] @returns {import("../index.js").CatalogPlan[]} */
+    /** @param {{scope?: string, status?: string, type?: string, search?: string}} [options] @returns {import("../index.js").CatalogPlan[]} */
     list: (options) => list(storage, options),
     /** @param {string} key @param {import("../core/delivery.js").DeliveryOptions | string} [options] */
     delivery: (key, options) => delivery(storage, config, provider, get(key), options),

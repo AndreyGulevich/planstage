@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
 import { planCommand, planHelp, runPlan } from "../dist/cli/plans.mjs";
+import { managedCommand, managedHelp, runManaged } from "../dist/cli/managed.js";
 import { setupCommand } from "../dist/cli/setup.js";
 import { parseArgs } from "node:util";
 import { agentSkills, listAgents, createGithubProvider, createGitlabProvider, inspectChange, createPlanStage, version, resolveConfig, loadSchema, listSchemas, createSchema } from "../dist/index.js";
@@ -15,6 +16,7 @@ const help = [
   "PlanStage " + version,
   "planstage [--help | --version] [--json]",
   ...planHelp,
+  ...managedHelp,
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
   "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
   "planstage init | update [--interactive | --non-interactive] [--dry-run] [--revision SHA256] [--json]",
@@ -57,11 +59,12 @@ const move = ["block", "resume", "verify", "cancel"].includes(command);
 const coordinate = command === "coordinate";
 const proof = command === "acceptance" || command === "delivery" || command === "graph";
 const audit = command === "doctor" || command === "check";
-if (planCommand(command)) {
+const managed = managedCommand(process.cwd(), command, args.slice(1));
+if (managed || planCommand(command)) {
   try {
-    const result = await runPlan(process.cwd(), command, args.slice(1));
+    const result = await (managed ? runManaged : runPlan)(process.cwd(), command, args.slice(1));
     console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
-    if (["why","context","next"].includes(command) && ["READY","BLOCKED","UNKNOWN"].includes(result.status))
+    if (["READY","BLOCKED","UNKNOWN"].includes(result.status))
       process.exitCode = {READY:0,BLOCKED:1,UNKNOWN:2}[result.status];
     else if (result.readiness === "UNKNOWN") process.exitCode = 2;
     else if (result.readiness === "BLOCKED" || result.errors?.length || (result.mode === "final" && result.pending?.length)) process.exitCode = 1;
@@ -106,7 +109,7 @@ if (planCommand(command)) {
       result = migrateDelivery(root,{inventory,map:map && JSON.parse(readFileSync(map,"utf8")),apply,dryRun,previewDigest,resume,restore});
       if (result.errors?.length || result.blockers?.length) process.exitCode = 1;
     } else if (command === "migrate" && positionals.length === 1)
-      result = createPlanStage({root}).migrate(action, {...values, dryRun:values["dry-run"]});
+      result = await createPlanStage({root}).migrate(action, {...values, dryRun:values["dry-run"]});
     else if (agent) {
       if (positionals.length !== 1) throw Error(help);
       if (action === "list" && !Object.keys(values).length) result = listAgents(root);
@@ -173,7 +176,7 @@ if (planCommand(command)) {
       result = await proofApi()[command](action, values.file);
       process.exitCode = { READY: 0, BLOCKED: 1, UNKNOWN: 2 }[result.status];
     } else if (move && positionals.length === 1)
-      result = createPlanStage({ root }).transition(action, command, { ...values, dryRun: values["dry-run"] });
+      result = await createPlanStage({ root }).transition(action, command, { ...values, dryRun: values["dry-run"] });
     else if (audit && !positionals.length && !!values.all === (command === "check")) {
       const api = createPlanStage({ root });
       result = command === "doctor" ? api.doctor(values) : api.checkAll(values);

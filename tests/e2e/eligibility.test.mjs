@@ -44,5 +44,5 @@ test("Не требуется собственная поставка, подт�
   const graph=await api.graph(id,proof);
   assert.equal(graph.nodes[1].eligibility.status,"READY");
   assert.equal(graph.nodes[1].delivery,"BLOCKED");
-  assert.equal(api.next(id).next,null);
+  assert.equal((await api.next(id)).next,null);
 });

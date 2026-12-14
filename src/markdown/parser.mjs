@@ -164,7 +164,7 @@ export function passport(text) {
   )) {
     const key = aliases.get(name) ?? name;
     const field = value.replaceAll("`", "").trim();
-    const normalized = key === "Вид плана" ? field.replace(/^(["'])(feature|legacy)\1$/, "$2") : field;
+    const normalized = key === "Вид плана" ? field.replace(/^(["'])([a-z][a-z0-9-]{0,62})\1$/, "$2") : field;
     fields.set(key, fields.has(key) ? "" : normalized);
   }
   return fields;

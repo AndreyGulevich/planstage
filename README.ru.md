@@ -16,7 +16,7 @@ CLI и библиотека ESM работают с одними файлами.
 [Порядок перехода](https://github.com/Krivega/planstage/blob/main/docs/migration.md) ·
 [Проверенные сочетания и ограничения](https://github.com/Krivega/planstage/blob/main/docs/compatibility.md) · Лицензия MIT.
 
-Здесь описан **кандидат 0.6.1**. [Установите его из локального архива](#сборка-и-установка).
+Здесь описан **кандидат 0.7.1**. [Установите его из локального архива](#сборка-и-установка).
 Ссылки на руководства и примеры ведут в ветку main. Для точного совпадения со сборкой
 открывайте файлы из той же копии исходников.
 
@@ -30,19 +30,19 @@ CLI и библиотека ESM работают с одними файлами.
 
 ## Схема проекта
 
-Выберите одну [схему для проекта](https://github.com/Krivega/planstage/blob/main/docs/schemas.ru.md). Для небольшой задачи хватит четырёх разделов. Если нужно проследить путь от требования до проверки, используйте `strict`.
+При `init` выберите схему по умолчанию. В одном проекте с управляемыми планами v3 можно вести [разные планы по разным схемам](https://github.com/Krivega/planstage/blob/main/docs/schemas.ru.md#два-плана-в-одном-проекте). Например, для новой функции выберите `strict`, параллельные этапы и MR, а для исправления ошибки — `standard`, последовательные этапы и коммиты. Общие ограничения проекта действуют в обоих планах.
 
 ![lightweight, standard, strict требуют 4, 7 и 10 разделов соответственно. В enterprise 24 раздела. На основе встроенных схем можно создать свою.](assets/planstage-schemas.ru.svg)
 
 ## Способ поставки для каждого плана
 
-В рамках одной схемы выбирайте для каждого плана разрешённый способ поставки. Вот четыре примера с целевой веткой `main`. Ветки и запросы на слияние (MR) создаёт команда. PlanStage проверяет результат.
+Выбирайте для каждого плана разрешённый способ поставки. Вот четыре примера с целевой веткой `main`. Ветки и запросы на слияние (MR) создаёт команда. PlanStage проверяет результат.
 
 ![Коммиты или отдельные MR можно направлять в main либо в ветку эпика. В этих примерах эпик затем вливается в main.](assets/planstage-delivery.ru.svg)
 
-Для всех профилей нужны конфигурация с `version: 2` и планы с `schemaVersion: 2` и `strategy`. Если конфигурация или планы старого формата, сначала проверьте [перенос через migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) на копии. Сохраните прежний пакет и историю для возврата.
+Все профили используют настройки `version: 2`. Планы сохраняют стратегию в формате v2 или управляемом v3. После [подключения реестра](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) используйте `await api.next(id, {actor: "alice"})` для выбора и `api.managed.claim` для назначения. Если конфигурация или планы старого формата, сначала проверьте [перенос через migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) на копии. Сохраните прежний пакет и историю для возврата.
 
-**[Для enterprise и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#enterprise)** укажите `--delivery` и `--target` при каждом создании. В стандартной установке GitLab используйте `--delivery mr --target next`.
+**[Для enterprise и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#enterprise)** задавайте стратегию явно. Для стандартного проекта GitLab в v2 используйте `--delivery mr --target next`, в v3 — `--composition '{"strategy":{"delivery":"mr","target":"next"}}'`.
 
 ### Переносимые схемы
 
@@ -68,7 +68,7 @@ CLI и библиотека ESM работают с одними файлами.
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.6.1.tgz"
+ARCHIVE="$PWD/planstage-0.7.1.tgz"
 ```
 
 Если архив получен от поставщика, сверьте SHA-256 с его контрольной суммой. Установите инструмент в отдельный
@@ -83,11 +83,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 ```
 
 Для постоянной установки в Node-проекте скопируйте проверенный архив в
-`vendor/planstage-0.6.1.tgz`. Из корня проекта установите его по относительному пути,
+`vendor/planstage-0.7.1.tgz`. Из корня проекта установите его по относительному пути,
 чтобы зависимость работала и в другой копии проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.6.1.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.7.1.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -278,7 +278,7 @@ base, head и merged. В input укажите SHA слияния. Для GitLab 
 import { createPlanStage } from "planstage";
 const api = createPlanStage({ root: process.cwd() });
 for (const { id } of api.list({ type: "feature" })) {
-  console.log(id, api.status(id), api.next(id));
+  console.log(id, api.status(id), await api.next(id));
 }
 ```
 

@@ -1,5 +1,80 @@
 # Параллельная работа
 
+## Управляемые планы v3
+
+В одном каталоге можно сочетать разные переносимые схемы, типы и способы поставки. См. [пример двух планов с разными правилами](schemas.ru.md#два-плана-в-одном-проекте). Лимит `execution.maxParallel` действует на один план. Реестр проверяет пересечения путей `stageFiles` между всеми активными назначениями проекта. Даже при свободном месте второй план не может занять уже зарезервированный путь.
+
+Для локальной работы в одном доверенном окружении сначала выполните обычный `init` в Git-проекте. В `.planstage/config.yaml` добавьте настройки проекта. У связанных рабочих копий должны совпадать идентификатор проекта, правила и определения.
+
+```yaml
+composition:
+  projectId: clock
+  actors: {alice: human, bot: agent}
+  allowed:
+    schemas: [standard, strict]
+    types: [feature, bugfix, migration, refactoring, research]
+  maxParallel: 2
+  presets:
+    pair:
+      execution: {mode: parallel, maxParallel: 2}
+      actors: {mode: mixed, requireAssignment: true}
+```
+
+Сначала остановите запись в старых клиентах. Проверьте перечень v2 перед подключением. Команды ниже выполняются в одной оболочке. Вместо значений в угловых скобках подставьте соответствующие поля JSON предыдущей команды. Для каждого нового изменения выбирайте уникальный в проекте `--operation-id`.
+
+```sh
+planstage enroll --project clock --actor alice --mode declared --dry-run --json
+planstage enroll --project clock --actor alice --mode declared --operation-id enroll-1 --digest '<digest>' --json
+planstage create --name Clock --slug clock --issue TASK-1 --actor alice --operation-id create-1 \
+  --schema standard --type feature --preset pair --base main \
+  --sections '{"goal":"Часы","scope":"Экран","stages":"| ST-01 | Часы | Нет | 1 | 0 | 1 | - | Pending |","checks":"| CHECK-01 | ST-01 Время | Pending |","architecture":"Таймер","risks":"Дрейф","requirements":"| FR-01 | Время |"}' \
+  --stage-files '{"ST-01":["src/clock.ts"]}' --json
+ID='<id>'
+planstage publish-basis "$ID" --revision '<localRevision>' --actor alice --operation-id publish-1
+planstage available "$ID" --actor bot
+planstage next "$ID" --actor bot
+planstage claim "$ID" --stage ST-01 --actor bot --operation-id start-1
+planstage assignments "$ID"
+```
+
+При создании явные поля `--composition` дополняют один набор `--preset` и значения `defaults`. Например, `{"review":{"plan":"required","stage":"required","independent":true},"acceptance":{"automated":"required","manual":"required"}}` потребует доверенного поставщика. Ограничения проекта действуют при каждом обращении. План хранит раскрытые настройки и SHA-256 определений. Новые значения набора применяются только при создании. В семействе enterprise допустим только тип feature.
+
+### Назначение, результат и передача
+
+В JavaScript используйте `const api = createPlanStage({root})`, `await api.next(id, {actor})` и `await api.managed.claim({plan:id, stage, actor, operationId})`. Проверяйте `status` каждого ответа. Только READY даёт допуск. BLOCKED означает известное препятствие, UNKNOWN требует сверки. Коды CLI — 0, 1 и 2 соответственно. Ошибки аргументов также дают 2. Выбор этапа не резервирует место.
+
+Для продолжения примера сохраните исходное тело раздела stages в файл и измените только статус своей строки. Документ должен совпадать с `localRevision`, а версия назначения — с `assignmentVersion` из предыдущего ответа.
+
+```sh
+printf '%s\n' '| ST-01 | Часы | Нет | 1 | 0 | 1 | - | In progress |' > stages.md
+planstage write "$ID" stages --file stages.md --actor bot --operation-id edit-1 \
+  --stage ST-01 --assignment-version '<assignmentVersion>' --revision '<localRevision>'
+planstage handoff "$ID" --stage ST-01 --actor bot --to alice --operation-id give-1 \
+  --assignment-version '<новая версия после write>'
+planstage release "$ID" --stage ST-01 --actor alice --operation-id release-1 \
+  --assignment-version '<новая версия после handoff>'
+```
+
+Если исполнитель освободил этап со статусом `Blocked`, после публикации этой редакции выполните явный `claim` для нужного этапа. Затем через `write` переведите его в `In progress`. Автоматический выбор `next` пропускает заблокированные этапы.
+
+Для передачи в другую копию синхронизируйте файлы средствами Git. Принудительное освобождение координатором требует `--reason`. Срока истечения нет. Перед регистрацией поставки переведите этап в Review. Приложите `--evidence FILE` к записи результата с доказательствами для итоговой редакции и повторно предъявите их через `publish-basis --file FILE`. Зависимости открываются после принятия результата координатором. При публикации новой основы текущие назначения устаревают и продолжают занимать места. После синхронизации обновите их через `claim --assignment-version N` либо освободите. Для завершения нужны свободные места по всему плану, все обязательные проверки и просмотр `complete --dry-run` с последующим `--digest` по полю `previewDigest`.
+
+### Доверие и восстановление
+
+Режим declared координирует работу по именам без проверки личности. В режиме verified вызывающая сторона передаёт `authority.verify(request)` через `createPlanStage`. Ответ связывает решение с проектом, планом, этапом, ролью, действием, исполнителем и редакцией или SHA. Для независимого ревью укажите подтверждённый список авторов результата в `authors`. CLI без провайдера возвращает UNKNOWN, когда нужно свидетельство. Не загружайте код из настроек репозитория.
+
+Для миграции зарегистрированного v2 или обновления определений v3 выполните `migrate-composition ID --actor alice --revision SHA256 --type bugfix --dry-run`. Проверьте предлагаемый текст и список файлов. Повторите команду с теми же параметрами, заменив `--dry-run` на `--digest HASH --operation-id migration-1`. При смене процесса освободите назначения и заново опубликуйте проверенную основу. Возврат старого Markdown не восстанавливает право записи v2.
+
+Если при подключении получен `VERSION_CONFLICT`, заново выполните `enroll --dry-run` в том же режиме и с тем же источником, затем используйте новый отпечаток и свободный ID операции.
+
+Если ответ потерян, повторите исходную команду с теми же входами и ID. При незавершённой записи остановите прежнего писателя и в исходной копии вызовите `recover ID --actor alice --operation-id edit-1`. Сохраните журнал, ветку, HEAD, SHA целевой ветки, файлы и доказательства до подтверждения. Не удаляйте блокировку по таймеру. При UNKNOWN проверьте доступность исходной копии, провайдера и целостность состояния. При утрате реестра восстановите проверенную копию, не создавайте новый перечень исключений.
+
+Локальный источник хранится в Git common dir, независимые клоны имеют разное состояние. Для общей гарантии передайте один `registry` протокола 1 всем участвующим клонам и подключите каждый. Контракт адаптера включает `read`, условный `apply` и `lookup` по ID. Проверяйте `scope`. При смене источника доверенная сторона вызывает `transfer({project,operationId,participants,sources,target,clones})`. Укажите все идентификаторы источников в `participants`, сами адаптеры в `sources` и пары `{root,source}` в `clones`. Завершите текущие записи и освободите назначения при DRAIN_REQUIRED. Продолжайте с тем же ID до переключения всех привязок. Исходные реестры остаются закрытыми.
+
+## Сравнение без резервирования
+
+Следующие примеры используют `coordinate`. В подключённом проекте отчёт служит только для сравнения. Для записи через назначение используйте описанный выше протокол.
+
 Для каждого исполнителя подготовьте отдельную рабочую копию Git и именованную ветку.
 Сравнивайте назначения внутри одного проекта. Перед запуском обновите сведения о целевой ветке.
 PlanStage читает локальные ссылки Git без сетевых запросов. После `init --branch main`

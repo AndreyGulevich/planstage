@@ -1,4 +1,4 @@
-# Upgrading to the 0.6.1 candidate
+# Upgrading to the 0.7.1 candidate
 
 Keep the previous archive, Git revision, locks, plans, configuration, CI, manifests,
 receipts and managed files together. Recover unfinished writes with the original tool.
@@ -6,7 +6,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the candidate
 
-Set `ARCHIVE` to the absolute path of the verified `planstage-0.6.1.tgz`.
+Set `ARCHIVE` to the absolute path of the verified `planstage-0.7.1.tgz`.
 Install it separately and select its executable explicitly.
 
 ```sh
@@ -16,12 +16,12 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.6.1`. In the same shell, run the following commands
+Confirm that the version is `0.7.1`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Catalog migration
 
-PlanStage 0.6.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+Before optional [v3 enrollment](coordination.md), PlanStage 0.7.1 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -188,7 +188,7 @@ the original 0.3.0 archive before running `npm test`. Its SHA-256 is
 Follow the [managed installation steps](#managed-installations).
 
 Test all clients and CI before enabling additional [delivery modes](plan-delivery.md).
-The TypeScript Plan interface now requires `schemaVersion: 2` and `strategy`.
+The TypeScript `Plan` type covers both v2 and [managed v3 plans](schemas.md#two-plans-in-one-project). Both carry a `strategy`. Check `plan.schemaVersion === 3` before reading `plan.composition`.
 Schema definitions, receipts, directory markers and installation manifests keep
 their own format versions.
 The previous client rejects v2. For rollback, save new plans and evidence separately,

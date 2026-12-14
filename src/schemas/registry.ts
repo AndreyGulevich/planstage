@@ -9,8 +9,8 @@ export type Language = "ru" | "en";
 export interface Section { id: string; required: boolean; ru: string; en: string }
 export interface Profile { planDelivery?: DeliveryLimits; family?: "enterprise"; revisions?: Record<string, string>; id: string; sections: Section[]; workflow: Data }
 export const record = (v: unknown): v is Data => !!v && typeof v === "object" && !Array.isArray(v);
-export const validId = (v: unknown): v is string =>
-  typeof v === "string" && /^[a-z][a-z0-9-]{0,62}$/.test(v) && !(v in Object.prototype);
+import { validId } from "../core/composition.js";
+export { validId };
 export function yaml(text: string | null, file: string): Data {
   try {
     if (!text || text.length > 65536) throw Error();
@@ -61,17 +61,7 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
     if (!record(data.sections)) throw new ProfileError("sections", file);
     if (!builtin && seen.has("enterprise") && Object.keys(data.sections).length)
       throw new ProfileError("sections", file, "Структура 24 разделов enterprise фиксирована");
-    for (const [key, value] of Object.entries(data.sections)) {
-      const prefix = "sections." + key;
-      if (!validId(key) || !record(value)) throw new ProfileError(prefix, file);
-      const old = sections.get(key);
-      for (const field of Object.keys(value)) if (!["ru", "en", "required"].includes(field)) throw new ProfileError(prefix + "." + field, file);
-      const { ru, en, required } = { ...old, ...value };
-      for (const [lang, title] of Object.entries({ ru, en }))
-        if (typeof title !== "string" || !title.trim() || /[\r\n{}<>]/.test(title)) throw new ProfileError(prefix + "." + lang, file);
-      if (typeof required !== "boolean" || (old?.required && !required)) throw new ProfileError(prefix + ".required", file);
-      sections.set(key, { id: key, ru: ru as string, en: en as string, required });
-    }
+    inheritSections(sections, data.sections, file);
     if ("workflow" in data) {
       if (!record(data.workflow)) throw new ProfileError("workflow", file);
       for (const [key, value] of Object.entries(data.workflow))
@@ -85,6 +75,19 @@ export function resolveSchema(root: string, id: string, files = profileFiles(roo
   if (limits) profile.planDelivery = limits;
   if (!portable) profile.family = "enterprise";
   return { profile, portable };
+}
+export function inheritSections(sections: Map<string,Section>, patch: Data, file: string) {
+  for (const [key, value] of Object.entries(patch)) {
+    const prefix = "sections." + key;
+    if (!validId(key) || !record(value)) throw new ProfileError(prefix, file);
+    const old = sections.get(key);
+    for (const field of Object.keys(value)) if (!["ru", "en", "required"].includes(field)) throw new ProfileError(prefix + "." + field, file);
+    const { ru, en, required } = { ...old, ...value };
+    for (const [lang, title] of Object.entries({ ru, en }))
+      if (typeof title !== "string" || !title.trim() || /[\r\n{}<>]/.test(title)) throw new ProfileError(prefix + "." + lang, file);
+    if (typeof required !== "boolean" || (old?.required && !required)) throw new ProfileError(prefix + ".required", file);
+    sections.set(key, { id: key, ru: ru as string, en: en as string, required });
+  }
 }
 export const rules = ["requirePlanApproval", "requirePlanMerge", "requireStageMerge", "requireSuccessfulCI", "requireFinalAcceptance"];
 export function listSchemas(root: string): string[] {

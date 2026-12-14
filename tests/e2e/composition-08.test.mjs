@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {setup,connect,request} from "../helpers/managed.mjs";
+import {MemoryRegistry} from "../helpers/registry.mjs";
+import {createPlanStage} from "../../dist/index.js";
+import {classifyPlan} from "../../dist/application/enroll.mjs";
+test("Подключение проекта и границы v2",async()=>{
+  const registry=new MemoryRegistry();
+  const {root,api,m,run,create}=setup({registry});
+  const old=run(create);
+  await connect(m);
+  const s=await registry.read("repo");
+  assert.equal(classifyPlan(s,old.id,old.path),"legacy");
+  assert.equal(classifyPlan(s,old.id,old.path+"x"),"unknown");
+  assert.equal(classifyPlan(s,"other",old.path),"unknown");
+  const missing=createPlanStage({root});
+  assert.equal((await missing.managed.assignments({plan:old.id})).status,"UNKNOWN");
+  assert.notEqual((await api.create(request({slug:"new"}))).status,"READY");
+  registry.snapshots.clear();
+  assert.equal((await m.enroll(request({mode:"declared",project:"repo",dryRun:true}))).status,"UNKNOWN");
+});
+
+import {sections} from "../helpers/sections.mjs";
+import {writeFileSync} from "node:fs";
+import {join} from "node:path";
+for (const kind of ["eligibility","directory"]) test("Исключение v2 сохраняет "+kind,async()=>{
+  const {root,api,m,run,create}=setup();
+  const {id,path,strategy}=run(create);
+  writeFileSync(join(root,path),api.render({id,strategy,title:"Время",sections:sections(2)}));
+  await connect(m);
+  if (kind==="eligibility") {
+    const decision=await api.eligibility(id,"ST-02");
+    assert.equal(decision.stage,"ST-02");
+    assert.equal(decision.status,"BLOCKED");
+    assert.equal(run(["why",id,"ST-02"],1).stage,"ST-02");
+  } else {
+    const args=["migrate",id,"--actor","alice","--to","directory"];
+    const {revision}=run([...args,"--dry-run"]);
+    const done=run([...args,"--operation-id","split","--revision",revision]);
+    assert.equal(done.to,"directory");
+    const undo=["migrate",id,"--actor","alice","--restore",done.backup];
+    const preview=run([...undo,"--dry-run"]);
+    assert.equal(run([...undo,"--operation-id","restore","--revision",preview.revision]).to,"single");
+  }
+});
+
+test("Перенос v2 не переписывает ссылки внутри другого назначенного плана",async()=>{
+  const {root,api,m,run,create}=setup();
+  const old=run(create);
+  writeFileSync(join(root,old.path),api.render({id:old.id,strategy:old.strategy,title:"Время",sections:sections(2)}));
+  await connect(m);
+  const {draft,ready}=await import("../helpers/managed.mjs");
+  const d=await draft(m,{sections:{...sections(2),goal:"[Связанный план]("+old.path.split("/").at(-1)+")"}});
+  ready(await m.publishBasis(request(d)));
+  ready(await m.claim(request({...d,stage:"ST-01"})));
+  const move=request({actor:"bob",revision:api.locate(old.id).revision,reason:"Проверка",to:"verifying"});
+  assert.equal((await api.transition(old.id,"verify",move)).status,"BLOCKED");
+  assert.equal(api.locate(d.plan).revision,d.revision);
+  assert.equal(api.locate(old.id).path,old.path);
+});
+
+test("Обрыв до первого apply позволяет завершить только исходное подключение",async()=>{
+  const registry=new MemoryRegistry();
+  const {m}=setup({registry});
+  const input=request({mode:"declared",project:"repo"});
+  const preview=await m.enroll({...input,dryRun:true});
+  const op={...input,digest:preview.digest};
+  const apply=registry.apply.bind(registry);
+  registry.apply=async()=>{throw Error("offline")};
+  assert.equal((await m.enroll(op)).status,"UNKNOWN");
+  registry.apply=apply;
+  assert.notEqual((await m.enroll({...op,operationId:"other"})).status,"READY");
+  assert.equal((await m.enroll(op)).status,"READY");
+  registry.snapshots.clear();
+  assert.equal((await m.enroll(op)).status,"UNKNOWN");
+});

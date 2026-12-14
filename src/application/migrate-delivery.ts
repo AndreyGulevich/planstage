@@ -1,6 +1,7 @@
 import type { Data } from "../schemas/registry.js";
 import type { PlanStrategy } from "../core/strategy.js";
 import { boundary } from "./delivery-boundary.mjs";
+import { readBinding } from "../storage/git-registry.js";
 import { migrate } from "../storage/delivery-migration.mjs";
 
 export interface DeliveryMap {
@@ -47,6 +48,7 @@ export interface MigrationReport {
 }
 
 export function migrateDelivery(root:string,options:DeliveryMigrationOptions={}):MigrationReport {
+  if (!options.inventory && readBinding(root)) throw Error("Проект подключён к реестру");
   return migrate(root,options);
 }
 

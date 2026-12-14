@@ -1,3 +1,4 @@
+import {assertWriteMode} from "../storage/transactions.mjs";
 import { validate } from "./validate.mjs";
 import { parseDocument } from "../markdown/parser.mjs";
 import { changeStatus, destinations, type Action, type Options, type Project } from "../core/lifecycle.js";
@@ -66,6 +67,7 @@ export function transitionSteps(project: Project, key: string, action: Action, o
     const { record, validStatus, fields } = found;
     if (!validStatus) throw Error("Проверьте каталог и статус плана");
     const { path: from, text: original, id } = record;
+    assertWriteMode(root,project.parse?.(original).plan?.schemaVersion);
     const split = source.read(from)?.startsWith(marker) ?? false;
     const beforeParts = split ? render(from,original) : new Map([[from,original]]);
     if ([...beforeParts].some(([file,body])=>source.read(file)!==body)) throw Error("План изменился");

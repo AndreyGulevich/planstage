@@ -2,7 +2,7 @@
 
 [English](schemas.md) · [Установка](../README.ru.md#сборка-и-установка) · [Способы поставки](plan-delivery.ru.md)
 
-Схема задаёт разделы плана, их заголовки и обязательность. Одну схему выбирают для всего проекта.
+Схема задаёт разделы плана, их заголовки и обязательность. Планы v2 используют схему проекта. Для [каждого управляемого плана v3](#два-плана-в-одном-проекте) можно выбрать свою схему.
 Если нужны другие разделы, создайте локальную схему. Если меняется только способ поставки
 этапов переносимой схемы, настройте `provider`, `workflow.delivery` и при необходимости `planDelivery` в конфигурации проекта.
 
@@ -18,7 +18,7 @@
 Первые три схемы переносимы. В `strict` укажите в `traceability` связи вида
 `FR-01 → ST-01 → CHECK-01` с существующими записями.
 
-Все профили используют `version: 2` в настройках проекта и `schemaVersion: 2` с `strategy` в планах. Версия определения схемы остаётся 1. Перед сменой схемы [перенесите старые настройки и планы](migration.md#catalog-migration).
+Настройки проекта используют `version: 2`, определения схем — `version: 1`. В заголовке плана поле `schemaVersion` равно 2 или 3. Оба формата сохраняют `strategy`. Перед сменой схемы [перенесите старые настройки и планы](migration.md#catalog-migration).
 
 Для [enterprise и его наследников](plan-delivery.ru.md#enterprise) наследуйте фиксированную структуру через `sections: {}`. Потомок может добавить обязательные правила workflow и сузить `planDelivery`. Разрешения проекта, родителей и доверенного источника пересекаются. Исключите `workflow.delivery` и `schemaVersion` из конфигурации.
 
@@ -129,7 +129,7 @@ planstage check --all
 
 ## Измените схему в существующем проекте
 
-Этот порядок подходит для перехода между переносимыми схемами в проекте с манифестом.
+Этот порядок меняет общую схему для планов v2 в проекте с манифестом. Чтобы выбрать другую схему для отдельного плана v3, используйте [пересмотр через migrate-composition](coordination.md#доверие-и-восстановление).
 У `enterprise` другие каталоги и формат документа. Переход с него требует отдельной миграции.
 
 1. Сохраните копию настроек, манифеста и планов. Проверьте переход в отдельной копии проекта.
@@ -164,5 +164,73 @@ planstage check --all
 - Размер локального YAML-файла ограничен 64 КиБ. Исключите повторяющиеся ключи, ссылки на якоря
   YAML и слияние через `<<`. При ошибке `schema validate ID --json` проверьте `file` и `field`.
 - `version` в файле схемы и `schemaVersion` в заголовке плана имеют разное назначение.
-  При любом [способе поставки](plan-delivery.ru.md) CLI записывает `schemaVersion: 2`
-  и блок `strategy`. Формат локальной схемы остаётся `version: 1`.
+  Для обоих форматов плана локальная схема сохраняет `version: 1`.
+
+## Два плана в одном проекте
+
+В v3 схема задаёт базовые разделы, тип добавляет обязательные разделы, а стратегия определяет способ поставки. Например, в одном каталоге можно вести такие планы.
+
+| План | Схема и тип | Поставка | Выполнение |
+| --- | --- | --- | --- |
+| Search | `strict` + `feature` | MR в `main` | До двух независимых этапов одновременно, люди и агенты |
+| Total | `standard` + `bugfix` | Коммит в `main` | По одному этапу, один активный агент |
+
+Для примера нужен новый Git-проект с первым коммитом в `main` и установленным CLI. Создание черновиков не обращается к GitLab. Для подтверждения MR позже понадобится провайдер GitLab.
+
+```sh
+planstage init --non-interactive --schema standard --provider local --branch main --agents none
+```
+
+Добавьте оба блока на верхний уровень `.planstage/config.yaml`. Проект разрешает два способа поставки. Набор `team` выбирает один из них.
+
+```yaml
+planDelivery:
+  allowed: [direct-commit, direct-mr]
+  epicMerge: [none]
+composition:
+  projectId: shop
+  actors: {alice: human, bot: agent}
+  allowed:
+    schemas: [standard, strict]
+    types: [feature, bugfix]
+  maxParallel: 2
+  defaults:
+    execution: {mode: sequential}
+  presets:
+    team:
+      schema: strict
+      type: feature
+      execution: {mode: parallel, maxParallel: 2}
+      actors: {mode: mixed}
+      strategy: {delivery: mr, target: main}
+```
+
+Проверьте результат первой команды и подставьте значение `digest` вместо `<digest>`. Режим `declared` подходит для доверенной локальной среды. Он принимает имя без проверки личности.
+
+```sh
+planstage enroll --project shop --mode declared --actor alice --dry-run --json
+planstage enroll --project shop --mode declared --actor alice --operation-id join-1 --digest '<digest>' --json
+
+planstage create --name Search --slug search --issue SHOP-1 --base main \
+  --actor alice --operation-id search-1 --preset team --json
+planstage create --name Total --slug total --issue SHOP-2 --base main \
+  --actor alice --operation-id total-1 --schema standard --type bugfix \
+  --composition '{"actors":{"mode":"agent"},"strategy":{"delivery":"commit","target":"main"}}' --json
+planstage list --json
+```
+
+В выводе `list` сравните `schema`, `type`, `strategy` и `composition.execution` у обоих планов. Откройте файлы по полю `path`. У Search есть раздел трассировки, у Total — воспроизведение ошибки, причина и проверка регрессии.
+
+Это черновики. До первого назначения заполните обязательные разделы и укажите пути этапов параллельного плана. При создании их можно передать через `--sections` и `--stage-files '{"ST-01":["src/search.ts"],"ST-02":["tests/search.ts"]}'`. Для уже созданного плана меняйте пути через `migrate-composition` с предварительным просмотром. Затем [опубликуйте общую редакцию и назначьте исполнителя](coordination.md#управляемые-планы-v3).
+
+### Как выбираются настройки
+
+1. PlanStage применяет `composition.defaults`, затем один набор `--preset`, затем явные поля `--schema`, `--type` и `--composition`. Не дублируйте одно поле во флаге и JSON.
+2. Схема, проект и доверенный источник ограничивают выбор. `composition.allowed` задаёт допустимые варианты, `composition.required` — обязательные проверки, `composition.maxParallel` — верхнюю границу для каждого плана. В режиме `sequential` лимит всегда равен 1. Способы поставки задаёт `planDelivery.allowed`, конечную ветку — `git.target`.
+3. План сохраняет итоговые значения и SHA-256 определений. Правка набора влияет на новые планы. При изменении определений проверьте расхождения и явно обновите затронутые планы через `migrate-composition`. При ужесточении правил проверьте, что сохранённые настройки остаются допустимыми.
+
+В переносимом семействе можно сочетать `lightweight`, `standard`, `strict` и их разрешённых наследников. Встроенные типы — `feature`, `bugfix`, `migration`, `refactoring` и `research`. Проекты enterprise используют только своё семейство, 24 раздела и тип `feature`.
+
+Для отдельного плана можно потребовать независимое ревью и ручную приёмку через `--composition '{"review":{"stage":"required","independent":true},"acceptance":{"manual":"required"}}'`. Нужны [доверенные свидетельства](coordination.md#доверие-и-восстановление). Без них соответствующая проверка вернёт `UNKNOWN`.
+
+При подключении существующего проекта остановите запись в старых клиентах и проверьте перечень планов v2 до применения `enroll`. Зарегистрированные планы v2 продолжают работать по прежним правилам до явной миграции. Возврат старого Markdown после миграции не восстанавливает исключение в реестре.

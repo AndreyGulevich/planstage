@@ -76,6 +76,6 @@ export function resolveStrategy(settings: Data, trusted: Data, input: StrategyIn
 }
 
 export function policyFor(settings: Data, trusted: Data, plan: Pick<Plan, "schemaVersion" | "strategy">): Data {
-  if (plan.schemaVersion !== 2 || !validStrategy(plan.strategy, !(settings.workflow as Data)?.delivery)) reject("schema");
+  if (![2, 3].includes(plan.schemaVersion) || !validStrategy(plan.strategy, !(settings.workflow as Data)?.delivery)) reject("schema");
   return stageSettings(settings, resolveStrategy(settings, trusted, plan.strategy));
 }

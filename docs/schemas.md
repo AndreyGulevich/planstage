@@ -2,8 +2,7 @@
 
 [Русский](schemas.ru.md) · [Installation](../README.md#quick-start) · [Delivery options](plan-delivery.md)
 
-A schema defines section headings and which sections a plan must contain. Choose one schema for
-the whole project. Create a local schema to customize sections. To change only how stages ship,
+A schema defines section headings and which sections a plan must contain. Plans in v2 use the project schema. [Each managed v3 plan](#two-plans-in-one-project) can select its own schema. Create a local schema to customize sections. To change only how stages ship,
 for portable profiles configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.
 
 ## Choose a base
@@ -18,7 +17,7 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
 to `traceability` using real IDs from the plan.
 
-All profiles use `version: 2` for project configuration and `schemaVersion: 2` with `strategy` for plans. Keep the schema definition at version 1. [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
+Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion: 2` or `schemaVersion: 3`. Both formats store `strategy`. [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
 
 For [enterprise and its descendants](plan-delivery.md#enterprise), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
 
@@ -129,7 +128,7 @@ Leaving `rollback` empty as well produces `MISSING_SECTION` for that section.
 
 ## Change schemas in an existing project
 
-These steps cover portable schemas in projects with a manifest. Switching from `enterprise`
+These steps change the shared schema for portable v2 plans in projects with a manifest. To change one v3 plan, use [migrate-composition](coordination.md#доверие-и-восстановление). Switching from `enterprise`
 requires a separate migration because its directories and document format differ.
 
 1. Back up the settings, manifest and plans. Test the change in a separate checkout.
@@ -164,5 +163,73 @@ requires a separate migration because its directories and document format differ
 - Keep each local YAML file within 64 KiB. Avoid duplicate keys, YAML aliases and `<<` merges.
   If validation fails, inspect `file` and `field` in the output of `planstage schema validate ID --json`.
 - The schema file's `version` and the plan header's `schemaVersion` serve different purposes.
-  For every [delivery mode](plan-delivery.md), the CLI writes `schemaVersion: 2` and
-  `strategy` to the plan. The local schema file keeps `version: 1`.
+  The local schema file keeps `version: 1` for both plan formats.
+
+## Two plans in one project
+
+In v3 the schema defines the base sections, the type adds required sections and the strategy sets how stages ship. These plans can share a catalog.
+
+| Plan | Schema and type | Delivery | Execution |
+| --- | --- | --- | --- |
+| Search | `strict` + `feature` | MR into `main` | Up to two independent stages at once, humans and agents |
+| Total | `standard` + `bugfix` | Commit on `main` | One stage at a time, one active agent |
+
+Start in a new Git project with an initial commit on `main` and the CLI installed. Creating the drafts runs locally. Verifying the MR later requires a GitLab provider.
+
+```sh
+planstage init --non-interactive --schema standard --provider local --branch main --agents none
+```
+
+Add both blocks at the top level of `.planstage/config.yaml`. The project allows two delivery modes. The `team` preset selects one.
+
+```yaml
+planDelivery:
+  allowed: [direct-commit, direct-mr]
+  epicMerge: [none]
+composition:
+  projectId: shop
+  actors: {alice: human, bot: agent}
+  allowed:
+    schemas: [standard, strict]
+    types: [feature, bugfix]
+  maxParallel: 2
+  defaults:
+    execution: {mode: sequential}
+  presets:
+    team:
+      schema: strict
+      type: feature
+      execution: {mode: parallel, maxParallel: 2}
+      actors: {mode: mixed}
+      strategy: {delivery: mr, target: main}
+```
+
+Review the first response and replace `<digest>` with its `digest` value. Use `declared` in a trusted local environment. It accepts a name without verifying identity.
+
+```sh
+planstage enroll --project shop --mode declared --actor alice --dry-run --json
+planstage enroll --project shop --mode declared --actor alice --operation-id join-1 --digest '<digest>' --json
+
+planstage create --name Search --slug search --issue SHOP-1 --base main \
+  --actor alice --operation-id search-1 --preset team --json
+planstage create --name Total --slug total --issue SHOP-2 --base main \
+  --actor alice --operation-id total-1 --schema standard --type bugfix \
+  --composition '{"actors":{"mode":"agent"},"strategy":{"delivery":"commit","target":"main"}}' --json
+planstage list --json
+```
+
+Compare `schema`, `type`, `strategy` and `composition.execution` in the `list` output. Open the files named by `path`. Search includes traceability. Total includes reproduction, root cause and regression sections.
+
+Both plans are drafts. Before the first assignment, fill the required sections and specify paths for parallel stages. At creation you can supply `--sections` and `--stage-files '{"ST-01":["src/search.ts"],"ST-02":["tests/search.ts"]}'`. For an existing plan preview and apply `migrate-composition` to change stage paths. Then [publish the basis and assign a stage](coordination.md#управляемые-планы-v3).
+
+### How settings resolve
+
+1. PlanStage applies `composition.defaults`, then one `--preset`, then explicit fields from `--schema`, `--type` and `--composition`. Specify each field only once across flags and JSON.
+2. The schema, project and trusted source restrict the choices. Use `composition.allowed` for permitted values, `composition.required` for mandatory checks and `composition.maxParallel` for the per-plan cap. Sequential execution always allows one stage. `planDelivery.allowed` governs delivery modes and `git.target` sets the final branch.
+3. Plans store resolved values and a SHA-256 digest of the definitions. Editing a preset affects new plans. If definitions change, inspect the differences and explicitly update affected plans with `migrate-composition`. When tightening policy, check that saved settings still qualify.
+
+Portable projects can mix `lightweight`, `standard`, `strict` and their permitted descendants. Built-in types are `feature`, `bugfix`, `migration`, `refactoring` and `research`. Enterprise projects stay within the enterprise family with 24 sections and type `feature`.
+
+To require independent stage review and manual acceptance for one plan, use `--composition '{"review":{"stage":"required","independent":true},"acceptance":{"manual":"required"}}'`. The corresponding check returns `UNKNOWN` without [trusted attestations](coordination.md#доверие-и-восстановление).
+
+When enrolling an existing project, stop writes from older clients and check the v2 inventory before applying `enroll`. Registered v2 plans retain their workflow until explicitly migrated. Restoring old Markdown after migration cannot restore a registry exemption.

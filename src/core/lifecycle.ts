@@ -13,6 +13,7 @@ export type Project = Storage & {
   profile?: { id: string; family?: string };
   policy(plan: Pick<Plan, "schemaVersion" | "strategy">): import("../schemas/registry.js").Data;
   parse?(text: string): ParseResult;
+  resolveDocument?(text:string): ReturnType<typeof import("../application/document.js").resolveDocument>;
   format: FormatOptions; branch?: string; stage?: string; local?: object;
   portable?: { profile: { id: string }; policy(plan: Plan): import("../schemas/registry.js").Data; parse(text: string): ParseResult };
 };
@@ -56,7 +57,10 @@ export function changeStatus(project: Project, record: ReturnType<typeof planRec
   if (!record.feature || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(record.id ?? "")) throw Error("Сначала проверьте формат и ID");
   if (typeof reason !== "string" || empty(reason) || /[\r\n\0]/.test(reason)) throw Error("Нужно основание в одну строку");
   const portable = project.portable;
-  assertFormat(text, project.format, portable?.profile.id);
+  if (project.resolveDocument && portable) {
+    const {parsed} = project.resolveDocument(text);
+    if (!parsed.plan || parsed.plan.schemaVersion===3 && parsed.diagnostics.length) throw Error("Проверьте документ");
+  } else assertFormat(text, project.format, portable?.profile.id);
   const nodes = fromMarkdown(text).children;
   const header = /^(- \*\*(?:Статус|Состояние работы|Status):\*\*[ \t]*\x60?)([a-z]+)\b/;
   const fields = nodes.flatMap(n => n.type === "list" ? n.children : [])
