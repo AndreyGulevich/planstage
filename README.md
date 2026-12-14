@@ -272,6 +272,22 @@ npm pack --dry-run
 
 The tests install the packed CLI in temporary Git projects. They do not need a GitHub or GitLab account. The historical preview upgrade matrix requires separate private fixtures.
 
+### npm release
+
+Prepare the version in the package manifests, pinned examples, READMEs and changelog. Build the archive for review.
+
+```sh
+npm run release
+```
+
+The command reinstalls dependencies, rebuilds `dist`, runs the tests, saves the archive in the checkout and prints its SHA-256. When ready to publish to the public npm registry, run the following command.
+
+```sh
+npm run release -- --publish
+```
+
+Before publishing, it repeats the checks and compares the SHA-256 with any existing archive of the same version. npm handles authentication.
+
 ## License
 
 [MIT](https://github.com/Krivega/planstage/blob/main/LICENSE)
