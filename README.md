@@ -1,20 +1,36 @@
 # PlanStage
 
-**Build a plan in your browser. Keep it with your code in Git.**
+**Write a detailed technical spec and implementation plan that coding agents can follow autonomously.**
 
-Split a task into stages and use the graph to see what can run in parallel. For example, agree on a search contract first. Then a developer can build the API while a coding agent builds the interface.
+Use PlanStage to describe the starting conditions, actions and expected outcome for each scenario. Cover edge cases, failures and constraints. Map each requirement to an implementation stage and an acceptance check. The spec and plan live in Markdown alongside your code.
 
-Preview the Markdown plan and proposed file changes before saving. When you return, PlanStage shows who owns each stage and which checks have passed.
+Decide which stages agents can run in parallel, which files they can change and when you need to review their work. Define acceptance criteria up front so you can verify the outcome regardless of which agent wrote the code.
 
 [Quick start](#quick-start) · [Web UI](#plan-builder-for-v4) · [Schemas](#project-schema) · [Parallel work](#parallel-work) · [Resume work](#resume-and-close) · [Acceptance](#acceptance-and-completion) · [Русский](README.ru.md)
+
+![The author defines requirements and an implementation plan in Git. Coding agents carry out the stages. Each requirement maps to a stage and an acceptance check.](assets/planstage.svg)
+
+## How to make outcomes predictable
+
+Suppose you ask two agents to add catalog search. Agree on the API contract first. One agent can then implement the API while the other builds the interface. Specify how the interface should distinguish an empty result from a timeout.
+
+![Catalog search checks. Show matching products for a successful search, “No results” for an empty response and a Retry button after a timeout.](assets/planstage-benefits.svg)
+
+For example, requirement `FR-01` says users can retry a search after a timeout. It belongs to the interface stage, `ST-03`. Check `CHECK-01` simulates a timeout, clicks Retry and verifies that the application sends the same query again.
+
+**Deterministic acceptance** means that the same plan revision, project state and evidence lead to the same decision under the same rules. Agents may write different code. If PlanStage cannot verify a required check, it will not count it as passed.
+
+## Handing a plan to an agent
+
+Give the agent the plan ID in your shared project. It can find an available stage, retrieve its requirements and checks, and resume work in a new session. Each plan can have its own assignment rules, parallelism limit, review requirements and delivery method.
+
+## Plan builder for v4
 
 ![Illustration of the local Web UI. The API and interface stages depend on the same contract. Switch between the graph and YAML. The actual controls are in Russian.](assets/planstage-ui.svg)
 
 The Web UI is currently in Russian. The illustration shows translated labels. [Install PlanStage](#quick-start) with Node.js 22.12 or later, Git and npm.
 
 [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
-
-## Plan builder for v4
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
@@ -25,14 +41,6 @@ Run `planstage ui` from the configured project root. Open the single-use link pr
 In the terminal, use `planstage create --interactive` for the wizard and `planstage catalog --json` to list schemas and presets. Automate the same preview with `planstage builder preview --json < input.json` or `api.builder.preview(input)`.
 
 **To write v4 plans**, enroll the project and [upgrade to registry protocol 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Start with `planstage migration-report --json`. Existing v2 and v3 plans retain their rules until you migrate them separately.
-
-![Teams and coding agents share a Markdown plan in Git. Build it in a browser, in the terminal or with the JavaScript API.](assets/planstage.svg)
-
-## Bringing in a teammate or coding agent
-
-To pick up work in a new session, give a teammate or a coding agent the plan ID in your shared project. They can look up available stages, the files they need and the checks that will verify their work.
-
-![Preview the plan, assign stages and verify the result against a code revision and its check logs.](assets/planstage-benefits.svg)
 
 ## Stages and plan status
 

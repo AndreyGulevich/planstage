@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="508" viewBox="0 0 900 508" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">PlanStage · один план в Git</title>
-<desc id="desc">Команда и ИИ-агенты работают с одним планом в Markdown. Конструктор доступен в браузере, терминале и через JavaScript API.</desc>
+<title id="title">PlanStage · от ТЗ до приёмки</title>
+<desc id="desc">Автор задаёт требования и план реализации в Git. ИИ-агенты выполняют этапы. Для каждого требования указаны этап и проверка, по которой принимают результат.</desc>
 <defs>
   <radialGradient id="sky" cx="47%" cy="0%" r="98%">
     <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
@@ -40,29 +40,29 @@
 <path d="M-8 -9a8 8 0 1 0 16 0a8 8 0 1 0 -16 0M-16 16v-3q0 -9 16 -9t16 9v3" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
 <rect x="55" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
-<text x="177" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Разработчик</text>
+<text x="177" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Автор ТЗ</text>
 <circle cx="177" cy="276" r="36" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
 <g transform="translate(177 276) scale(1.12)">
 <path d="M0 -10v-7m-2 -1h4M-13 -10h26q4 0 4 5v15q0 5 -5 5h-24q-5 0 -5 -5v-15q0 -5 4 -5M-6 0v5M6 0v5M-21 -1v6M21 -1v6" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
 </g>
-<text x="177" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">ИИ-агент</text>
+<text x="177" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">ИИ-агенты</text>
 <circle cx="723" cy="78" r="36" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
 <g transform="translate(723 78) scale(1.12)">
 <path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
 </g>
 <rect x="601" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
-<text x="723" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Код в Git</text>
+<text x="723" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Этапы в Git</text>
 <circle cx="723" cy="276" r="36" fill="#16223e" stroke="#ffca79" stroke-width="2"/>
 <g transform="translate(723 276) scale(1.12)">
 <path d="M-17 -4a13 13 0 1 0 26 0a13 13 0 1 0 -26 0M6 6l12 12M-10 -4l4 4 8 -8" fill="none" stroke="#ffca79" stroke-width="3.2"/>
 </g>
-<text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Ревью и CI</text>
+<text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Ревью и приёмка</text>
 <text x="450" y="325" text-anchor="middle" font-size="44" font-weight="700" fill="#f5f7ff">PlanStage</text>
-<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">Markdown в Git</text>
+<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">ТЗ и план в Git</text>
 <rect x="34" y="400" width="832" height="79" rx="16" fill="#101d37" stroke="#414678" stroke-width="1.5"/>
-<text x="166" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#c3aaff">Web UI</text>
-<text x="447" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#79c7ff">CLI</text>
-<text x="725" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#62efd2">JavaScript API</text>
-<path d="M299 419v41M590 419v41" stroke="#424968" stroke-width="2" fill="none"/>
+<text x="166" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#c3aaff">Требование</text>
+<text x="447" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#79c7ff">Этап</text>
+<text x="725" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#62efd2">Проверка</text>
+<path d="M266 440h66m-10 -10 10 10 -10 10M557 440h66m-10 -10 10 10 -10 10" stroke="#93aad7" stroke-width="3" fill="none"/>
 </g>
 </svg>
