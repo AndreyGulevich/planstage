@@ -20,6 +20,8 @@ const help = [
   "planstage create --interactive",
   "planstage catalog | migration-report | builder preview|create|previewPreset|savePreset < input.json",
   "planstage ui",
+  "planstage ui --codex",
+  "planstage codex check REQUEST_ID --json",
   ...planHelp,
   ...managedHelp,
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
@@ -66,12 +68,17 @@ const proof = command === "acceptance" || command === "delivery" || command === 
 const audit = command === "doctor" || command === "check";
 const managed = managedCommand(process.cwd(), command, args.slice(1));
 const wizard = ["catalog","builder","migration-report"].includes(command) || command==="create" && args.includes("--interactive");
-if (command==="ui" && args.length===1 && !json) {
-  const ui=await (await import("../dist/cli/ui.mjs")).startUI(process.cwd());
+if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==="--codex"))) {
+  const root = process.cwd();
+  const desktop = args.length===2 ? (await import("../dist/providers/codex-desktop.mjs")).desktop(root) : undefined;
+  const ui = await (await import("../dist/cli/ui.mjs")).startUI(root, { desktop });
+  process.once("SIGINT", ui.close);
+  process.once("SIGTERM", ui.close);
   console.log("PlanStage · "+ui.url+"\nДля остановки нажмите Ctrl+C");
-} else if (wizard || managed || planCommand(command)) {
+} else if (command==="codex" || wizard || managed || planCommand(command)) {
   try {
-    const result = wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) : await (managed ? runManaged : runPlan)(process.cwd(), command, args.slice(1));
+    const result = command==="codex" ? await (await import("../dist/cli/codex.mjs")).checkCodex(process.cwd(),args.slice(1),json) :
+      wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) : await (managed ? runManaged : runPlan)(process.cwd(), command, args.slice(1));
     console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));
     if (["READY","BLOCKED","UNKNOWN"].includes(result.status))
       process.exitCode = {READY:0,BLOCKED:1,UNKNOWN:2}[result.status];

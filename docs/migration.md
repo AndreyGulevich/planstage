@@ -1,4 +1,4 @@
-# Upgrading to PlanStage 0.10.1
+# Upgrading to PlanStage 0.11.0-codex.1
 
 **Breaking change for 0.6.1.** Read [From 0.6.1](#from-061) before running any updates. Keep the old executable available until verification is complete.
 
@@ -10,16 +10,16 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the CLI separately
 
-Install PlanStage in a temporary tool directory and select its executable explicitly. If you are testing a local build, use the absolute path to the [verified archive](../README.md#install-from-an-archive) in place of the npm version.
+For this local prerelease, set `ARCHIVE` to the absolute path of the [verified archive](../README.md#install-from-an-archive). Install PlanStage in a temporary tool directory and select its executable explicitly.
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.10.1
+npm install --prefix "$TOOLS" --ignore-scripts --omit=peer "$ARCHIVE"
 PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Confirm that the version is `0.10.1`. In the same shell, run the following commands
+Confirm that the version is `0.11.0-codex.1`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Before enrollment
@@ -42,7 +42,7 @@ and clone bindings with your backup. Restoring Markdown alone cannot undo a migr
 
 ## Catalog migration
 
-Before optional [v3 enrollment](coordination.md), PlanStage 0.10.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+Before optional [v3 enrollment](coordination.md), PlanStage 0.11.0-codex.1 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -191,7 +191,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.10.1 separately](#install-the-cli-separately) as `PF`.
+and [install 0.11.0-codex.1 separately](#install-the-cli-separately) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were

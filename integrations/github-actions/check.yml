@@ -27,7 +27,7 @@ jobs:
           APP: ${{ vars.PLANSTAGE_APP_ID }}
           CHECK_NAME: ${{ vars.PLANSTAGE_CHECK_NAME }}
         run: |
-          test "$(planstage --version)" = "0.10.1"
+          test "$(planstage --version)" = "0.11.0-codex.1"
           planstage ci --provider github --project "https://github.com/$GITHUB_REPOSITORY" \
             --number "$PR" --target "$TARGET" --base "$BASE" --head "$HEAD_SHA" \
             --reviewer "$REVIEWER" --app "$APP" --check "$CHECK_NAME" --json

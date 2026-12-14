@@ -9,12 +9,19 @@ const secret = () => randomBytes(32).toString("hex");
 const assets = new Map([
   ["/", "text/html"],
   ["/stages.mjs", "text/javascript"],
+  ["/codex.js", "text/javascript"],
   ["/workspace.js", "text/javascript"],
   ["/app.js", "text/javascript"],
   ["/style.css", "text/css"],
 ]);
 const actions = new Set(["catalog", "sections", "preview", "create", "previewPreset", "savePreset"]);
-export async function startUI(root) {
+/**
+ * @param {string} root
+ * @param {{ desktop?: import("../application/codex-types.js").Desktop }} [options]
+ */
+export async function startUI(root, options = {}) {
+  const { desktop } = options;
+  const codex = desktop && (await import("./codex.mjs")).codexRoutes(root, desktop);
   let key = secret(),
     token,
     host;
@@ -60,8 +67,9 @@ export async function startUI(root) {
         if (!key || input.key !== key) return send(403, {});
         key = null;
         token = secret();
-        return send(200, { token });
+        return send(200, codex ? { token, codex: true } : { token });
       }
+      if (codex && action.startsWith("codex")) return await codex.route(action, input, send);
       if (action === "migration") return send(200, await migrationReport(root));
       if (["overview", "detail", "work"].includes(action)) {
         const fields = { overview: [], detail: ["id"], work: ["actor"] }[action];
@@ -90,6 +98,7 @@ export async function startUI(root) {
       token = null;
       server.close();
       server.closeAllConnections();
+      codex?.close();
     },
   };
 }

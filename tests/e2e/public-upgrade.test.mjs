@@ -191,7 +191,7 @@ test("Откат восстанавливает прежние настройк�
 });
 
 const archive060=process.env.PLANSTAGE_060_ARCHIVE;
-test("Обновление установленного PlanStage 0.6.0 до 0.10.1",
+test("Обновление установленного PlanStage 0.6.0 до 0.11.0-codex.1",
   {skip:!archive060 && !process.env.PLANSTAGE_ACCEPT_UPGRADE},()=>{
     assert.ok(archive060,"Нужен закреплённый архив PLANSTAGE_060_ARCHIVE");
     assert.equal(hash(readFileSync(archive060)),"91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44");
@@ -203,7 +203,7 @@ test("Обновление установленного PlanStage 0.6.0 до 0.1
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),"0.6.0");
-    assert.equal(version(bin),"0.10.1");
+    assert.equal(version(bin),"0.11.0-codex.1");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     previous("init","--non-interactive","--schema","standard","--agents","codex");
@@ -243,8 +243,8 @@ test("Обновление установленного PlanStage 0.6.0 до 0.1
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.10.1");
-      checkManifest("0.10.1");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.11.0-codex.1");
+      checkManifest("0.11.0-codex.1");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -277,4 +277,59 @@ test("Установленный CLI проверяет переход и сох
     assert.deepEqual(result.transitions.map(plan=>plan.scope),["clients","sdk"]);
     assert.match(run(2,mr+1,digest).errors[0].message,/разрешение/);
     assert.match(run(2,mr,"0".repeat(64)).errors[0].message,/архив/);
+  });
+
+const archive0100 = process.env.PLANSTAGE_0100_ARCHIVE;
+test("Чтение и откат к 0.10.0 сохраняют SHA-256 документов и версию реестра",
+  { skip: !archive0100 }, async () => {
+    const { connect, draft, request, ready } = await import("../helpers/managed.mjs");
+    // Локальный архив из 497572f. Сверяем до установки и исполнения.
+    assert.equal(hash(readFileSync(archive0100)), "dc8b513352d152bfa2caedd31700498d10116cd028ad48b89ffe0f231a17561c");
+    const dir = join(temp, "previous-0100");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "package.json"), '{"private":true}');
+    execFileSync("npm", ["install", "--offline", "--no-audit", "--no-fund", "--ignore-scripts",
+      "--omit=peer", resolve(archive0100)], { cwd: dir });
+    const pkg = join(dir, "node_modules/planstage");
+    const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
+    const candidate = await installed();
+    assert.equal(old.version, "0.10.0");
+    assert.equal(candidate.version, "0.11.0-codex.1");
+    const { cwd: root, run } = emptyProject();
+    const previous = (...args) => JSON.parse(execFileSync(process.execPath,
+      [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));
+    previous("init", "--non-interactive", "--schema", "strict", "--provider", "local", "--agents", "none");
+    const path = join(root, ".planstage/config.yaml");
+    writeFileSync(path, readFileSync(path, "utf8") + `
+composition:
+  projectId: repo
+  actors: {alice: agent}
+  presets:
+    batch:
+      execution: {mode: parallel, maxParallel: 2}
+`);
+    const m = old.createPlanStage({ root }).managed;
+    await connect(m);
+    const input = await draft(m);
+    ready(await m.publishBasis(request(input)));
+    const original = hashes(root);
+    const registry = old.localRegistry(root, "repo");
+    const { version } = await registry.read("repo");
+    assert.ok(version > 0);
+    const baseline = previous("list");
+    const detail = api => api.createPlanStage({ root }).workspace.detail(input.plan);
+    const card = await detail(old);
+    assert.equal(card.id, input.plan);
+    assert.equal(card.revision, input.revision);
+    assert.ok(card.stages.length > 0);
+    assert.equal(card.partial, false);
+    assert.deepEqual(run(["list"]), baseline);
+    run(["update", "--dry-run"]);
+    assert.deepEqual(await detail(candidate), card);
+    assert.deepEqual(hashes(root), original);
+    assert.equal((await candidate.localRegistry(root, "repo").read("repo")).version, version);
+    assert.deepEqual(previous("list"), baseline);
+    assert.deepEqual(await detail(old), card);
+    assert.deepEqual(hashes(root), original);
+    assert.equal((await registry.read("repo")).version, version);
   });

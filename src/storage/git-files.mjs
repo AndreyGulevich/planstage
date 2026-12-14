@@ -73,13 +73,13 @@ export function loadSlot({identity:{common},file,anchor,seal}) {
   return value;
 }
 
-function durable(path, text) {
+export function durable(path, text) {
   const fd = openSync(path,"wx",0o600);
   try { writeFileSync(fd,text); fsyncSync(fd); }
   finally { closeSync(fd); }
 }
 
-function syncDirectory(path) {
+export function syncDirectory(path) {
   if (process.platform === "win32") return;
   const fd = openSync(path,"r");
   try { fsyncSync(fd); }
@@ -88,7 +88,7 @@ function syncDirectory(path) {
 
 // Публикуем каталог с уникальным именем владельца внутри. После аварии
 // удаляется только имя заведомо завершившегося процесса на этой машине.
-function claim(directory) {
+export function claim(directory, {atomicRelease = false} = {}) {
   const lock = safe(directory,"lock"), host = hash(hostname());
   const token = host+"-"+process.pid+"-"+randomUUID();
   const temp = join(directory,".lock-"+randomUUID());
@@ -104,13 +104,26 @@ function claim(directory) {
       if (!match || match[1] !== host) throw e;
       try { process.kill(Number(match[2]),0); throw e; }
       catch (reason) { if (reason.code !== "ESRCH") throw e; }
-      unlinkSync(safe(lock,names[0]));
+      if (atomicRelease) {
+        // После проверки PID повторно сверяем имя. Если второй процесс тоже
+        // обнаружил этого владельца, непустой каталог с его именем не даст
+        // запоздавшему rename заменить блокировку нового владельца.
+        if (!stat(safe(lock,names[0]))?.isFile() || readdirSync(lock).length !== 1) throw e;
+        renameSync(lock,safe(directory,".abandoned-"+names[0]));
+      } else unlinkSync(safe(lock,names[0]));
       renameSync(temp,lock);
     }
   } finally {
     if (stat(owner)) unlinkSync(owner);
     if (stat(temp)) rmdirSync(temp);
   }
+  if (atomicRelease) return () => {
+    if (!stat(safe(lock,token))?.isFile() || readdirSync(lock).length !== 1) throw Error("UNKNOWN");
+    // Удаляем файл только из собственного каталога, уже вне пути lock.
+    renameSync(lock,temp);
+    unlinkSync(owner);
+    rmdirSync(temp);
+  };
   return () => {
     unlinkSync(safe(directory,"lock/"+token));
     try { rmdirSync(lock); } catch (e) { if (e.code !== "ENOTEMPTY") throw e; }

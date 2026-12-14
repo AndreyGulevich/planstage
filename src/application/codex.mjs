@@ -1,0 +1,586 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readBinding } from "../storage/git-registry.js";
+import { links, ownerAlive, reserve, resolveLink } from "../storage/codex-links.mjs";
+import { access, historyAccess, sensitive } from "./codex-access.mjs";
+import { isPending, observation } from "./codex-observe.mjs";
+import { blocked, environment, hash, unknown } from "./enroll.mjs";
+
+// Все экземпляры сервиса в процессе должны отличать незавершённый вызов
+// от уже вернувшего ошибку при записи. Чужого владельца считаем занятым.
+const ended = new Map();
+const activeOwner = (r) => ownerAlive(r) && !(r.ownerPid === process.pid && ended.has(r.clientUserMessageId));
+const now = () => new Date().toISOString();
+const ready = (value) => ({ status: "READY", value });
+const sending = ["sending", "queued", "accepted", "running"];
+const last = (r) => (r.phase === "unknown" ? r.lastPhase : r.phase);
+const record = (j, id) => j.requests.find((r) => r.requestId === id);
+const chat = (j, id) => j.links.find((l) => l.linkId === id);
+const validHash = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const uuid = (value) => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
+const intentNeedsConfirmation = (link, { intent, mode }) =>
+  mode === "single" && !!link?.threadId && link.threadIntent !== intent;
+function requireMatch(ok) {
+  if (!ok) throw Error("CONFLICT");
+}
+function view({ requestId, linkId, phase, updatedAt, stale, reason }) {
+  return { requestId, linkId, phase, updatedAt, stale: !!stale, ...(reason && { reason }) };
+}
+function conditions({
+  revision,
+  head,
+  contentDigest,
+  eligibilityDigest,
+  basis,
+  registryVersion,
+  assignmentVersion,
+}) {
+  return { revision, head, contentDigest, eligibilityDigest, basis, registryVersion, assignmentVersion };
+}
+function targetOf({ plan, actor, mode }, { intent, stage }) {
+  return { plan, actor, mode, intent, stage };
+}
+function claimInput({ plan, actor }, { stage, revision, claimOperationId, registryVersion }) {
+  return { plan, actor, stage, revision, operationId: claimOperationId, expectedRegistryVersion: registryVersion };
+}
+function claimed(input, result) {
+  return (
+    result?.status === "READY" &&
+    result.kind === "claim" &&
+    result.operationId === input.operationId &&
+    result.inputDigest === hash({ kind: "claim", input }) &&
+    result.version === input.expectedRegistryVersion + 1 &&
+    result.localRevision === input.revision &&
+    Number.isSafeInteger(result.assignmentVersion) &&
+    result.assignmentVersion > 0
+  );
+}
+function matches(r, a) {
+  return !a.claim && hash(conditions(r)) === hash(conditions(a));
+}
+function owns(r, result, a) {
+  return (
+    !a.claim &&
+    a.contentDigest === r.contentDigest &&
+    a.revision === r.revision &&
+    a.registryVersion === result.version &&
+    a.assignmentVersion === result.assignmentVersion
+  );
+}
+function remember(map, id, value) {
+  if (map.size >= 128) map.delete(map.keys().next().value);
+  map.set(id, { ...value, expires: Date.now() + 300000 });
+}
+function selection(j, scope, target, requestId, a, canConfirmIntent) {
+  const link = resolveLink(j, scope, target);
+  if (link) {
+    for (const r of j.requests.filter((r) => r.linkId === link.linkId)) {
+      if (r.lastPhase === "creating" && !link.threadId) return blocked("NEW_CHAT_REQUIRED");
+      if (
+        r.assignmentVersion &&
+        a.history?.some((h) => h.stage === r.stage && h.version > r.assignmentVersion && h.to !== target.actor)
+      )
+        return blocked("NEW_CHAT_REQUIRED");
+    }
+  }
+  if (intentNeedsConfirmation(link, target) && !canConfirmIntent) return blocked("CODEX_INTENT_UNCONFIRMED");
+  // Проверяем те же ограничения на копии, без сохранения резерва.
+  reserve(structuredClone(j), scope, target, { requestId });
+  return ready(hash({ requestId, target, scope, version: j.version, link, ...conditions(a) }));
+}
+
+function finish(r, phase, reason) {
+  if (phase === "unknown") r.lastPhase = last(r);
+  Object.assign(r, { phase, reason, updatedAt: now() });
+  delete r.ownerPid;
+  delete r.ownerHost;
+}
+
+async function safe(action) {
+  try {
+    return await action();
+  } catch (error) {
+    return error.message === "CONFLICT" ? blocked("CONFLICT") : unknown("CODEX_UNAVAILABLE");
+  }
+}
+
+/** @param {{desktop?:import("./codex-types.js").Desktop} & Record<string,any>} base
+ * @returns {import("./codex-types.js").Codex} */
+export function codex(base, api) {
+  const { root, desktop } = base,
+    previews = new Map(),
+    decisions = new Map();
+  const command = desktop?.checkCommand;
+  const checkCommand =
+    typeof command === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(command) ? command : undefined;
+  const admission = (target, requestId) => access(base, api, target, requestId, checkCommand);
+  const canConfirmIntent = () => typeof desktop?.confirmIntent === "function";
+  async function probe() {
+    try {
+      const p = await desktop?.probe();
+      const canOpen = p?.canOpen === true && validHash(p.profileHash);
+      const reasons = p?.reasons.filter((s) => /^CODEX_[A-Z_]+$/.test(s)) ?? ["CODEX_DISABLED"];
+      if (canOpen && p.canImplement && !checkCommand) reasons.push("CODEX_CHECK_UNAVAILABLE");
+      return {
+        canOpen,
+        profileHash: p?.profileHash,
+        canDiscuss: canOpen && p.canDiscuss === true,
+        canImplement: canOpen && p.canImplement === true && !!checkCommand,
+        reasons,
+      };
+    } catch {
+      return { canOpen: false, canDiscuss: false, canImplement: false, reasons: ["CODEX_UNAVAILABLE"] };
+    }
+  }
+  const enabled = (p, t) => (t.intent === "implement" ? p.canImplement : p.canDiscuss);
+  const storeFor = (p) => links(root, p.profileHash, readBinding(root));
+  async function verify(p, store, target) {
+    const current = await probe();
+    requireMatch(
+      current.profileHash === p.profileHash &&
+        (!target || enabled(current, target)) &&
+        storeFor(current).scope === store.scope,
+    );
+    return current;
+  }
+  async function preview(input) {
+    const target = structuredClone(input),
+      requestId = randomUUID(),
+      p = await probe();
+    if (target.intent === "implement" && p.reasons.includes("CODEX_CHECK_UNAVAILABLE"))
+      return blocked("CODEX_CHECK_UNAVAILABLE");
+    const result = await admission(target, requestId);
+    if (result.status !== "READY") return result;
+    const a = result.value,
+      { revision, text, claim, branch, head } = a;
+    const copyOnly = !enabled(p, target);
+    if (copyOnly && (target.intent !== "discuss" || target.linkId)) return blocked("CODEX_UNAVAILABLE");
+    const store = !copyOnly && links(root, p.profileHash, a.binding);
+    const digest = copyOnly
+      ? ready(hash({ target, requestId, text }))
+      : selection(store.read(), store.scope, target, requestId, a, canConfirmIntent());
+    if (digest.status !== "READY") return digest;
+    if (!copyOnly) remember(previews, requestId, { target: structuredClone(target), scope: store.scope, digest: digest.value });
+    return ready({ requestId, digest: digest.value, revision, text, claim, copyOnly, branch, head, target });
+  }
+
+  async function lookup(input) {
+    const env = environment(base);
+    const result = await env.registry.lookup(env.project, input.operationId);
+    env.guard();
+    return { outcome: result, external: env.binding.external };
+  }
+
+  async function authorize(p, store, j, link) {
+    const group = j.groups.find((g) => g.groupId === link?.groupId && g.scope === store.scope);
+    if (!group) return blocked("NOT_FOUND");
+    const result = await historyAccess(base, api, group.plan, group.actor);
+    if (result.status !== "READY") return result;
+    requireMatch(links(root, p.profileHash, result.value.binding).scope === store.scope);
+    return ready({ group, guard: result.value.guard });
+  }
+
+  async function readThread(id) {
+    const thread = await desktop.read(id);
+    requireMatch(id && thread.id === id && realpathSync(thread.cwd) === realpathSync(root));
+    return thread;
+  }
+
+  async function open(id) {
+    const p = await probe();
+    if (!p.canOpen) return blocked("CODEX_UNAVAILABLE");
+    const store = storeFor(p),
+      j = store.read(),
+      link = chat(j, id);
+    const allowed = await authorize(p, store, j, link);
+    if (allowed.status !== "READY") return allowed;
+    if (!link.threadId) return blocked("NO_CHAT");
+    await readThread(link.threadId);
+    requireMatch((await verify(p, store)).canOpen);
+    const fresh = await authorize(p, store, j, link);
+    if (fresh.status !== "READY") return fresh;
+    await allowed.value.guard();
+    requireMatch(chat(store.read(), id)?.threadId === link.threadId);
+    await desktop.open(link.threadId);
+    return ready({ opened: true });
+  }
+
+  async function reconcile({ plan, actor, requestId }) {
+    if (!uuid(requestId)) return blocked("INVALID_TARGET");
+    const p = await probe();
+    if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
+    const allowed = await historyAccess(base, api, plan, actor);
+    if (allowed.status !== "READY") return allowed;
+    const store = links(root, p.profileHash, allowed.value.binding);
+    await verify(p, store);
+    await allowed.value.guard();
+    const journal = store.read();
+    const existing = record(journal, requestId);
+    if (existing) {
+      const { groupId } = chat(journal, existing.linkId);
+      requireMatch(journal.groups.some((g) =>
+        g.groupId === groupId && g.scope === store.scope && g.plan === plan && g.actor === actor));
+    } else {
+      const saved = previews.get(requestId);
+      requireMatch(!saved || (saved.scope === store.scope && saved.target.plan === plan && saved.target.actor === actor));
+      // send сверяет тот же просмотр непосредственно перед созданием записи журнала.
+      previews.delete(requestId);
+    }
+    return ready({ recorded: !!existing });
+  }
+
+  async function send({ requestId, digest }) {
+    const p = await probe();
+    if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
+    const store = storeFor(p),
+      j = store.read();
+    async function replay(snapshot) {
+      const existing = record(snapshot, requestId);
+      requireMatch(existing && existing.digest === digest);
+      const allowed = await authorize(p, store, snapshot, chat(snapshot, existing.linkId));
+      if (allowed.status !== "READY") return allowed;
+      await allowed.value.guard();
+      return ready(view(existing));
+    }
+    if (record(j, requestId)) return replay(j);
+    const saved = previews.get(requestId);
+    requireMatch(saved && saved.digest === digest && saved.expires > Date.now());
+    const { target } = saved;
+    if (!enabled(p, target)) return blocked("CODEX_UNAVAILABLE");
+    const result = await admission(target, requestId);
+    if (result.status !== "READY") return result;
+    const a = result.value;
+    const selected = selection(j, store.scope, target, requestId, a, canConfirmIntent());
+    if (selected.status !== "READY") return selected;
+    requireMatch(selected.value === digest);
+    await verify(p, store, target);
+    await a.guard();
+    let reserved;
+    try {
+      requireMatch(previews.get(requestId) === saved && saved.expires > Date.now());
+      reserved = store.change(j.version, (draft) => {
+        reserve(draft, store.scope, target, { requestId, digest, ...conditions(a) });
+      });
+    } catch (error) {
+      if (error.message === "CONFLICT") return replay(store.read());
+      throw error;
+    }
+    previews.delete(requestId);
+    const row = record(reserved, requestId);
+    // В случае длительной блокировки сохраняем подтверждение очереди
+    // до первой успешной сверки в любом экземпляре этого процесса.
+    const receipt = {};
+    try {
+      return await dispatch(p, store, target, row, a, receipt);
+    } catch (error) {
+      ended.set(row.clientUserMessageId, receipt);
+      throw error;
+    }
+  }
+
+  async function dispatch(p, store, target, r, a, receipt) {
+    const { requestId, linkId } = r;
+    let link = chat(store.read(), linkId);
+    function save(action) {
+      const j = store.read();
+      const updated = store.change(j.version, (draft) => {
+        const current = record(draft, requestId),
+          currentLink = chat(draft, linkId);
+        requireMatch(
+          hash(current) === hash(r) && currentLink.state === "current" && currentLink.threadId === link.threadId,
+        );
+        current.updatedAt = now();
+        action(current, currentLink);
+      });
+      r = record(updated, requestId);
+      link = chat(updated, linkId);
+    }
+    // Повторяем только локальную фиксацию результата. Перед каждым внешним
+    // действием запись намерения по-прежнему должна пройти с первого раза.
+    async function saveResult(action) {
+      for (const wait of [0, 10, 30, 80, 160]) {
+        if (wait) await delay(wait);
+        try {
+          return save(action);
+        } catch (error) {
+          if (!["CONFLICT", "UNKNOWN"].includes(error.message) || wait === 160) throw error;
+        }
+      }
+    }
+    async function done(phase, reason, details) {
+      await saveResult((row) => finish(Object.assign(row, details), phase, reason));
+      return ready(view(r));
+    }
+    try {
+      const switchIntent = intentNeedsConfirmation(link, target);
+      if (switchIntent) {
+        await verify(p, store, target);
+        await readThread(link.threadId);
+        if ((await desktop.confirmIntent?.(link.threadId, target.intent)) !== true)
+          return done("failed", "CODEX_INTENT_UNCONFIRMED");
+      }
+      if (a.claim) {
+        const input = claimInput(target, r);
+        await a.guard();
+        save((row) => (row.phase = "claiming"));
+        let result = await api.managed.claim(input).catch(() => null);
+        if (result?.status === "BLOCKED") return done("failed", "CLAIM_BLOCKED");
+        if (!claimed(input, result)) result = (await lookup(input)).outcome;
+        if (!claimed(input, result)) return done("unknown", "CLAIM_UNCERTAIN");
+        const after = await admission(target, requestId);
+        if (after.status !== "READY" || !owns(r, result, after.value)) return done("failed", "CLAIM_CHANGED");
+        a = after.value;
+        await saveResult((row) => Object.assign(row, conditions(a), { phase: "reserved" }));
+      }
+      if (!link.threadId) {
+        await verify(p, store, target);
+        await a.guard();
+        save((row) => (row.phase = "creating"));
+        const created = await desktop.create([target.plan, target.stage].filter(Boolean).join(" "), target.intent);
+        requireMatch(created.id && realpathSync(created.cwd) === realpathSync(root));
+        await saveResult((row, l) => {
+          Object.assign(l, { threadId: created.id, threadIntent: target.intent, updatedAt: now() });
+          row.phase = "opening";
+        });
+      } else save((row) => (row.phase = "opening"));
+      await readThread(link.threadId);
+      await verify(p, store, target);
+      await a.guard();
+      await desktop.open(link.threadId);
+      await readThread(link.threadId);
+      // Отказ в смене цели не меняет режим созданного чата. После подтверждённой
+      // смены или при неизвестном режиме проверяем каждое новое поручение.
+      if (switchIntent) {
+        if ((await desktop.confirmIntent?.(link.threadId, target.intent)) !== true)
+          return done("failed", "CODEX_INTENT_UNCONFIRMED");
+        if (link.threadIntent !== "mixed")
+          save((_, l) => Object.assign(l, { threadIntent: "mixed", updatedAt: now() }));
+      }
+      const { data: turns, nextCursor } = await desktop.turns(link.threadId);
+      requireMatch(Array.isArray(turns) && turns.length <= 50 &&
+        (turns.length ? uuid(turns[0]?.id) : nextCursor === null));
+      const previousTurnId = turns[0]?.id ?? null;
+      await verify(p, store, target);
+      const final = await admission(target, requestId);
+      if (final.status !== "READY" || !matches(r, final.value))
+        return done("failed", "ACCESS_CHANGED", { stale: true });
+      await final.value.guard();
+      save((row) => Object.assign(row, { phase: "sending", previousTurnId }));
+      const { queueId } = await desktop.enqueue(link.threadId, r.clientUserMessageId, final.value.text);
+      requireMatch(typeof queueId === "string" && /^[^\s\x00-\x1f]{1,512}$/u.test(queueId));
+      receipt.queueId = queueId;
+      return done("queued", undefined, receipt);
+    } catch {
+      if (r.phase === "sending") return done("unknown", "QUEUE_UNCERTAIN");
+      if (r.phase === "claiming") return done("unknown", "CLAIM_UNCERTAIN");
+      if (r.phase === "creating") return done("unknown", "POSSIBLE_EMPTY_CHAT");
+      return done("failed", a.assignmentVersion ? "ASSIGNED_NOT_SENT" : "NOT_SENT");
+    }
+  }
+
+  async function recoverClaim(group, r, result) {
+    const input = claimInput(group, r);
+    const { outcome, external } = await lookup(input);
+    // После остановки владельца локальная операция уже не может завершиться
+    // позже. У внешнего реестра пустой ответ не исключает отложенный claim.
+    if (outcome === null && external === false) return finish(r, "failed", "NOT_SENT");
+    if (!claimed(input, outcome)) return finish(r, "unknown", "CLAIM_UNCERTAIN");
+    if (result.status === "READY" && owns(r, outcome, result.value)) {
+      Object.assign(r, conditions(result.value));
+      finish(r, "failed", "ASSIGNED_NOT_SENT");
+    } else finish(r, "failed", "CLAIM_CHANGED");
+  }
+
+  async function inspect(requestId, { includeExcerpt = false, check = false, dismiss } = {}) {
+    const p = await probe();
+    if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
+    const store = storeFor(p),
+      j = store.read(),
+      r = record(j, requestId);
+    if (!r) return blocked("NOT_FOUND");
+    const link = chat(j, r.linkId);
+    const allowed = await authorize(p, store, j, link);
+    if (allowed.status !== "READY") return allowed;
+    const { group, guard } = allowed.value,
+      target = targetOf(group, r);
+    const active = activeOwner(r),
+      phase = last(r);
+    if (check && (r.intent !== "implement" || !p.canImplement || !sending.includes(r.phase)))
+      return blocked("NOT_ACTIVE");
+    const decision = decisions.get(requestId);
+    if (dismiss !== undefined)
+      requireMatch(
+        !active &&
+          decision &&
+          decision.digest === dismiss &&
+          decision.expires > Date.now() &&
+          decision.version === j.version &&
+          r.phase === "unknown",
+      );
+    if (active && !check) return ready(view(r));
+    const observe = sending.includes(phase) || (includeExcerpt && phase === "answered");
+    const receipt = r.phase === "sending" ? ended.get(r.clientUserMessageId) : undefined;
+    const seen =
+      observe &&
+      (await observation(
+        {
+          read: readThread,
+          queue: (...args) => desktop.queue(...args),
+          turns: (...args) => desktop.turns(...args),
+          items: (...args) => desktop.items(...args),
+        },
+        { ...r, ...receipt },
+        link,
+        includeExcerpt,
+      ));
+    const result = await admission(target, requestId);
+    const stale = result.status !== "READY" || !matches(r, result.value);
+    await verify(p, store, check ? target : undefined);
+    if (includeExcerpt && seen?.view?.excerpt) {
+      const fresh = await authorize(p, store, j, link);
+      if (fresh.status !== "READY") return fresh;
+    }
+    await guard();
+    if (check) {
+      if (stale || !seen.turnId || seen.view.phase !== "accepted") return blocked("NOT_ACTIVE");
+      await result.value.guard();
+      requireMatch(hash(record(store.read(), requestId)) === hash(r));
+      return ready({ plan: group.plan, stage: r.stage, revision: r.revision, actor: group.actor });
+    }
+    const next = { ...r, ...receipt, stale };
+    let canDismiss = false;
+    if (isPending(r.phase)) {
+      if (phase === "claiming") await recoverClaim(group, next, result);
+      else if (phase === "creating") {
+        finish(next, "unknown", "POSSIBLE_EMPTY_CHAT");
+        canDismiss = true;
+      } else if (observe) {
+        const { view: v, queueId, turnId } = seen;
+        if (queueId) next.queueId = queueId;
+        if (turnId || seen.partialTurnId) next.turnId = turnId ?? seen.partialTurnId;
+        if (turnId) next.turnVerified = true;
+        if (v.phase !== "unknown") {
+          finish(next, v.phase);
+          next.observedAt = next.updatedAt = v.updatedAt;
+        } else {
+          finish(next, "unknown", v.reason);
+          next.updatedAt = r.updatedAt;
+        }
+        canDismiss = v.phase === "unknown" && !next.turnId && !next.queueId;
+      } else finish(next, "failed", r.assignmentVersion ? "ASSIGNED_NOT_SENT" : "NOT_SENT");
+    }
+    if (dismiss !== undefined && canDismiss) finish(next, "dismissed");
+    // Другие чаты могли измениться за время наблюдения. Для обычного обновления
+    // сверяем запись под блокировкой, для снятия резерва ещё и версию журнала.
+    const latest = store.read();
+    const updated =
+      hash(next) === hash(r)
+        ? latest
+        : store.change(latest.version, (draft) => {
+            const current = record(draft, requestId);
+            requireMatch(hash(current) === hash(r) && !activeOwner(current));
+            if (dismiss !== undefined)
+              requireMatch(
+                current.phase === "unknown" &&
+                  decisions.get(requestId) === decision &&
+                  decision.version === draft.version &&
+                  decision.digest === dismiss &&
+                  decision.expires > Date.now(),
+              );
+            draft.requests[draft.requests.indexOf(current)] = next;
+          });
+    requireMatch(hash(record(updated, requestId)) === hash(next));
+    ended.delete(r.clientUserMessageId);
+    if (dismiss !== undefined) {
+      if (decisions.get(requestId) === decision) decisions.delete(requestId);
+      requireMatch(canDismiss);
+    }
+    const output = view(next);
+    const excerpt = seen?.view?.excerpt;
+    if (excerpt && !sensitive(excerpt)) {
+      const text = excerpt.toLowerCase();
+      const internal = [
+        p.profileHash, link.threadId, next.clientUserMessageId, next.claimOperationId,
+        next.queueId, next.turnId, next.previousTurnId, seen.queueId, seen.turnId, seen.partialTurnId,
+      ];
+      if (!internal.some((id) => id && text.includes(id.toLowerCase()))) output.excerpt = excerpt;
+    }
+    if (seen?.view?.reason) output.reason = seen.view.reason;
+    if (canDismiss && dismiss === undefined) {
+      output.dismissDigest = hash({ requestId, version: updated.version, nonce: randomUUID() });
+      remember(decisions, requestId, { digest: output.dismissDigest, version: updated.version });
+    }
+    return ready(output);
+  }
+
+  // Восстановление при первом чтении после запуска. Отправку не продолжаем.
+  const recovered = new Set();
+  async function recover(p, store, groups) {
+    const j = store.read();
+    const ids = new Set(
+      j.links
+        .filter((l) => groups.some((g) => g.groupId === l.groupId && g.scope === store.scope))
+        .map((l) => l.linkId),
+    );
+    for (const r of j.requests) {
+      if (ids.has(r.linkId) && isPending(r.phase) && !activeOwner(r) && !recovered.has(r.requestId)) {
+        const result = await safe(() => inspect(r.requestId));
+        if (result.status === "READY") recovered.add(r.requestId);
+      }
+    }
+    if (ids.size) await verify(p, store);
+  }
+
+  async function history(plan, actor) {
+    const p = await probe();
+    if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
+    const allowed = await historyAccess(base, api, plan, actor);
+    if (allowed.status !== "READY") return allowed;
+    const store = links(root, p.profileHash, allowed.value.binding);
+    const groups = store
+      .read()
+      .groups.filter((g) => g.scope === store.scope && g.plan === plan && g.actor === actor);
+    await recover(p, store, groups);
+    await allowed.value.guard();
+    const j = store.read();
+    return ready(
+      groups.map(({ mode, generation, groupId }) => ({
+        mode,
+        generation,
+        links: j.links
+          .filter((l) => l.groupId === groupId)
+          .map(({ linkId, role, stage, state, threadId }) => ({
+            linkId,
+            role,
+            stage,
+            state,
+            canOpen: p.canOpen && !!threadId,
+            requests: j.requests
+              .filter((r) => r.linkId === linkId)
+              .map((r) => ({ ...view(r), intent: r.intent, stage: r.stage, revision: r.revision })),
+          })),
+      })),
+    );
+  }
+
+  async function capabilities() {
+    const { profileHash, ...publicFields } = await probe();
+    if (validHash(profileHash)) {
+      const store = storeFor({ profileHash });
+      await recover({ profileHash }, store, store.read().groups);
+    }
+    return ready(publicFields);
+  }
+  return {
+    capabilities: () => safe(capabilities),
+    preview: (target) => safe(() => preview(target)),
+    send: (input) => safe(() => send(input)),
+    reconcile: (input) => safe(() => reconcile(input)),
+    open: (id) => safe(() => open(id)),
+    history: (plan, actor) => safe(() => history(plan, actor)),
+    refresh: (id, includeExcerpt = false) => safe(() => inspect(id, { includeExcerpt })),
+    check: (id) => safe(() => inspect(id, { check: true })),
+    dismiss: (input) => safe(() => inspect(input.requestId, { dismiss: input.digest ?? null })),
+  };
+}

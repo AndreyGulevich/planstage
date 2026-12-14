@@ -1008,3 +1008,43 @@ nav button {
     flex-wrap: wrap;
   }
 }
+.cx-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding-right: 20px;
+}
+.cx-row .plan-row { border: 0; }
+.cx-main {
+  background: #f3f1ff;
+  color: #5037b8;
+  border-color: #e6e1ff;
+}
+.cx-actions,.cx-request {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.cx-actions b { margin-right:auto; }
+.cx-panel .ws-form { box-shadow:none; padding: 12px 0; border:0; }
+.cx-content, .cx-body, .cx-body label {
+  display:grid;
+  min-width:0;
+  gap:10px;
+  overflow-wrap:anywhere;
+}
+.cx-body select { width:100%; min-width:0; }
+.cx-body p, .cx-content p { margin: 4px 0; }
+.cx-body .cx-check { display:flex; align-items:center; }
+.cx-chat { border-top:1px solid var(--line); padding-top:12px; }
+.cx-request { margin-top:8px; }
+.cx-request pre { background:#20223b; border-radius:10px; }
+dialog:has(.cx-body) { width:min(660px,94%); overflow-wrap:anywhere; }
+dialog:has(.cx-body) .modal-actions { flex-wrap:wrap; }
+@media (max-width:960px) {
+  .cx-row {grid-template-columns:minmax(0,1fr);padding:0;}
+  .cx-row .cx-actions {padding:0 14px 14px;}
+  dialog:has(.cx-body) {padding:18px;}
+}

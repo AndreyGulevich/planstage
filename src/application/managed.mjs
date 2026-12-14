@@ -1,3 +1,4 @@
+import {codex} from "./codex.mjs";
 import {workspace} from "./workspace.mjs";
 import {creationRestriction} from "./document.js";
 import {readSelector} from "../core/diagnostics.js";
@@ -13,7 +14,7 @@ import {marker,folder} from "../markdown/render.js";
 import {revision} from "../markdown/entities.mjs";
 import {upgrade,enroll,environment,hash,blocked,unknown,success,permission,classifyPlan,pending} from "./enroll.mjs";
 import {publishBasis,document,stageDigest,rules,describeBasis} from "./basis.mjs";
-import {assign,query,assignment,owns,stale,inspect} from "./assignments.mjs";
+import {assign,query,ownedStage,inspect} from "./assignments.mjs";
 import {writeManaged} from "./managed-write.mjs";
 import {checkTransition,verifiedResult,reviewBasis,managedAcceptance} from "./managed-transition.mjs";
 import {prepareEdit} from "./stage-edit.js";
@@ -99,11 +100,8 @@ async function prepareOne(env,kind,input,snap,lock) {
   const basis=state.bases[id];
   const assigned=state.assignments.filter(a=>a.plan===id);
   if (kind==="write" && stage) {
-    const owner=assignment(state,input);
-    if (!owns(owner,input) || stale(state,owner) || owner.localRevision!==doc.revision) return blocked("NOT_OWNER");
-    const eligibility=await inspect(env,{...input,action:"write"},snap,{replace:true,target:stage,coordinated:true});
-    const choice=eligibility.stages?.find(s=>s.stage===stage);
-    if (choice?.status!=="READY") return choice?{status:choice.status,reasons:choice.reasons}:eligibility;
+    const choice=await ownedStage(env,input,snap);
+    if (choice.status!=="READY") return {status:choice.status,reasons:choice.reasons};
     const change=await captureChanges(lock,()=>operation(api,kind,input));
     const text=afterText(change,doc.path);
     const updated=api.parse(text);
@@ -349,7 +347,7 @@ export function connectApi(base) {
     transition:(key,action,o)=>mutation("transition",key,{...o,action},()=>api.transition(key,action,o)),
     complete:(key,o)=>mutation("complete",key,o,()=>api.complete(key,o)),
   };
-  return {...connected,workspace:workspace(base,connected,guards=>({
+  return {...connected,codex:codex(base,connected),workspace:workspace(base,connected,guards=>({
     available:service(base,guards).available,
     legacy:plan=>selection(plan,{},true,guards),
   }))};

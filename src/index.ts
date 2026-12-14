@@ -77,7 +77,9 @@ export type WriteOptions = { revision: string; dryRun?: boolean } & (
   { section: string; entity?: never; id?: never } | { entity: string; id?: string; section?: never }
 ) & ({ input: unknown; file?: never } | { file: string; input?: never });
 
+export type * from "./application/codex-types.js";
 export interface PlanStageOptions {
+  desktop?: import("./application/codex-types.js").Desktop;
   root: string;
   config?: FormatOptions & Data;
   trusted?: Data;
@@ -104,8 +106,9 @@ export function createPlanStage(options: PlanStageOptions) {
   const settings=resolveProject(storage.root,options.config,options.trusted).config;
   type Raw=typeof api;
   return connectApi({root:storage.root,storage,api,settings,provider:options.provider,
-    authority:options.authority,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"next"|"verifiedNext"|"eligibility"|"verifiedContext"> & {
+    desktop:options.desktop,authority:options.authority,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"next"|"verifiedNext"|"eligibility"|"verifiedContext"> & {
       workspace: ReturnType<typeof import("./application/workspace.mjs").workspace>;
+      codex: import("./application/codex-types.js").Codex;
       managed: ManagedApi;
       builder: import("./application/managed-api.js").Builder;
       next(key:string,options?:ActorOptions):Promise<Selection>;

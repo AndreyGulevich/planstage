@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -344,11 +345,48 @@ test("Установленный архив ведёт четыре плана E
   assert.equal(completed.length,4);
 });
 
-test("Установленный архив 0.10.1 содержит автономный конструктор и обе точки входа",()=>{
-  assert.equal(manifest.version,"0.10.1");
+test("Установленный архив 0.11.0-codex.1 содержит автономный конструктор и обе точки входа",()=>{
+  assert.equal(manifest.version,"0.11.0-codex.1");
   for(const path of ["ui/index.html","ui/app.js","ui/workspace.js","dist/application/workspace.mjs","dist/application/commit-series.js","dist/application/commit-series.d.ts","ui/style.css","dist/cli/ui.mjs","dist/cli/stages.mjs","dist/application/builder.mjs"])
     assert.ok(manifest.files.some(f=>f.path===path),path);
   const {run}=project("lightweight","local");
   assert.ok(run(["catalog"]).schemas.includes("lightweight"));
   assert.match(run(["--help"]).help,/planstage ui/);
+});
+
+test("Архив содержит интерфейс, модули и декларации Codex", () => {
+  assert.ok(manifest.files.some(f => f.path === "ui/codex.js"), "ui/codex.js");
+  const files = new Set(manifest.files.map(f => f.path));
+  for (const stem of [
+    "application/codex", "application/codex-access", "application/codex-observe",
+    "providers/codex-desktop", "providers/codex-rpc", "storage/codex-links", "cli/codex",
+  ]) {
+    for (const ext of ["mjs", "d.mts"]) assert.ok(files.has("dist/" + stem + "." + ext), stem + "." + ext);
+  }
+  for (const ext of ["js", "d.ts"]) assert.ok(files.has("dist/application/codex-types." + ext));
+});
+
+test("Установленный обычный UI работает без адаптера Codex", async t => {
+  const { cwd } = project();
+  const adapter = join(bin, "../../dist/providers/codex-desktop.mjs");
+  renameSync(adapter, adapter + ".off");
+  t.after(() => renameSync(adapter + ".off", adapter));
+  const child = spawn(process.execPath, [bin, "ui"], {
+    cwd, env: { HOME: cwd, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, timeout: 15000,
+  });
+  t.after(() => child.kill());
+  const exit = once(child, "exit");
+  const line = await Promise.race([once(child.stdout, "data").then(([s]) => String(s)), exit.then(() => "")]);
+  const { origin, hash } = new URL(line.match(/http:\/\/\S+/)[0]);
+  const post = (action, data, token) => fetch(origin + "/api/" + action, {
+    method: "POST", headers: { origin, "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify(data),
+  });
+  const session = await (await post("session", { key: hash.slice(1) })).json();
+  assert.ok(session.token);
+  assert.equal(session.codex, undefined);
+  assert.equal((await post("overview", {}, session.token)).status, 200);
+  assert.equal((await post("codexCapabilities", {}, session.token)).status, 404);
+  child.kill("SIGINT");
+  assert.equal((await exit)[0], 0);
 });

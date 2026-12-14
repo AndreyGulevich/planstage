@@ -50,7 +50,7 @@ async function api(action, input = {}) {
   });
   const result = await response.json();
   if (!response.ok) throw Error(result.message || "Сессия недоступна. Запустите planstage ui заново.");
-  if (result.status && result.status !== "READY" && action !== "migration") {
+  if (!action.startsWith("codex") && result.status && result.status !== "READY" && action !== "migration") {
     const errors = result.diagnostics
       ?.map((d) => [d.entityId, d.message].filter(Boolean).join(" · "))
       .join("\n");
@@ -135,15 +135,16 @@ const part = (i, name, body) =>
   "</section>";
 const pair = (a, b) => '<div class="fields">' + a + b + "</div>";
 function dialog(title, content, action, text) {
+  const en = document.documentElement.lang === "en";
   dlg.innerHTML =
     '<div class="between"><h2>' +
     esc(title) +
-    '</h2><button aria-label="Закрыть" class="close" data-action="close">' +
+    '</h2><button aria-label="' + (en ? "Close" : "Закрыть") + '" class="close" data-action="close">' +
     icon("close") +
     "</button></div>" +
     content +
     '<div class="row modal-actions">' +
-    button("close", action ? "Отмена" : "Закрыть") +
+    button("close", en ? (action ? "Cancel" : "Close") : (action ? "Отмена" : "Закрыть")) +
     (action ? button(action, text, "", "primary") : "") +
     "</div>";
   if (!dlg.open) dlg.showModal();
@@ -810,8 +811,15 @@ async function navigate(next, id = "", refresh = false) {
 }
 try {
   if (hash) {
-    token = (await api("session", { key: hash })).token;
+    const session = await api("session", { key: hash });
+    token = session.token;
+    if (session.codex === true) sessionStorage.setItem("codex", "true");
+    else sessionStorage.removeItem("codex");
     sessionStorage.setItem("session", token);
+  }
+  if (sessionStorage.getItem("codex") === "true") {
+    const { createCodexPanel } = await import("./codex.js");
+    screens.enableCodex(createCodexPanel, dialog, dlg);
   }
   await navigate(3);
 } catch (error) {

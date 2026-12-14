@@ -40,7 +40,10 @@ const messages = {
 const acceptanceMessages = {
   ACCEPTANCE_UNAVAILABLE: ["Не удалось проверить приёмку.", "Could not check acceptance."],
   ACTIVE_ASSIGNMENTS: ["Освободите действующие назначения.", "Release active assignments."],
-  AUTHORITY_REQUIRED: ["Нужно подтверждение через доверенный источник.", "Approval requires a trusted provider."],
+  AUTHORITY_REQUIRED: [
+    "Нужно подтверждение через доверенный источник.",
+    "Approval requires a trusted provider.",
+  ],
   AUTHORITY_UNAVAILABLE: ["Источник подтверждения недоступен.", "The approval provider is unavailable."],
   BASIS_REQUIRED: ["Опубликуйте основу текущей редакции плана.", "Publish the basis for this plan revision."],
   DELIVERY_BLOCKED: ["В поставке есть ошибки.", "Delivery has errors."],
@@ -71,13 +74,16 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
           code === "NOT_ENROLLED"
             ? reason(code)
             : code === "STALE_SNAPSHOT"
-              ? t("Реестр изменился. Назначения нужно перечитать.", "The registry changed. Refresh assignments.")
+              ? t(
+                  "Реестр изменился. Назначения нужно перечитать.",
+                  "The registry changed. Refresh assignments.",
+                )
               : t(
                   "Реестр недоступен. Назначения не подтверждены.",
                   "Registry unavailable. Assignments unverified.",
                 ) +
-                  " · " +
-                  code,
+                " · " +
+                code,
         );
   const retry = () => button("reload", t("Обновить", "Refresh"));
   const create = () => button("page", t("Создать план", "New plan"), 0, "primary", "plus");
@@ -104,7 +110,10 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       UNKNOWN: t("Нет подтверждения", "Unknown"),
       BLOCKED: t("Заблокировано", "Blocked"),
     })[key] ?? key;
-  let data,
+  let codex,
+    intent,
+    origin,
+    data,
     actor = "",
     actorInput = "",
     report,
@@ -115,7 +124,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     serial = 0;
   function navigation(page) {
     document.documentElement.lang = en ? "en" : "ru";
-    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.10";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.11.0-codex.1";
     document.querySelector("nav").innerHTML = [
       [3, t("Обзор", "Overview"), "layers"],
       [4, t("Планы", "Plans"), "file"],
@@ -134,14 +143,41 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
         .map(
           (
             p,
-          ) => `<button class="plan-row" data-action="detail" data-key="${esc(p.id)}" ${!p.id ? "disabled" : ""}>
+          ) => `${codex ? '<div class="cx-row">' : ""}<button class="plan-row" data-action="detail" data-key="${esc(p.id)}" ${!p.id ? "disabled" : ""}>
     <span><strong>${esc(p.title)}</strong><small>${esc(p.id ?? "—")} · ${esc(p.scope)}</small></span>
     <span>${esc(p.schema ?? "—")} · ${esc(p.type ?? "—")}</span>
     <span class="${p.review?.overdue ? "late" : ""}">${esc(p.review?.date ?? "—")}</span>
     <span class="pill">${esc(p.invalid ? t("Ошибка данных", "Invalid data") : status(p.status))}</span>
-    ${icon("seq")}</button>`,
+    ${icon("seq")}</button>${codex ? codex.row(p, undefined, undefined, actor) + "</div>" : ""}`,
         )
         .join("") || empty()
+    );
+  }
+  function watchRows() {
+    if (!codex) return;
+    const rows = [...main.querySelectorAll('[data-action="cx-row"]')];
+    const plans = new Map(data.plans.map((p) => [p.id, p]));
+    codex.watchRows(
+      rows.map((row) => row.dataset.key.split("/")[0]),
+      actor,
+      () => {
+        for (const row of rows) {
+          const [id, stage] = row.dataset.key.split("/");
+          const allowed =
+            stage && report
+              ? [...report.assigned, ...report.available, ...report.legacy].some(
+                  (r) => r.plan === id && r.stage === stage && !r.stale,
+                )
+              : undefined;
+          const template = document.createElement("template");
+          template.innerHTML = codex.row(plans.get(id), stage, allowed, actor);
+          const next = template.content.firstElementChild;
+          row.textContent = next.querySelector("button").textContent;
+          row.parentNode.querySelector("small")?.remove();
+          const label = next.querySelector("small");
+          if (label) row.before(label);
+        }
+      },
     );
   }
   function results() {
@@ -155,6 +191,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
         ),
     );
     main.querySelector(".results").innerHTML = list(plans);
+    watchRows();
   }
   const warnings = () =>
     registry(data.registry) +
@@ -234,12 +271,18 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       '</div><section class="card results" aria-live="polite"></section>';
     results();
   }
+  function actorForm() {
+    return `<form class="card part ws-form"><label>${t("ID исполнителя", "Executor ID")}<input required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.@\\-]*" value="${esc(actorInput)}"></label><button class="primary">${t("Проверить", "Check")}</button></form>`;
+  }
   function detail(card) {
     const progress = card.progress;
     const percent = progress?.total ? Math.floor((100 * progress.completed) / progress.total) : 0;
     const acceptanceReasons = card.acceptanceReasons.map((code) =>
-      Object.hasOwn(acceptanceMessages, code) ? t(...acceptanceMessages[code]) :
-        Object.hasOwn(messages, code) ? t(...messages[code]) : code,
+      Object.hasOwn(acceptanceMessages, code)
+        ? t(...acceptanceMessages[code])
+        : Object.hasOwn(messages, code)
+          ? t(...messages[code])
+          : code,
     );
     const openChecks = card.acceptanceOpenChecks;
     main.innerHTML =
@@ -250,6 +293,11 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
           retry() +
           button("page", t("Моя работа", "My work"), 5, "primary", "user"),
       ) +
+      (codex
+        ? '<section class="card part cx-panel"><h2>Codex</h2>' +
+          actorForm() +
+          '<div class="cx-content" aria-live="polite"></div></section>'
+        : "") +
       registry(card.registry) +
       notice(
         card.partial
@@ -293,7 +341,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
           (s) => `<article class="ws-item">
     <strong>${esc(s.id)} · ${esc(s.title)}</strong><p>${esc(s.status)} · ${t("Зависимости", "Dependencies")} · ${esc(s.dependencies.join(", ") || "—")}</p>
     <p>${t("Исполнитель", "Executor")} · ${esc(s.owner ?? "—")} ${s.stale ? t("(устарело)", "(stale)") : ""} ${s.planned ? t("По плану", "Planned") + " · " + esc(s.planned) : ""}</p>
-    <div>${t("Базовый допуск", "Base eligibility")} · ${status(s.eligibility)} ${esc(s.reasons.map(reason).join(" · "))}</div></article>`,
+    <div>${t("Базовый допуск", "Base eligibility")} · ${status(s.eligibility)} ${esc(s.reasons.map(reason).join(" · "))}</div>${codex ? '<div class="cx-step"></div>' : ""}</article>`,
         )
         .join("") +
       "</section>";
@@ -306,7 +354,16 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       (rows
         .map(
           (r) =>
-            `<div class="ws-item"><strong>${esc(r.stage ?? "—")}</strong> ${esc(r.owner ?? "")} ${r.stale ? t("Устарело", "Stale") : ""} ${esc(r.reasons?.map(reason).join(" · ") ?? "")}${r.plan ? button("detail", r.plan, r.plan) : ""}</div>`,
+            `<div class="ws-item"><strong>${esc(r.stage ?? "—")}</strong> ${esc(r.owner ?? "")} ${r.stale ? t("Устарело", "Stale") : ""} ${esc(r.reasons?.map(reason).join(" · ") ?? "")}${r.plan ? button("detail", r.plan, r.plan) : ""}${
+              codex && r.plan
+                ? codex.row(
+                    data.plans.find((p) => p.id === r.plan),
+                    r.stage,
+                    !r.reasons && !r.stale,
+                    actor,
+                  )
+                : ""
+            }</div>`,
         )
         .join("") || empty()) +
       "</section>";
@@ -314,12 +371,14 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     main.innerHTML =
       title(
         t("Моя работа", "My work"),
-        t("Только просмотр. Назначения не изменяются.", "Read only. Assignments stay unchanged."),
+        codex
+          ? t("Перед отправкой проверьте исполнителя и этап.", "Check the executor and stage before sending.")
+          : t("Только просмотр. Назначения не изменяются.", "Read only. Assignments stay unchanged."),
         retry(),
       ) +
       registry(report ? report.registry : data.registry) +
       notice(error) +
-      `<form class="card part ws-form"><label>${t("ID исполнителя", "Executor ID")}<input required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.@\\-]*" value="${esc(actorInput)}"></label><button class="primary">${t("Проверить", "Check")}</button></form>` +
+      actorForm() +
       notice(
         mode === "declared"
           ? t("Личность указана пользователем и не проверяется.", "Self-declared identity. No verification.")
@@ -343,7 +402,47 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
           (report.denied.length ? section(t("Почему недоступно", "Why unavailable"), report.denied) : "")
         : "");
   }
+  async function panel(card, request) {
+    const content = main.querySelector(".cx-content");
+    if (!actor) {
+      if (intent) main.querySelector(".ws-form input").focus();
+      return;
+    }
+    content.textContent = t("Проверка…", "Checking…");
+    const id = actor;
+    let next;
+    try {
+      next = await api("work", { actor: id });
+    } catch {
+      content.textContent = t("Проверьте ID исполнителя.", "Check the executor ID.");
+      return;
+    }
+    if (serial !== request || actor !== id) return;
+    report = next;
+    const status = data.plans.find((p) => p.id === card.id)?.status;
+    const steps = main.querySelectorAll(".cx-step");
+    await codex.render({ actor, report, card, status }, (html, actions) => {
+      const focus = document.activeElement;
+      const restore = content.contains(focus) || focus.closest(".cx-step");
+      content.innerHTML = html;
+      steps.forEach((el, i) => {
+        el.innerHTML = actions[i];
+      });
+      if (restore)
+        main
+          .querySelector(
+            `[data-action="${focus.dataset.action}"][data-key="${CSS.escape(focus.dataset.key ?? "")}"]`,
+          )
+          ?.focus({ preventScroll: true });
+    });
+    if (serial !== request || actor !== id) return;
+    const open = intent;
+    intent = null;
+    if (open) await codex.handle(open.menu ? "cx-options" : "cx-stage", open.stage);
+  }
   async function show(page, id = "", refresh = false) {
+    codex?.dispose();
+    if (!id) intent = null;
     const request = ++serial;
     current = page;
     selected = id;
@@ -358,7 +457,10 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       }
       if (id) {
         const card = await api("detail", { id });
-        if (serial === request) detail(card);
+        if (serial === request) {
+          detail(card);
+          if (codex) await panel(card, request);
+        }
       } else if (page === 5) {
         const next = actor ? await api("work", { actor }) : null;
         if (serial !== request) return;
@@ -366,6 +468,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
         work();
       } else if (page === 4) plans();
       else overview();
+      if (!id && page !== 4) watchRows();
     } catch {
       if (serial === request && page === 5 && data) {
         actor = "";
@@ -381,7 +484,8 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
           button("back", t("К списку", "Back to list")) + retry(),
         );
     }
-    if (serial === request) main.querySelector("h1")?.focus({ preventScroll: true });
+    if (serial === request && !intent && !document.querySelector("dialog").open)
+      main.querySelector("h1")?.focus({ preventScroll: true });
   }
   main.addEventListener("input", (e) => {
     if (e.target.dataset.filter) {
@@ -392,6 +496,11 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
       actorInput = e.target.value;
       actor = "";
       report = null;
+      codex?.dispose();
+      if (selected) {
+        main.querySelectorAll(".cx-content,.cx-step").forEach((el) => el.replaceChildren());
+        return;
+      }
       main.querySelectorAll(".ws-label,section.card").forEach((el) => el.remove());
     }
   });
@@ -399,9 +508,24 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     if (!e.target.matches(".ws-form")) return;
     e.preventDefault();
     actor = e.target.querySelector("input").value.trim();
-    show(5);
+    if (selected) {
+      intent ??= {};
+      show(4, selected, true);
+    } else show(5);
   });
   async function action(op, key) {
+    if (codex && op.startsWith("cx-")) {
+      const selection =
+        op === "cx-implement" || op === "cx-discuss"
+          ? {
+              mode: document.querySelector("#cx-mode").value,
+              stage: document.querySelector("#cx-stage")?.value,
+              replace: document.querySelector("#cx-new")?.checked === true,
+            }
+          : undefined;
+      await codex.handle(op, key, selection);
+      return true;
+    }
     switch (op) {
       case "lang":
         en = !en;
@@ -418,11 +542,22 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
         plans();
         break;
       case "detail":
+        origin = null;
         offset = current === 4 ? scrollY : 0;
         await navigate(4, key);
         break;
       case "back": {
         const id = selected;
+        const from = origin;
+        origin = null;
+        if (from) {
+          await navigate(from.page);
+          main
+            .querySelector(`[data-action="${from.op}"][data-key="${CSS.escape(from.key)}"]`)
+            ?.focus({ preventScroll: true });
+          scrollTo(0, offset);
+          break;
+        }
         await show(4);
         main.querySelector(`[data-key="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
         scrollTo(0, offset);
@@ -437,10 +572,35 @@ export function workspace({ main, api, esc, button, title, icon, navigate }) {
     return true;
   }
   return {
+    enableCodex(create, dialog, dlg) {
+      codex = create({
+        api,
+        translate: t,
+        reason,
+        dialog,
+        async navigate(id, stage, menu) {
+          origin = { page: current, op: menu ? "cx-menu" : "cx-row", key: id + "/" + stage };
+          offset = scrollY;
+          intent = { stage, menu };
+          await navigate(4, id, true);
+        },
+        async reload(requestId) {
+          dlg.close();
+          await show(4, selected, true);
+          if (requestId && selected) await codex.handle("cx-refresh-pending");
+        },
+      });
+      dlg.addEventListener("close", () => {
+        if (!dlg.open) codex.cancel();
+      });
+      codex.probe();
+    },
     navigation,
     show,
     action,
     leave() {
+      codex?.dispose();
+      intent = null;
       serial++;
       current = undefined;
       main.className = "";

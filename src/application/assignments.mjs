@@ -11,7 +11,7 @@ export const stale=(state,a)=>state.bases[a.plan]?.version!==a.basis;
 export function owns(current,input) {
   return current && current.actor===input.actor && current.assignmentVersion===input.assignmentVersion;
 }
-export async function inspect(env,input,snapshot,{replace=false,guards,target,coordinated=false}={}) {
+export async function inspect(env,input,snapshot,{replace=false,guards,proofs,target,coordinated=false}={}) {
   const {plan:id,actor}=input;
   const {state,scope,version}=snapshot, basis=state.bases[id];
   if (!basis || basis.suspended || state.phase!=="active") return unknown("NO_ACTIVE_BASIS");
@@ -34,6 +34,7 @@ export async function inspect(env,input,snapshot,{replace=false,guards,target,co
   const {verified,guard}=await decisionsFor(env.storage,env.settings,env.provider,doc,input.evidence);
   const stages=candidates.map(s=>{
     const choice=verified.get(s.id);
+    proofs?.set(s.id,choice);
     let status=admit({plan:id,stage:s.id,basis,actor,category,coordinated,files:s.files,replace:replace&&s.id===input.stage},snapshot);
     if (permissions.get(s.id).status!=="READY") status=permissions.get(s.id);
     else if (pending(state,id,s.id)) status=blocked("WRITE_IN_PROGRESS");
@@ -56,6 +57,17 @@ export async function inspect(env,input,snapshot,{replace=false,guards,target,co
     eligibilityDigest:selected?.eligibilityDigest,reasons:selected?[]:[...new Set(stages.flatMap(s=>s.reasons))]};
 }
 
+// Для записи и поручения владельца заменяем только его собственный резерв.
+export async function ownedStage(env,input,snapshot,guards,proofs) {
+  const owner=assignment(snapshot.state,input);
+  if (!owns(owner,input) || stale(snapshot.state,owner) || owner.localRevision!==input.revision)
+    return blocked("NOT_OWNER");
+  const eligibility=await inspect(env,{...input,action:"write"},snapshot,
+    {replace:true,target:input.stage,coordinated:true,guards,proofs});
+  return eligibility.stages?.find(s=>s.stage===input.stage) ??
+    (eligibility.stages ? blocked("STAGE_UNKNOWN") : eligibility);
+}
+
 export async function query(env,input,kind,guards) {
   const snap=await env.registry.read(env.project);
   const {state,scope,version}=snap;
@@ -70,6 +82,8 @@ export async function query(env,input,kind,guards) {
 export function assign(env,kind,input) {
   return mutate(env,kind,input,async snap=>{
     const {state}=snap, {actor,stage,plan}=input;
+    if (kind==="claim" && input.expectedRegistryVersion!==undefined && input.expectedRegistryVersion!==snap.version)
+      return blocked("VERSION_CONFLICT");
     const current=assignment(state,input), key=plan+"/"+stage;
     if (pending(state,plan,stage)) return blocked("WRITE_IN_PROGRESS");
     const policy=state.bases[plan]?.actors;
@@ -106,6 +120,8 @@ export function assign(env,kind,input) {
     const choice=result.stages.find(s=>s.stage===stage);
     if (choice?.status!=="READY") return choice?{status:choice.status,reasons:choice.reasons}:blocked("INVALID_STAGE");
     const {doc,plan:model}=document(env,plan);
+    if (kind==="claim" && input.expectedRegistryVersion!==undefined && doc.revision!==input.revision)
+      return blocked("STALE_REVISION");
     if (current && kind==="handoff" && current.localRevision!==doc.revision) return blocked("SYNC_REQUIRED");
     const target="refs/heads/"+(model.strategy.epic??model.strategy.target);
     const assignmentVersion=(state.counters[key]??0)+1;
