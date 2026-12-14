@@ -9,6 +9,7 @@ const secret = () => randomBytes(32).toString("hex");
 const assets = new Map([
   ["/", "text/html"],
   ["/stages.mjs", "text/javascript"],
+  ["/workspace.js", "text/javascript"],
   ["/app.js", "text/javascript"],
   ["/style.css", "text/css"],
 ]);
@@ -62,6 +63,12 @@ export async function startUI(root) {
         return send(200, { token });
       }
       if (action === "migration") return send(200, await migrationReport(root));
+      if (["overview", "detail", "work"].includes(action)) {
+        const fields = { overview: [], detail: ["id"], work: ["actor"] }[action];
+        if (Object.keys(input).some((key) => !fields.includes(key))) return send(400, {});
+        const { workspace } = createPlanStage({ root });
+        return send(200, await workspace[action](input[fields[0]]));
+      }
       if (!actions.has(action)) return send(404, {});
       const api = createPlanStage({ root });
       return send(200, await api.builder[action](input));

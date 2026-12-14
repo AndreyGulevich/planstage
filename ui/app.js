@@ -1,3 +1,4 @@
+import { workspace } from "./workspace.js";
 import { stageSections } from "./stages.mjs";
 const $ = (q) => document.querySelector(q),
   main = $("main"),
@@ -38,7 +39,7 @@ let token = sessionStorage.getItem("session"),
   catalog,
   sections = [],
   tab = "graph",
-  page = 0;
+  page = 3;
 const hash = location.hash.slice(1);
 history.replaceState(null, "", "/");
 async function api(action, input = {}) {
@@ -117,7 +118,7 @@ const field = (key, title, value = "", options, hint = "") =>
     : '<input id="' + key + '" value="' + esc(value) + '" placeholder="' + esc(hint) + '">') +
   "</div>";
 const title = (name, sub, actions = "") =>
-  '<div class="between title"><div><h1>' +
+  '<div class="between title"><div><h1 tabindex="-1">' +
   esc(name) +
   "</h1><p>" +
   esc(sub) +
@@ -232,6 +233,7 @@ function input() {
   };
 }
 async function configure(changes) {
+  const turn = route;
   const next = { ...m, ...changes };
   if (enterprise(next.schema)) {
     next.type = "feature";
@@ -240,6 +242,7 @@ async function configure(changes) {
     if (next.merge === "none") next.merge = "mr";
   }
   const fields = await api("sections", { schema: next.schema, type: next.type });
+  if (turn !== route) return;
   const lost = sections.filter((s) => values[s.id] && !fields.some((f) => f.id === s.id));
   if (
     lost.length &&
@@ -252,13 +255,7 @@ async function configure(changes) {
   render();
 }
 function render() {
-  $("nav").innerHTML = ["Конструктор", "Каталог", "Миграция"]
-    .map((t, i) => button("page", t, i, page === i ? "on" : "", ["edit", "grid", "move"][i]))
-    .join("");
-  if (!catalog) {
-    for (const item of document.querySelectorAll('nav button:not([data-key="2"])')) item.disabled = true;
-    return;
-  }
+  screens.navigation(page);
   if (page === 1) return showCatalog();
   if (page === 2) return;
   main.innerHTML =
@@ -623,16 +620,15 @@ function message(error) {
   } else dialog("Нужно уточнить", "<pre>" + esc(error.message) + "</pre>");
 }
 async function action(op, key) {
+  if (await screens.action(op, key)) return;
   const s = steps.find((x) => x.id === key);
   switch (op) {
     case "close":
       return dlg.close();
     case "page":
-      page = Number(key);
-      render();
-      scrollTo(0, 0);
-      if (page === 2) await migration();
-      return;
+      return navigate(Number(key));
+    case "lang":
+      return render();
     case "schema":
       return configure({ schema: key });
     case "preset": {
@@ -740,7 +736,8 @@ async function action(op, key) {
         .join("");
       dialog(
         "Изменения в проекте",
-        diff + (result.canCreate ? "" : "<p>" + esc(result.message || result.restrictions.join(", ")) + "</p>"),
+        diff +
+          (result.canCreate ? "" : "<p>" + esc(result.message || result.restrictions.join(", ")) + "</p>"),
         result.canCreate ? "create" : null,
         "Создать план",
       );
@@ -748,16 +745,9 @@ async function action(op, key) {
     }
     case "create": {
       const result = await api("create", draft);
-      dialog(
-        "План создан",
-        "<p>" +
-          esc(result.path) +
-          "</p><pre>" +
-          esc(result.id) +
-          "\n" +
-          esc(result.localRevision) +
-          "</pre><p>Для начала работы опубликуйте основу через publish-basis.</p>",
-      );
+      dlg.close();
+      screens.reset();
+      return navigate(4, result.id, true);
     }
   }
 }
@@ -780,6 +770,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 main.addEventListener("input", (e) => {
+  if (page !== 0) return;
   const { id, value, type, checked } = e.target;
   if (id.startsWith("s-")) values[id.slice(2)] = value;
   else if (id === "type") configure({ type: value }).catch(message);
@@ -789,27 +780,40 @@ main.addEventListener("input", (e) => {
     else preview();
   }
 });
+const screens = workspace({ main, api, esc, button, title, icon, navigate });
+let route = 0;
+async function navigate(next, id = "", refresh = false) {
+  const turn = ++route;
+  page = next;
+  scrollTo(0, 0);
+  if (page >= 3) return screens.show(page, id, refresh || next === 3);
+  screens.leave();
+  screens.navigation(page);
+  if (page === 2) return migration();
+  if (!catalog || !m) {
+    catalog = await api("catalog");
+    $(".repo").textContent = catalog.base + " → " + catalog.target;
+    m = {
+      name: "",
+      slug: "",
+      issue: "",
+      actor: "",
+      scope: catalog.scope,
+      base: catalog.base,
+      owner: "",
+      ...initial(catalog.defaults),
+    };
+    if (turn !== route) return;
+  }
+  if (page === 0 && !sections.length) return configure({});
+  render();
+}
 try {
   if (hash) {
     token = (await api("session", { key: hash })).token;
     sessionStorage.setItem("session", token);
   }
-  catalog = await api("catalog");
-  $(".repo").textContent = catalog.base + " → " + catalog.target;
-  m = {
-    name: "",
-    slug: "",
-    issue: "",
-    actor: "",
-    scope: catalog.scope,
-    base: catalog.base,
-    owner: "",
-    ...initial(catalog.defaults),
-  };
-  await configure({});
+  await navigate(3);
 } catch (error) {
-  page = 2;
-  render();
-  await migration().catch(message);
-  main.insertAdjacentHTML("afterbegin", '<p class="notice">' + esc(error.message) + "</p>");
+  message(error);
 }

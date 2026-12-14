@@ -1,0 +1,453 @@
+const messages = {
+  INPUT_CHANGED: ["Условия допуска изменились. Повторите проверку.", "Eligibility changed. Check again."],
+  NOT_ENROLLED: [
+    "Реестр не подключён. Доступен локальный просмотр.",
+    "No registry connected. Local view only.",
+  ],
+  NO_ACTIVE_BASIS: [
+    "Основа не опубликована. Обратитесь к координатору.",
+    "Ask the coordinator to publish the plan basis.",
+  ],
+  STALE_BASIS: [
+    "Основа устарела. Сверьте редакцию с координатором.",
+    "Outdated basis. Check the revision with the coordinator.",
+  ],
+  OCCUPIED: ["Этап уже занят", "Already assigned"],
+  ORDER: ["Сначала завершите предыдущий этап", "Complete the preceding stage first"],
+  DEPENDENCY_OPEN: ["Сначала завершите зависимости", "Complete dependencies first"],
+  DEPENDENCY_UNVERIFIED: ["Поставка зависимостей не подтверждена", "Dependency delivery is unverified"],
+  PLAN_APPROVAL_UNKNOWN: [
+    "Согласование не подтверждено. Для записи выберите разрешённую схему семейства enterprise.",
+    "Approval is unverified. Choose an allowed enterprise schema to write.",
+  ],
+  PLAN_INACTIVE: ["План не активен", "Plan is inactive"],
+  STAGE_CLOSED: ["Статус этапа исключает начало работы", "Stage status prevents starting"],
+  AUTHORITY_REQUIRED: [
+    "Нужна проверка личности через доверенный источник",
+    "Identity verification requires a trusted provider",
+  ],
+  ACTOR_UNKNOWN: ["Проверьте ID исполнителя", "Check the executor ID"],
+  ACTOR_CATEGORY: ["Правила плана не допускают этого исполнителя", "Plan rules exclude this executor"],
+  DENIED: ["Недостаточно прав. Обратитесь к координатору.", "Access denied. Contact the coordinator."],
+  SINGLE_ACTOR: ["План выполняет другой исполнитель", "Another executor is working on this plan"],
+  PLANNED_OWNER: ["По плану назначен другой исполнитель", "Reserved for another executor"],
+  COORDINATOR_REQUIRED: ["Назначает координатор", "Only the coordinator can assign this stage"],
+  LIMIT: ["Достигнут лимит параллельной работы", "Parallel work limit reached"],
+  FILE_CONFLICT: ["Файлы заняты другим этапом", "Files reserved by another stage"],
+  INVALID_PLAN: ["Проверьте документ плана", "Check the plan document"],
+  STALE_SNAPSHOT: ["Данные изменились. Обновите список.", "Data changed. Refresh the list."],
+};
+const acceptanceMessages = {
+  ACCEPTANCE_UNAVAILABLE: ["Не удалось проверить приёмку.", "Could not check acceptance."],
+  ACTIVE_ASSIGNMENTS: ["Освободите действующие назначения.", "Release active assignments."],
+  AUTHORITY_REQUIRED: ["Нужно подтверждение через доверенный источник.", "Approval requires a trusted provider."],
+  AUTHORITY_UNAVAILABLE: ["Источник подтверждения недоступен.", "The approval provider is unavailable."],
+  BASIS_REQUIRED: ["Опубликуйте основу текущей редакции плана.", "Publish the basis for this plan revision."],
+  DELIVERY_BLOCKED: ["В поставке есть ошибки.", "Delivery has errors."],
+  DELIVERY_UNKNOWN: ["Подтвердите поставку этапов.", "Verify stage delivery."],
+  EPIC_BLOCKED: ["Итоговое слияние заблокировано.", "The final merge is blocked."],
+  EPIC_UNKNOWN: ["Подтвердите итоговое слияние.", "Verify the final merge."],
+  FINAL_VALIDATION: ["Устраните замечания итоговой проверки.", "Resolve the final validation issues."],
+  INCOMPLETE_CATALOG: ["Восстановите читаемость документов планов.", "Restore access to the plan documents."],
+  INPUT_CHANGED: ["Редакция изменилась. Обновите карточку.", "The revision changed. Refresh the plan."],
+  INVALID_STATUS: ["Проверьте статусы плана и его этапов.", "Check the plan and stage statuses."],
+  MISSING_SECTION: ["Заполните обязательные разделы плана.", "Fill in the required plan sections."],
+  NO_STAGES: ["Добавьте рабочий этап.", "Add a work stage."],
+  STALE_SNAPSHOT: ["Реестр изменился. Обновите карточку.", "The registry changed. Refresh the plan."],
+  UNASSIGNED_CHECK: ["Свяжите проверки с этапами.", "Link checks to stages."],
+};
+export function workspace({ main, api, esc, button, title, icon, navigate }) {
+  let en = sessionStorage.getItem("lang") === "en";
+  const t = (ru, eng) => (en ? eng : ru);
+  const reason = (code) =>
+    Object.hasOwn(messages, code)
+      ? t(...messages[code])
+      : t("Не удалось подтвердить допуск", "Could not verify access") + " · " + code;
+  const notice = (text) => (text ? '<p role="status" class="notice">' + esc(text) + "</p>" : "");
+  const registry = (code) =>
+    !code
+      ? ""
+      : notice(
+          code === "NOT_ENROLLED"
+            ? reason(code)
+            : code === "STALE_SNAPSHOT"
+              ? t("Реестр изменился. Назначения нужно перечитать.", "The registry changed. Refresh assignments.")
+              : t(
+                  "Реестр недоступен. Назначения не подтверждены.",
+                  "Registry unavailable. Assignments unverified.",
+                ) +
+                  " · " +
+                  code,
+        );
+  const retry = () => button("reload", t("Обновить", "Refresh"));
+  const create = () => button("page", t("Создать план", "New plan"), 0, "primary", "plus");
+  const empty = () => '<p class="ws-empty">' + t("Нет результатов", "No results") + "</p>";
+  const groups = () => [
+    ["active", t("В работе", "In progress"), "layers"],
+    ["overdue", t("Пересмотр просрочен", "Overdue reviews"), "eye"],
+    ["blocked", t("С блокировками", "Blocked plans"), "shield"],
+    ["waiting", t("Ожидают приёмки", "Awaiting acceptance"), "check"],
+  ];
+  const matches = (p, key) =>
+    !key ||
+    { active: p.status === "active", overdue: p.review?.overdue, blocked: p.blocked, waiting: p.waiting }[
+      key
+    ];
+  const status = (key) =>
+    ({
+      active: t("В работе", "Active"),
+      verifying: t("На проверке", "Verifying"),
+      blocked: t("Заблокирован", "Blocked"),
+      cancelled: t("Отменён", "Cancelled"),
+      completed: t("Завершён", "Completed"),
+      READY: t("Готово", "Ready"),
+      UNKNOWN: t("Нет подтверждения", "Unknown"),
+      BLOCKED: t("Заблокировано", "Blocked"),
+    })[key] ?? key;
+  let data,
+    actor = "",
+    actorInput = "",
+    report,
+    selected = "",
+    offset = 0,
+    filters = {},
+    current,
+    serial = 0;
+  function navigation(page) {
+    document.documentElement.lang = en ? "en" : "ru";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.10";
+    document.querySelector("nav").innerHTML = [
+      [3, t("Обзор", "Overview"), "layers"],
+      [4, t("Планы", "Plans"), "file"],
+      [5, t("Моя работа", "My work"), "user"],
+      [0, t("Конструктор", "Builder"), "edit"],
+      [1, t("Каталог", "Catalog"), "grid"],
+      [2, t("Миграция", "Migration"), "move"],
+    ]
+      .map(([i, name, path]) => button("page", name, i, i === page ? "on" : "", path))
+      .join("");
+    document.querySelector(".language").textContent = en ? "RU" : "EN";
+  }
+  function list(plans) {
+    return (
+      plans
+        .map(
+          (
+            p,
+          ) => `<button class="plan-row" data-action="detail" data-key="${esc(p.id)}" ${!p.id ? "disabled" : ""}>
+    <span><strong>${esc(p.title)}</strong><small>${esc(p.id ?? "—")} · ${esc(p.scope)}</small></span>
+    <span>${esc(p.schema ?? "—")} · ${esc(p.type ?? "—")}</span>
+    <span class="${p.review?.overdue ? "late" : ""}">${esc(p.review?.date ?? "—")}</span>
+    <span class="pill">${esc(p.invalid ? t("Ошибка данных", "Invalid data") : status(p.status))}</span>
+    ${icon("seq")}</button>`,
+        )
+        .join("") || empty()
+    );
+  }
+  function results() {
+    const terms = (filters.search ?? "").toLowerCase().trim().split(/\s+/);
+    const plans = data.plans.filter(
+      (p) =>
+        matches(p, filters.group) &&
+        ["status", "schema", "type", "scope"].every((k) => !filters[k] || p[k] === filters[k]) &&
+        terms.every((term) =>
+          [p.title, p.id, p.scope, p.type, p.schema].join(" ").toLowerCase().includes(term),
+        ),
+    );
+    main.querySelector(".results").innerHTML = list(plans);
+  }
+  const warnings = () =>
+    registry(data.registry) +
+    notice(
+      data.partial
+        ? t(
+            "Список неполный. Проверьте документы и обновите данные.",
+            "Incomplete list. Check documents and refresh.",
+          )
+        : "",
+    );
+  function overview() {
+    const open = data.plans.filter((p) => !["completed", "cancelled"].includes(p.status));
+    main.innerHTML =
+      title(
+        t("Обзор", "Overview"),
+        t("Состояние планов в этом проекте", "Plan status in this project"),
+        retry() + create(),
+      ) +
+      warnings() +
+      '<div class="metrics">' +
+      groups()
+        .map(
+          ([key, name, path]) => `<button data-action="filter" data-key="${key}">
+   <span>${icon(path, 21)} ${name}</span><b>${open.filter((p) => matches(p, key)).length}</b></button>`,
+        )
+        .join("") +
+      "</div>" +
+      '<section class="card"><div class="between ws-head"><h2>' +
+      t("Открытые планы", "Open plans") +
+      "</h2>" +
+      button("page", t("Все планы", "All plans"), 4, "", "seq") +
+      "</div>" +
+      (open.length
+        ? list(open)
+        : '<p class="ws-empty">' +
+          t(
+            "Здесь появятся открытые планы. Создайте план в конструкторе.",
+            "Open plans will appear here. Create one in the builder.",
+          ) +
+          "</p>") +
+      "</section>";
+  }
+  function plans() {
+    for (const field of ["status", "schema", "type", "scope"]) {
+      if (!data.plans.some((p) => p[field] === filters[field])) delete filters[field];
+    }
+    const select = (key, label, options) =>
+      `<label>${label}<select data-filter="${key}"><option value="">${t("Все", "All")}</option>${options.map(([value, name]) => `<option value="${esc(value)}" ${filters[key] === value ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>`;
+    main.innerHTML =
+      title(
+        t("Планы", "Plans"),
+        t("Поиск по названию, ID и области", "Search by title, ID or scope"),
+        retry() + create(),
+      ) +
+      warnings() +
+      `<div class="filters"><label>${t("Поиск", "Search")}<input type="search" data-filter="search" value="${esc(filters.search ?? "")}"></label>` +
+      select("group", t("Выборка", "View"), groups()) +
+      [
+        ["status", t("Статус", "Status")],
+        ["scope", t("Область", "Scope")],
+        ["schema", t("Схема", "Schema")],
+        ["type", t("Тип", "Type")],
+      ]
+        .map(([key, label]) =>
+          select(
+            key,
+            label,
+            [...new Set(data.plans.map((p) => p[key]).filter(Boolean))].map((v) => [
+              v,
+              key === "status" ? status(v) : v,
+            ]),
+          ),
+        )
+        .join("") +
+      button("clear", t("Сбросить", "Reset")) +
+      '</div><section class="card results" aria-live="polite"></section>';
+    results();
+  }
+  function detail(card) {
+    const progress = card.progress;
+    const percent = progress?.total ? Math.floor((100 * progress.completed) / progress.total) : 0;
+    const acceptanceReasons = card.acceptanceReasons.map((code) =>
+      Object.hasOwn(acceptanceMessages, code) ? t(...acceptanceMessages[code]) :
+        Object.hasOwn(messages, code) ? t(...messages[code]) : code,
+    );
+    const openChecks = card.acceptanceOpenChecks;
+    main.innerHTML =
+      title(
+        card.title,
+        card.id,
+        button("back", t("К списку", "Back to list")) +
+          retry() +
+          button("page", t("Моя работа", "My work"), 5, "primary", "user"),
+      ) +
+      registry(card.registry) +
+      notice(
+        card.partial
+          ? t("Список неполный. Допуск не проверен.", "Incomplete catalog. Eligibility unverified.")
+          : "",
+      ) +
+      notice(card.restriction ? reason(card.restriction) : "") +
+      '<section class="card part ws-info"><h2>' +
+      t("Цель", "Goal") +
+      "</h2><p>" +
+      esc(card.goal?.trim() || "—") +
+      "</p><div>" +
+      t("Подтверждённая поставка", "Verified delivery") +
+      " · " +
+      (progress
+        ? `<strong>${progress.completed} / ${progress.total} · ${percent}%</strong> <progress max="100" value="${percent}"></progress>`
+        : status("UNKNOWN")) +
+      "</div><div>" +
+      t("Приёмка", "Acceptance") +
+      " · " +
+      status(card.acceptance) +
+      "</div>" +
+      (acceptanceReasons.length ? "<div>" + esc(acceptanceReasons.join(" · ")) + "</div>" : "") +
+      (openChecks.length
+        ? "<div>" + t("Открытые проверки", "Open checks") + " · " + esc(openChecks.join(", ")) + "</div>"
+        : "") +
+      "<div>" +
+      t("Пересмотр", "Review") +
+      " · " +
+      esc(card.review?.date ?? "—") +
+      "</div><small>" +
+      t("Редакция", "Revision") +
+      " · " +
+      esc(card.revision) +
+      "</small></section>" +
+      '<h2 class="ws-label">' +
+      t("Этапы", "Stages") +
+      '</h2><section class="card">' +
+      card.stages
+        .map(
+          (s) => `<article class="ws-item">
+    <strong>${esc(s.id)} · ${esc(s.title)}</strong><p>${esc(s.status)} · ${t("Зависимости", "Dependencies")} · ${esc(s.dependencies.join(", ") || "—")}</p>
+    <p>${t("Исполнитель", "Executor")} · ${esc(s.owner ?? "—")} ${s.stale ? t("(устарело)", "(stale)") : ""} ${s.planned ? t("По плану", "Planned") + " · " + esc(s.planned) : ""}</p>
+    <div>${t("Базовый допуск", "Base eligibility")} · ${status(s.eligibility)} ${esc(s.reasons.map(reason).join(" · "))}</div></article>`,
+        )
+        .join("") +
+      "</section>";
+  }
+  function work(error = "") {
+    const section = (name, rows) =>
+      '<h2 class="ws-label">' +
+      name +
+      '</h2><section class="card">' +
+      (rows
+        .map(
+          (r) =>
+            `<div class="ws-item"><strong>${esc(r.stage ?? "—")}</strong> ${esc(r.owner ?? "")} ${r.stale ? t("Устарело", "Stale") : ""} ${esc(r.reasons?.map(reason).join(" · ") ?? "")}${r.plan ? button("detail", r.plan, r.plan) : ""}</div>`,
+        )
+        .join("") || empty()) +
+      "</section>";
+    const mode = report?.mode ?? data.mode;
+    main.innerHTML =
+      title(
+        t("Моя работа", "My work"),
+        t("Только просмотр. Назначения не изменяются.", "Read only. Assignments stay unchanged."),
+        retry(),
+      ) +
+      registry(report ? report.registry : data.registry) +
+      notice(error) +
+      `<form class="card part ws-form"><label>${t("ID исполнителя", "Executor ID")}<input required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.@\\-]*" value="${esc(actorInput)}"></label><button class="primary">${t("Проверить", "Check")}</button></form>` +
+      notice(
+        mode === "declared"
+          ? t("Личность указана пользователем и не проверяется.", "Self-declared identity. No verification.")
+          : mode === "verified"
+            ? t(
+                "Требуется подтверждение личности. Ввод ID не подтверждает права.",
+                "Verified identity required. Entering an ID does not prove access.",
+              )
+            : "",
+      ) +
+      (report
+        ? notice(report.partial ? t("Данные неполные", "Incomplete data") : "") +
+          section(t("Назначено мне", "Assigned to me"), report.assigned) +
+          section(t("Могу взять", "Available to me"), report.available) +
+          (report.legacy.length
+            ? section(
+                t("Подсказки v2 без назначения", "Local v2 suggestions without assignment"),
+                report.legacy,
+              )
+            : "") +
+          (report.denied.length ? section(t("Почему недоступно", "Why unavailable"), report.denied) : "")
+        : "");
+  }
+  async function show(page, id = "", refresh = false) {
+    const request = ++serial;
+    current = page;
+    selected = id;
+    navigation(page);
+    main.className = "workspace";
+    main.innerHTML = '<p class="ws-empty" role="status">' + t("Чтение…", "Loading…") + "</p>";
+    try {
+      if (!data || refresh) {
+        const next = await api("overview");
+        if (serial !== request) return;
+        data = next;
+      }
+      if (id) {
+        const card = await api("detail", { id });
+        if (serial === request) detail(card);
+      } else if (page === 5) {
+        const next = actor ? await api("work", { actor }) : null;
+        if (serial !== request) return;
+        report = next;
+        work();
+      } else if (page === 4) plans();
+      else overview();
+    } catch {
+      if (serial === request && page === 5 && data) {
+        actor = "";
+        report = null;
+        work(t("Проверьте ID исполнителя и повторите запрос.", "Check the executor ID and retry."));
+        main.querySelector("input").focus();
+        return;
+      }
+      if (serial === request)
+        main.innerHTML = title(
+          t("Не удалось прочитать данные", "Could not load data"),
+          t("Проверьте проект и повторите чтение.", "Check the project and retry."),
+          button("back", t("К списку", "Back to list")) + retry(),
+        );
+    }
+    if (serial === request) main.querySelector("h1")?.focus({ preventScroll: true });
+  }
+  main.addEventListener("input", (e) => {
+    if (e.target.dataset.filter) {
+      filters[e.target.dataset.filter] = e.target.value;
+      results();
+    }
+    if (e.target.closest(".ws-form")) {
+      actorInput = e.target.value;
+      actor = "";
+      report = null;
+      main.querySelectorAll(".ws-label,section.card").forEach((el) => el.remove());
+    }
+  });
+  main.addEventListener("submit", (e) => {
+    if (!e.target.matches(".ws-form")) return;
+    e.preventDefault();
+    actor = e.target.querySelector("input").value.trim();
+    show(5);
+  });
+  async function action(op, key) {
+    switch (op) {
+      case "lang":
+        en = !en;
+        sessionStorage.setItem("lang", en ? "en" : "ru");
+        if (current === undefined) return false;
+        await show(current, selected);
+        break;
+      case "filter":
+        filters = { group: key };
+        await navigate(4);
+        break;
+      case "clear":
+        filters = {};
+        plans();
+        break;
+      case "detail":
+        offset = current === 4 ? scrollY : 0;
+        await navigate(4, key);
+        break;
+      case "back": {
+        const id = selected;
+        await show(4);
+        main.querySelector(`[data-key="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+        scrollTo(0, offset);
+        break;
+      }
+      case "reload":
+        await show(current, selected, true);
+        break;
+      default:
+        return false;
+    }
+    return true;
+  }
+  return {
+    navigation,
+    show,
+    action,
+    leave() {
+      serial++;
+      current = undefined;
+      main.className = "";
+    },
+    reset() {
+      filters = {};
+      offset = 0;
+    },
+  };
+}

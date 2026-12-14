@@ -70,7 +70,7 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
     return {doc,choice,...result};
   }
 
-  async function verifiedNext(key?:string,evidence?:Evidence | CatalogEvidence) {
+  async function verifiedNext(key?:string,evidence?:Evidence | CatalogEvidence,retainGuards?:Array<() => void>) {
     // Общий файл читается один раз, иначе запросы к провайдеру могут разделить его редакции.
     const {entries,partial,issues}=verifiedCatalog(project,key);
     let raw: string | undefined;
@@ -121,7 +121,10 @@ export function selectionApi(project: Args[0], config: Args[1], provider: Args[2
     }
     const incomplete=partial||!!failed.length;
     const first=candidates[0];
-    if (!incomplete && first) return {...first,next:first.stage,partial:false,...(!key && {candidates,unavailable})};
+    if (!incomplete && first) {
+      retainGuards?.push(...guards);
+      return {...first,next:first.stage,partial:false,...(!key && {candidates,unavailable})};
+    }
     const unknown=incomplete||unavailable.some(s=>s.status==="UNKNOWN");
     return {next:null,partial:incomplete,status:unknown?"UNKNOWN":"BLOCKED",
       reason:incomplete?"INCOMPLETE_CATALOG":unknown?"INSUFFICIENT_EVIDENCE":

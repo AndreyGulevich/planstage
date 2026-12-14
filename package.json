@@ -1,6 +1,6 @@
 {
   "name": "planstage",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "description": "Markdown execution plans for developers and coding agents, with Git-backed stages, dependencies and verification evidence.",
   "license": "MIT",
   "type": "module",
@@ -69,9 +69,9 @@
     "dist/application/{authority,stage-edit,document,transfer,migrate-composition,managed-api}.{js,d.ts}",
     "dist/application/{managed,enroll,assignments,basis,managed-write,recover,managed-transition}.{mjs,d.mts}",
     "dist/cli/managed.{js,d.ts}",
-    "dist/application/builder.{mjs,d.mts}",
+    "dist/application/{builder,workspace}.{mjs,d.mts}",
     "dist/cli/{builder,ui,stages}.{mjs,d.mts}",
-    "ui/{index.html,app.js,style.css}"
+    "ui/{index.html,app.js,workspace.js,style.css}"
   ],
   "dependencies": {
     "mdast-util-from-markdown": "2.1.0",

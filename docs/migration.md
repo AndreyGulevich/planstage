@@ -1,4 +1,4 @@
-# Upgrading to PlanStage 0.9.3
+# Upgrading to PlanStage 0.10.0
 
 **Breaking change for 0.6.1.** Read [From 0.6.1](#from-061) before running any updates. Keep the old executable available until verification is complete.
 
@@ -14,14 +14,14 @@ Install the published version in a temporary tool directory and select its execu
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.9.3
+npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.10.0
 PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
 To test a specific build, set `ARCHIVE` to the absolute path of its verified archive
-and substitute `"$ARCHIVE"` for `planstage@0.9.3` in the install command.
-Confirm that the version is `0.9.3`. In the same shell, run the following commands
+and substitute `"$ARCHIVE"` for `planstage@0.10.0` in the install command.
+Confirm that the version is `0.10.0`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Before enrollment
@@ -44,7 +44,7 @@ and clone bindings with your backup. Restoring Markdown alone cannot undo a migr
 
 ## Catalog migration
 
-Before optional [v3 enrollment](coordination.md), PlanStage 0.9.3 requires `version: 2` in project settings and `schemaVersion: 2` with
+Before optional [v3 enrollment](coordination.md), PlanStage 0.10.0 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -193,7 +193,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.9.3 separately](#install-the-cli-separately) as `PF`.
+and [install 0.10.0 separately](#install-the-cli-separately) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were

@@ -47,6 +47,10 @@ export function cards(text: string, portable = false) {
 
 export function review(doc: Input[3], status: string) {
   const { fields } = describe(doc.path, doc.text, "", status);
+  return reviewDate(fields,status);
+}
+
+export function reviewDate(fields: Map<string,string>, status:string) {
   const date = fields.get("Следующий пересмотр")?.replace(/\.$/, "");
   if (!date || !validDate(date)) return null;
   const overdue = !["completed", "cancelled"].includes(status) && date < new Date().toISOString().slice(0, 10);

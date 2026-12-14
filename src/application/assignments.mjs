@@ -56,14 +56,14 @@ export async function inspect(env,input,snapshot,{replace=false,guards,target,co
     eligibilityDigest:selected?.eligibilityDigest,reasons:selected?[]:[...new Set(stages.flatMap(s=>s.reasons))]};
 }
 
-export async function query(env,input,kind) {
+export async function query(env,input,kind,guards) {
   const snap=await env.registry.read(env.project);
   const {state,scope,version}=snap;
   const result=kind==="assignments"?success({assignments:state.assignments
     .filter(a=>!input.plan || a.plan===input.plan).map(a=>({...a,stale:stale(state,a)}))}):
-    await inspect(env,{...input,action:"claim"},snap);
-  env.guard();
+    await inspect(env,{...input,action:"claim"},snap,{guards});
   if ((await env.registry.read(env.project)).digest!==snap.digest) return unknown("STALE_SNAPSHOT");
+  env.guard();
   return {scope,version,next:null,...result};
 }
 

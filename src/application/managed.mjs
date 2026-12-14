@@ -1,3 +1,4 @@
+import {workspace} from "./workspace.mjs";
 import {creationRestriction} from "./document.js";
 import {readSelector} from "../core/diagnostics.js";
 import {builder,buildInput} from "./builder.mjs";
@@ -208,7 +209,7 @@ function normalized(input) {
   return {...rest,input:input.entity?JSON.parse(text):text};
 }
 
-export function service(base) {
+export function service(base,guards) {
   async function run(kind,request) {
     let scope;
     try {
@@ -218,7 +219,7 @@ export function service(base) {
       scope=env.binding.source;
       if (input.project && input.project!==env.project) return blocked("WRONG_PROJECT");
       if (kind==="upgrade") return await upgrade(env,input);
-      if (kind==="available" || kind==="assignments") return await query(env,input,kind);
+      if (kind==="available" || kind==="assignments") return await query(env,input,kind,guards);
       if (kind==="publishBasis") return await publishBasis(env,input);
       if (["claim","assign","handoff","release"].includes(kind)) return await assign(env,kind,input);
       if (kind==="recover") return await (await import("./managed-write.mjs")).recover(env,input);
@@ -260,8 +261,8 @@ export function connectApi(base) {
       return value;
     } catch { return {next:null,...unknown("REGISTRY_UNAVAILABLE")}; }
   }
-  async function selection(key,opts={},verified=false) {
-    if (verified && !bound()) return api.verifiedNext(key,opts.evidence);
+  async function selection(key,opts={},verified=false,retainGuards) {
+    if (verified && !bound()) return api.verifiedNext(key,opts.evidence,retainGuards);
     if (!key && verified) {
       const failed=reason=>({next:null,partial:true,candidates:[],unavailable:[],...unknown(reason)});
       try {
@@ -297,7 +298,7 @@ export function connectApi(base) {
     }
     const doc=key && api.locate(key);
     if (doc && doc.schemaVersion !== 2) return {next:null,...await managed.available({...opts,plan:doc.id})};
-    const read=()=>verified?api.verifiedNext(key,opts.evidence):api.next(key);
+    const read=()=>verified?api.verifiedNext(key,opts.evidence,retainGuards):api.next(key);
     return bound() && doc?legacyRead(doc,read):read();
   }
   async function choice(key,stage,options) {
@@ -334,7 +335,7 @@ export function connectApi(base) {
       return await managedAcceptance(env,model.doc,model.plan,evidence);
     } catch { return unknown("ACCEPTANCE_UNAVAILABLE"); }
   }
-  return {...api,builder:builder(base),managed,acceptance,
+  const connected = {...api,builder:builder(base),managed,acceptance,
     next:(key,options)=>selection(key,options),
     verifiedNext:(key,evidence,options)=>selection(key,{...options,evidence},true),
     eligibility:(key,stage,evidence,options)=>bound()
@@ -348,4 +349,8 @@ export function connectApi(base) {
     transition:(key,action,o)=>mutation("transition",key,{...o,action},()=>api.transition(key,action,o)),
     complete:(key,o)=>mutation("complete",key,o,()=>api.complete(key,o)),
   };
+  return {...connected,workspace:workspace(base,connected,guards=>({
+    available:service(base,guards).available,
+    legacy:plan=>selection(plan,{},true,guards),
+  }))};
 }

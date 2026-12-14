@@ -104,6 +104,7 @@ export function createPlanStage(options: PlanStageOptions) {
   type Raw=typeof api;
   return connectApi({root:storage.root,storage,api,settings,provider:options.provider,
     authority:options.authority,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"next"|"verifiedNext"|"eligibility"|"verifiedContext"> & {
+      workspace: ReturnType<typeof import("./application/workspace.mjs").workspace>;
       managed: ManagedApi;
       builder: import("./application/managed-api.js").Builder;
       next(key:string,options?:ActorOptions):Promise<Selection>;

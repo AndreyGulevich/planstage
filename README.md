@@ -28,12 +28,15 @@ Give the agent the plan ID in your shared project. It can find an available stag
 
 ![Illustration of the local Web UI. The API and interface stages depend on the same contract. Switch between the graph and YAML. The actual controls are in Russian.](assets/planstage-ui.svg)
 
-The Web UI is currently in Russian. The illustration shows translated labels. [Install PlanStage](#quick-start) with Node.js 22.12 or later, Git and npm.
+Overview, Plans and My work support English and Russian. The builder, catalog and migration assistant use Russian. [Install PlanStage](#quick-start) with Node.js 22.12 or later, Git and npm.
 
 [Configure plan schemas](https://github.com/Krivega/planstage/blob/main/docs/schemas.md) · [Upgrade guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) · [Examples](https://github.com/Krivega/planstage/tree/main/examples)
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
+- **Overview.** Select active plans, overdue reviews, blocked plans or plans awaiting acceptance. Counts reflect document states. The last group includes verifying plans and active plans with all working stages marked delivered.
+- **Plans.** Search and filter across all states. Open a plan to compare graph-confirmed delivery, base eligibility and acceptance. Creating a plan opens its details.
+- **My work.** Enter an executor ID to inspect assignments and personal eligibility. Declared identity is self-reported. Verified identity requires a trusted provider. Local v2 suggestions appear separately. Reading does not change assignments. Local plans remain readable without a registry.
 - **Builder (Конструктор).** Define stages, dependencies, paths and checks. Select a stage on the graph to edit it. Switch to YAML to inspect the settings. Choose **Просмотреть** to review the plan text and proposed file changes before creating it.
 - **Catalog (Каталог).** Apply an existing preset. You can also save your own presets in the builder.
 - **Migration (Миграция).** Inspect the changes your project needs. This diagnostic leaves files untouched.
@@ -84,11 +87,11 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-This guide covers [PlanStage 0.9.3](https://www.npmjs.com/package/planstage/v/0.9.3). Use Node.js 22.12 or later, Git and npm. In the root of your Git project, install the published release and verify the version.
+This guide covers PlanStage 0.10.0. Use Node.js 22.12 or later, Git and npm. After publication, install the release in the root of your Git project and verify the version.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.9.3
-npx --offline planstage@0.9.3 --version
+npm install --ignore-scripts --save-dev --save-exact planstage@0.10.0
+npx --offline planstage@0.10.0 --version
 ```
 
 Guides and examples follow the main branch. When testing a local build, use the source checkout that produced the archive.
@@ -108,19 +111,19 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.9.3.tgz"
+ARCHIVE="$PWD/planstage-0.10.0.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.9.3.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.10.0.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.9.3.tgz
-npx --offline planstage@0.9.3 --version
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.10.0.tgz
+npx --offline planstage@0.10.0 --version
 ```
 
 ### Create your first plan

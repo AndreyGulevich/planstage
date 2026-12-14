@@ -88,3 +88,224 @@ test("мастера формируют сводку и открытые про�
   assert.match(stageSections(steps, true, "mr").stages, /MR реализации \| 2/);
   assert.doesNotMatch(stageSections(steps, false, "commit").stages, /Коммиты реализации/);
 });
+
+import { draft as makePlan } from "../helpers/managed.mjs";
+import { writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { MemoryRegistry } from "../helpers/registry.mjs";
+
+async function session(t, root) {
+  const ui = await startUI(root);
+  t.after(() => ui.close());
+  const { origin, hash } = new URL(ui.url);
+  let token;
+  const call = async (method, input = {}, expected = 200) => {
+    const res = await fetch(origin + "/api/" + method, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify(input),
+    });
+    assert.equal(res.status, expected, method);
+    return res.json();
+  };
+  token = (await call("session", { key: hash.slice(1) })).token;
+  return call;
+}
+
+test("обзор сохраняет локальные планы без реестра и изолирует ошибки документов", async (t) => {
+  const { root, api, m } = setup({ registry: new MemoryRegistry() });
+  const call = await session(t, root);
+  assert.deepEqual((await call("overview")).plans, []);
+  await connect(m);
+  const { plan, revision } = await makePlan(m);
+  const doc = api.locate(plan);
+  writeFileSync(join(root, doc.path, "../broken.md"), "---\nschemaVersion: 9\n---\n# Broken");
+  const result = await call("overview");
+  assert.ok(result.partial);
+  assert.ok(result.registry);
+  const row = result.plans.find((p) => p.id === plan);
+  assert.equal(row.title, "Clock");
+  assert.equal(row.schema, "strict");
+  assert.equal(row.revision, revision);
+  assert.equal(row.status, "active");
+  assert.equal(row.path, undefined);
+  const card = await call("detail", { id: plan });
+  assert.equal(card.goal.trim(), "Пауза");
+  assert.equal(card.revision, revision);
+  assert.deepEqual(card.progress, (await api.graph(plan)).progress);
+  assert.equal(card.stages.length, 2);
+  assert.deepEqual((await call("work", { actor: "alice" })).available, []);
+  await call("detail", { id: "../config.yaml" }, 400);
+  await call("work", { actor: "alice", mode: "declared" }, 400);
+});
+
+test("персональный допуск совпадает с CLI и не выдаёт занятый READY", async (t) => {
+  const { root, m, api, run } = setup();
+  await connect(m);
+  const d = await makePlan(m);
+  ready(await m.publishBasis(operation(d)));
+  ready(await m.claim(operation({ ...d, stage: "ST-01" })));
+  const before = await m.assignments({});
+  const file = join(root, api.locate(d.plan).path);
+  const bytes = readFileSync(file);
+  const call = await session(t, root);
+  const card = await call("detail", { id: d.plan });
+  assert.equal(card.stages[0].eligibility, "READY");
+  assert.equal(card.stages[0].owner, "alice");
+  assert.deepEqual(card.progress, run(["graph", d.plan]).progress);
+  const acceptance = await api.acceptance(d.plan);
+  assert.equal(card.acceptance, acceptance.status);
+  assert.ok(card.acceptanceReasons.length);
+  assert.deepEqual(card.acceptanceReasons, acceptance.reasons);
+  assert.ok(card.acceptanceOpenChecks.includes("CHECK-01"));
+  assert.deepEqual(card.acceptanceOpenChecks, acceptance.openChecks);
+  const work = await call("work", { actor: "bob" });
+  assert.equal(work.mode, "declared");
+  assert.deepEqual(work.assigned, []);
+  const cli = run(["next", d.plan, "--verified", "--actor", "bob"]);
+  assert.deepEqual(
+    work.available.map((r) => r.stage),
+    [cli.next],
+  );
+  assert.equal(cli.next, "ST-02");
+  assert.ok(work.denied.some((r) => r.stage === "ST-01" && r.reasons.includes("OCCUPIED")));
+  assert.deepEqual(
+    (await call("work", { actor: "alice" })).assigned.map((r) => r.stage),
+    ["ST-01"],
+  );
+  assert.deepEqual((await call("work", { actor: "unknown" })).available, []);
+  assert.deepEqual(await m.assignments({}), before);
+  assert.deepEqual(readFileSync(file), bytes);
+});
+
+test("карточка убирает назначение, изменившееся после чтения реестра", async () => {
+  const registry = new MemoryRegistry();
+  const { m, api } = setup({ registry });
+  await connect(m);
+  const d = await makePlan(m);
+  ready(await m.publishBasis(operation(d)));
+  const stage = "ST-01";
+  const { assignmentVersion } = ready(await m.claim(operation({ ...d, stage })));
+
+  const read = registry.read.bind(registry);
+  let reads = 0;
+  registry.read = async (project) => {
+    const snapshot = await read(project);
+    if (++reads === 2) ready(await m.release(operation({ ...d, stage, assignmentVersion })));
+    return snapshot;
+  };
+  const card = await api.workspace.detail(d.plan);
+  assert.equal(card.revision, d.revision);
+  assert.equal(card.registry, "STALE_SNAPSHOT");
+  assert.equal(card.stages.find((s) => s.id === stage).owner, undefined);
+  assert.deepEqual(card.acceptanceReasons, ["STALE_SNAPSHOT"]);
+  const refreshed = await api.workspace.detail(d.plan);
+  assert.equal(refreshed.registry, null);
+  assert.equal(refreshed.stages.find((s) => s.id === stage).owner, undefined);
+});
+
+test("список v2 показывает архив, пересмотр и блокировку, сбой чтения соседа не скрывает цель", async (t) => {
+  const { root, run, create, api } = setup();
+  const plan = run(create);
+  const file = join(root, plan.path);
+  const source = readFileSync(file, "utf8");
+  const body = source
+    .replace("P2", "P2\n- **Следующий пересмотр:** 2001-01-01")
+    .replace("{#goal}", "{#goal}\n\nТаймер");
+  writeFileSync(file, body);
+  for (const state of ["completed", "cancelled", "blocked", "verifying"]) {
+    writeFileSync(
+      join(file, "../../", state === "blocked" ? "active" : state, state + ".md"),
+      body.replace(plan.id, plan.id + "-" + state.toUpperCase()).replace("active", state),
+    );
+  }
+  const call = await session(t, root);
+  const { plans } = await call("overview");
+  assert.equal(plans.length, 5);
+  for (const p of plans) {
+    assert.equal(p.schema, "strict");
+    assert.equal(p.review.overdue, !["completed", "cancelled"].includes(p.status));
+    assert.equal(p.blocked, p.status === "blocked");
+    assert.equal(p.waiting, p.status === "verifying");
+    assert.ok(api.list({ status: p.status }).some((r) => r.id === p.id));
+  }
+  await assert.rejects(api.graph(plan.id));
+  const { review } = await call("detail", { id: plan.id });
+  assert.deepEqual(review, { date: "2001-01-01", overdue: true });
+  writeFileSync(join(file, "../invalid.md"), Buffer.from([255]));
+  assert.ok((await call("overview")).partial);
+  const card = await call("detail", { id: plan.id });
+  assert.match(card.goal, /Таймер/);
+  assert.equal(card.acceptance, "UNKNOWN");
+});
+
+test("выбор ID в режиме verified не заменяет проверку личности", async (t) => {
+  const authority = {
+    async verify(input) {
+      return { ...input, decision: "READY" };
+    },
+  };
+  const { root, m } = setup({ authority });
+  await connect(m, "verified");
+  const d = await makePlan(m);
+  ready(await m.publishBasis(operation(d)));
+  const call = await session(t, root);
+  const work = await call("work", { actor: "alice" });
+  assert.equal(work.mode, "verified");
+  assert.deepEqual(work.available, []);
+  assert.ok(work.denied.some((r) => r.reasons.includes("AUTHORITY_REQUIRED")));
+});
+
+test("правка первого плана во время проверки второго отменяет персональный допуск", async () => {
+  let change;
+  const authority = {
+    async verify(input) {
+      if (change && input.plan.endsWith("-SECOND")) {
+        change();
+        change = undefined;
+      }
+      return { ...input, decision: "READY" };
+    },
+  };
+  const { root, m, api } = setup({ authority });
+  await connect(m, "verified");
+  const first = await makePlan(m);
+  const second = await makePlan(m, { slug: "second" });
+  for (const plan of [first, second]) ready(await m.publishBasis(operation(plan)));
+  const file = join(root, api.locate(first.plan).path);
+  change = () => writeFileSync(file, readFileSync(file, "utf8").replace("Пауза", "Отмена"));
+  const work = await api.workspace.work("alice");
+  assert.equal(change, undefined);
+  assert.deepEqual(work.available, []);
+  assert.ok(work.partial);
+});
+
+test("изменение цели при проверке следующего плана отменяет подсказку v2", async () => {
+  let change;
+  const authority = {
+    async verify(input) {
+      if (change && input.plan.endsWith("-ZZ-MANAGED")) {
+        change();
+        change = undefined;
+      }
+      return { ...input, decision: "READY" };
+    },
+  };
+  const { root, m, api, git, run, create } = setup({ authority });
+  const { id, path, strategy } = run(create);
+  const file = join(root, path);
+  const text = api.render({ id, title: "Таймер", strategy, sections: sections(1) });
+  writeFileSync(file, text);
+  await connect(m, "verified");
+  const managed = await makePlan(m, { slug: "zz-managed" });
+  ready(await m.publishBasis(operation(managed)));
+  assert.deepEqual((await api.workspace.work("alice")).legacy, [{ plan: id, stage: "ST-01" }]);
+
+  change = () => git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "commit", "-qm", "Advance target", "--allow-empty");
+  const work = await api.workspace.work("alice");
+  assert.equal(change, undefined);
+  assert.equal(readFileSync(file, "utf8"), text);
+  assert.deepEqual(work.legacy, []);
+  assert.deepEqual(work.denied, [{ reasons: ["INPUT_CHANGED"] }]);
+});
