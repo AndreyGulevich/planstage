@@ -5,7 +5,7 @@ import { currentPlan } from '../markdown/directory.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
 import { git, requireRoot, resolveCommit, resolveBranch } from '../git/snapshot.mjs';
-import { activePath, approvalHistory, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
+import { activePath, approvalHistory, deliveryTransition, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
 import { confirmed, inspectPlan } from '../validation/plan.mjs';
 import { measureChanges } from '../git/size.mjs';
 import { witness } from '../providers/manual.js';
@@ -14,7 +14,7 @@ import {
   inspectContractLinks,
   verifyDeliveryContracts,
 } from '../validation/contracts.mjs';
-import { Blocked, requireEvidence as check } from '../providers/gitlab.mjs';
+import { Blocked, pendingReview, recordReview, requireEvidence as check } from '../providers/gitlab.mjs';
 import { read } from '../storage/transactions.mjs';
 import { markdown, rows } from '../markdown/parser.mjs';
 import { revision } from '../markdown/entities.mjs';
@@ -212,6 +212,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const rows = inspectContractLinks(root,info.contracts,{ref:baseSha});
   const planPath = activePath(plan.path);
   const capture = (requests=refs) => provider.capture({
+    ...(info.ownership && strategy.epic && storage.hooks?.deliveryTransition && {[pendingReview]:true}),
     target:stageTarget, strategy, final, refs:requests, planPath,...(reviewStages && {reviewStages}),
     removals:rows.map(r=>r.iid).filter(Boolean),
   });
@@ -223,7 +224,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
         s.pipeline?.sha !== s.headSha || s.pipeline?.status !== 'success' || !s.pipeline.id)) throw Error();
   check(baseSha === targetSha,'База шага расходится с целью GitLab.');
   const dir = storage.owners.get(plan.scope).assets+'/'+plan.slug+'/';
-  const current=approvalHistory(storage,plan,info,first,dir);
+  const current=approvalHistory(storage,plan,info,first,dir,undefined,true);
   const {prior,targetPlan,transition}=current;
   const verifyTransitions=[current.verifyTransition];
   check(prior.contracts.every(row=>info.contracts.some(item=>equal(item,row))),
@@ -238,6 +239,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const verifyLogs = () => [...items].flatMap(([id,item])=>logs(root,evidence,plan,info.steps.get(id),item.sha));
   const checks = verifyLogs();
   const revisions=new Map();
+  let inherited;
   async function earlier(approval,snapshot,saved=false) {
     const historical = await capture([approval]);
     check(historical.targetSha === targetSha && historical.projectId === projectId &&
@@ -255,10 +257,17 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
     }
     catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
     check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
-      (saved || equal(old.strategy,strategy)) && !!old.ownership===!!info.ownership,
+      !!old.ownership===!!info.ownership,
       'Не подтверждена прежняя редакция.');
-    const prior=saved?undefined:approvalHistory(storage,plan,old,historical,dir,snapshot.base);
+    const prior=saved?undefined:approvalHistory(storage,plan,old,historical,dir,snapshot.base,true);
     if (prior) verifyTransitions.push(prior.verifyTransition);
+    if (!saved && (!equal(old.strategy,snapshot.approvedInfo.strategy) || snapshot.needsReview)) {
+      const {input,verify}=deliveryTransition(storage,plan,dir,prior,snapshot);
+      verifyTransitions.push(verify);
+      if (snapshot.needsReview) inherited={verify,data:{...input,project,projectId,planTargetSha,
+        number:Number(snapshot.source.mr.split('/').at(-1)),author:snapshot.source.author,
+        previousNumber:approval.iid,previousHead:source.headSha,reviewer:source.approvers.find(id=>id!==source.author)}};
+    }
     return {old,prior,historical,approval};
   }
   // Полномочия автора каждой корректировки восстанавливаем до создания,
@@ -329,6 +338,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   if (!verifyTransitions.every(verify=>verify()) || !equal(first,second) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
       (!delivered && initial.revision !== plan.revision)) throw Error();
   return {project,projectId,target,stageTarget,targetSha,planTargetSha,baseSha,sources,
+    ...(inherited && {deliveryReview:recordReview(inherited)}),
     approvedRevision:revision(first.planText),deletions:first.deletions,checks,history,measurements,
     ...(transition && {transitionRevision:transition.revision,sourceRevision:transition.sourceRevision})};
 }

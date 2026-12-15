@@ -484,12 +484,15 @@ async function singleHistory(t,{separate=false,review}={}) {
   const provider=createGitlabProvider({project,currentUser:async()=>({id:typeof facts.user==='function'?facts.user():facts.user}),
     async get(url,query) {
       if (!url) return {id:7,web_url:project};
+      if (url==='/repository/branches/epic') return {name:'epic',commit:{id:requests.at(-1).sha}};
+      if (url==='/merge_requests') return [{iid:42,state:'opened',project_id:7,source_project_id:7,
+        target_project_id:7,source_branch:'epic',target_branch:'next',sha:requests.at(-1).sha}];
       if (url==='/repository/branches/next') return {name:'next',commit:{id:requests.at(-1).sha}};
       if (url==='/repository/merge_base') return {id:query['refs[]'][0]};
       if (url.endsWith('/raw')) return requests.find(r=>r.sha===query.ref)?.body;
       const iid=Number(url.split('/')[2]);
       const {sha,start,source,author}=requests[iid-1];
-      if (url.endsWith('/approvals')) return {iid,project_id:7,sha,approved:facts.revoked!==iid,approved_by:[{user:{id:facts.reviewer??12}}]};
+      if (url.endsWith('/approvals')) return {iid,project_id:7,sha,approved:facts.revoked!==iid,approved_by:[{user:{id:facts.reviewers?.[iid]??facts.reviewer??12}}]};
       if (url.startsWith('/pipelines/')) return {id:iid,sha,source:'merge_request_event',ref:'refs/merge-requests/'+iid+'/head',status:'success',project_id:7};
       return {iid,web_url:project+'/-/merge_requests/'+iid,project_id:7,source_project_id:7,target_project_id:7,
         state:'merged',title:'Таймер',draft:false,sha,source_branch:source,target_branch:'next',author:{id:facts[author]},has_conflicts:false,
@@ -549,8 +552,54 @@ async function singleHistory(t,{separate=false,review}={}) {
     write(path,active);
     return active;
   };
-  return {api,id,stage,facts,transfer,deliver,current,git,change:text=>write(path,text)};
+  return {api,id,stage,facts,transfer,deliver,current,git,change:text=>write(path,text),
+    provider,root,write,merge,path,branch,report,header,link,first};
 }
+
+async function switchDelivery(t,edit=text=>text) {
+  const {id,stage,facts,current,git,change,provider,root,write,merge,path,branch,report,header,link,first}=await singleHistory(t);
+  const config='.planstage/config.yaml';
+  write(config,readFileSync(join(root,config),'utf8').replace('- direct-mr','- direct-mr\n    - epic-mr').replace('epicMerge: []','epicMerge: [mr]'));
+  const updated=edit(current.replace('target: next','target: next\n  epic: epic\n  epicMerge: mr'));
+  change(updated);
+  write(report+'plan.md',header+'- Операция — корректировка\n- MR плана — '+link+'\n');
+  const merged=merge(branch,'author',updated);
+  git('update-ref','refs/remotes/origin/epic',merged);
+  change(updated.replace('!1 '+first,'!2 '+merged));
+  facts.reviewers={2:10};
+  const ready=hook=>createPlanStage({root,provider,hooks:hook?{deliveryTransition:hook}:{}}).readiness(id,{stage,base:'origin/epic'});
+  return {ready,facts,provider,first,merged,updated};
+}
+
+test('Перенос в Epic сохраняет проверенное ревью только для разрешённой пары редакций',async t=>{
+  const {ready,facts,provider,first,merged,updated}=await switchDelivery(t);
+  const allow=input=>input.previous===first && input.head===merged && input.merged===merged &&
+    input.epic==='epic' && input.target==='next' && input.revision===revision(updated);
+  const result=await ready(allow);
+  assert.equal(result.readiness,'READY',JSON.stringify(result));
+  assert.equal((await ready()).readiness,'BLOCKED');
+  assert.equal((await ready(()=>false)).readiness,'BLOCKED');
+  assert.deepEqual(result.sources[0].approvers,[10]);
+  const inspect=proof=>provider.inspect({number:2,head:merged,merged,target:'next',base:merged},true,true,proof);
+  await assert.rejects(inspect());
+  await assert.rejects(inspect({...result.deliveryReview}));
+  const checked=await inspect(result.deliveryReview);
+  assert.equal(checked.approver,12);
+  assert.equal(checked.approvalHead,first);
+  assert.equal(checked.inheritedReview.previous,first);
+  facts.reviewers[1]=10;
+  await assert.rejects(inspect(result.deliveryReview));
+  assert.equal((await ready(allow)).readiness,'BLOCKED');
+  facts.reviewers[1]=12;
+  facts.revoked=1;
+  await assert.rejects(inspect(result.deliveryReview));
+  assert.equal((await ready(allow)).readiness,'BLOCKED');
+});
+
+test('Перенос в Epic не разрешает менять содержание шага',async t=>{
+  const {ready}=await switchDelivery(t,text=>text.replaceAll('Остановка','Завершение'));
+  assert.equal((await ready(()=>true)).readiness,'BLOCKED');
+});
 
 test('Владелец получает проверенный этап и контекст без назначения, actor не удостоверяет личность',async t=>{
   const {api,id,stage,facts,current,change}=await singleHistory(t);

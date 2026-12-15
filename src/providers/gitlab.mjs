@@ -88,13 +88,24 @@ export function createGitlabProvider({
       known(branch?.name === name && sha(branch.commit?.id));
       return branch.commit.id;
     },
-    inspect: (request, verify, strictApproval = false) => inspectChange(project, get, request, verify, strictApproval),
+    /** @param {unknown} [deliveryReview] */
+    inspect: (request, verify, strictApproval = false, deliveryReview) =>
+      inspectChange(project, get, request, verify, strictApproval, deliveryReview),
     capture: (request) => capture({ project, get }, request) };
+}
+
+// Only the full enterprise history walk can defer the independence check or
+// issue a receipt. A serialized result must be verified again before reuse.
+export const pendingReview = Symbol('pendingReview');
+const receipts = new WeakMap();
+export function recordReview({data,verify}) {
+  receipts.set(Object.freeze(data),verify);
+  return data;
 }
 
 // В штатном GET /approvals нет SHA. Сверяем версию diff и учитываем
 // только независимые одобрения, полученные строго после её создания.
-async function currentApprovers(get, mr, approval) {
+async function currentApprovers(get, mr, approval, defer = false) {
   same(approval.iid, mr.iid, 'Одобрение другого MR.');
   same(approval.project_id, mr.project_id, 'Одобрение другого проекта.');
   known(id(mr.author?.id) && approval.approved_by.every(row => id(row?.user?.id)));
@@ -125,11 +136,11 @@ async function currentApprovers(get, mr, approval) {
     const created = time(latest.created_at);
     rows = rows.filter(row => time(row.approved_at) > created);
   }
-  requireEvidence(rows.some(row => row.user.id !== mr.author.id), 'Нет независимого одобрения текущей версии MR.');
+  requireEvidence(rows.some(row => defer || row.user.id !== mr.author.id), 'Нет независимого одобрения текущей версии MR.');
   return rows.map(row => row.user.id).sort((a,b) => a-b);
 }
 
-async function capture({ project, get }, { target, refs, planPath, removals, strategy, final, comparePlanHead = false, reviewStages = false }) {
+async function capture({ project, get }, { target, refs, planPath, removals, strategy, final, comparePlanHead = false, reviewStages = false, [pendingReview]: defer = false }) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -243,7 +254,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
       known(approval.approved_by.every((row) => id(row.user?.id)));
       record.approvers = approval.approved_by.map((row) => row.user.id).sort();
       if (strategy) {
-        record.approvers = await currentApprovers(get, mr, approval);
+        record.approvers = await currentApprovers(get, mr, approval, defer && stage === 'plan');
       }
     }
     const pipeline = mr.head_pipeline;
@@ -273,7 +284,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
 }
 
 // Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Enterprise.
-async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval) {
+async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval, receipt) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -308,9 +319,22 @@ async function inspectChange(project, get, { number, target, base, head, merged 
     if (!strictApproval && approval.sha !== undefined) match(approval.sha, head);
     known(typeof approval.approved === 'boolean' && Array.isArray(approval.approved_by));
     requireEvidence(approval.approved && approval.approved_by.length && !(approval.approvals_left > 0), 'Нет одобрения MR.');
-    const approver = strictApproval
-      ? (await currentApprovers(get, mr, approval)).find(user => user !== mr.author.id)
+    const inherit = strictApproval && receipts.has(receipt) && receipt.project === project &&
+      receipt.projectId === projectId && receipt.target === target && receipt.number === number &&
+      receipt.head === head && receipt.merged === merged && receipt.planTargetSha === base &&
+      receipt.author === mr.author?.id && receipts.get(receipt)();
+    let approver = strictApproval
+      ? (await currentApprovers(get, mr, approval, inherit)).find(user => user !== mr.author.id)
       : approval.approved_by[0]?.user?.id;
+    if (!approver && inherit) {
+      const prior = await inspectChange(project, get, {
+        number: receipt.previousNumber, head: receipt.previousHead, merged: receipt.previous, target, base,
+      }, true, true);
+      match(prior.author, receipt.author);
+      match(prior.approver, receipt.reviewer);
+      approver = prior.approver;
+      result.inheritedReview = receipt;
+    }
     const run = mr.head_pipeline;
     known(id(approver) && id(run?.id));
     match(run.sha, head);
@@ -324,7 +348,7 @@ async function inspectChange(project, get, { number, target, base, head, merged 
     requireEvidence(ci.status === 'success' && run.status === 'success', 'Нет успешного CI.');
     Object.assign(result, { approver, run: run.id, runHead: ci.sha,
       ...(strictApproval && {author:mr.author.id}),
-      ...(strictApproval || approval.sha === head ? {approvalHead:head} : {}) });
+      ...(strictApproval || approval.sha === head ? {approvalHead:result.inheritedReview?.previousHead ?? head} : {}) });
   }
   const branch = await get('/repository/branches/' + encodeURIComponent(target));
   match(branch.name, target);

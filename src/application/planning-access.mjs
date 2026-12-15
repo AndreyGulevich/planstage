@@ -24,7 +24,7 @@ function policy(base) {
       type:identifier(provider.type), project:identifier(provider.project),
       methods:methods(provider,["inspect","capture","branchHead"]),
     },
-    hooks:methods(hooks,["verifyChecks","verifySeries","closure","unstarted","classify","transition"]),
+    hooks:methods(hooks,["verifyChecks","verifySeries","closure","unstarted","classify","transition","deliveryTransition"]),
   });
 }
 
