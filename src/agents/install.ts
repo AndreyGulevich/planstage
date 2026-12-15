@@ -52,7 +52,7 @@ export function agentSkills(root: string, action: "install" | "update", options:
     if (raw === null && action === "update") throw Error("Сначала выполните planstage agent install --agents " + id);
     const installed = raw === null ? undefined : readManifest(raw, manifest, id);
     const hashes = installed?.hashes ?? {};
-    const expected = installed?.version === version ? skills
+    const expected = installed?.version === version || installed?.version === "0.15.0" ? skills
       : installed && ["0.12.0", "0.12.1", "0.13.0", "0.13.1", "0.14.0"].includes(installed.version) ? reviewedSkills
       : originalSkills;
     if (installed && (Object.keys(hashes).length !== expected.length || expected.some((s) => !Object.hasOwn(hashes, s))))

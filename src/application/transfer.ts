@@ -1,4 +1,5 @@
 import { checkRegistryState, type Outcome, type Registry, type Snapshot } from "../core/registry.js";
+import { legacyWriteBlocked } from "../storage/transactions.mjs";
 import { checkedRegistry } from "../storage/registry.js";
 import { gitIdentity, localRegistry, readBinding, writeBinding } from "../storage/git-registry.js";
 import { hash, opId } from "./enroll.mjs";
@@ -64,6 +65,7 @@ function switchBindings(input: TransferRequest, frozen: Frozen[], preview = fals
     }
   }
   const bindings = clones.map(({root,source}) => {
+    if (legacyWriteBlocked(root)) throw new Refused("MIGRATION_REQUIRED");
     const clone = gitIdentity(root).clone;
     if (expected.get(clone) !== source) throw Error();
     expected.delete(clone);

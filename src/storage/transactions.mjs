@@ -18,6 +18,22 @@ import { hostname } from "node:os";
 import { isDeepStrictEqual as same } from "node:util";
 import { gitIdentity, marker as gitRoot } from "./git-files.mjs";
 import { safe, stat } from "../config/roots.mjs";
+import { migrationBlocksWrites } from "../kernel/legacy/guard.mjs";
+
+// В обычном клоне достаточно проверки служебного пути без запуска Git.
+// Связанное рабочее дерево должно проверить gitdir и общий каталог.
+export function legacyWriteBlocked(root) {
+  try {
+    const local = realpathSync(root);
+    const top = gitRoot(local);
+    const dot = top && join(top,".git");
+    const common = !dot ? null : stat(dot)?.isDirectory() ? dot : gitIdentity(local).common;
+    return migrationBlocksWrites(local,top,common);
+  } catch { return true; }
+}
+export function assertLegacyWritable(root) {
+  if (legacyWriteBlocked(root)) throw Error("MIGRATION_REQUIRED");
+}
 
 export function git(root, ...args) {
   const { status, stdout, stderr } = spawnSync("git", args, { cwd: root, encoding: "utf8" });
@@ -289,6 +305,7 @@ export function pendingTransaction(root, params) {
 /** @param {{saved?: object, guard: (token?:string) => void, rollback: boolean}} [checks] */
 export function transaction(root, params, dry, prepare, verify, checks) {
   return locked(root, (journal, checkLock) => {
+    if (!dry && !preparation(root)) assertLegacyWritable(root);
     const info = stat(journal);
     if (info && !info.isFile()) throw Error("Проверьте журнал " + journal);
     const saved = info ? JSON.parse(readFileSync(journal, "utf8")) : undefined;
@@ -445,11 +462,13 @@ export function withSetupLock(root, prepare) {
 // При вызове из управляемой операции подготовка идёт под блокировкой копии.
 // Проверяем версию по реальному документу, включая восстановленный из журнала.
 export function assertWriteMode(root, schemaVersion) {
+  if (!preparation(root)) assertLegacyWritable(root);
   if ((schemaVersion===3 || schemaVersion===4) && !preparation(root)) throw Error("Нужен управляемый режим");
 }
 
 export async function withInitLock(root, prepare) {
   const directory = realpathSync(root);
+  assertLegacyWritable(directory);
   const top = gitRoot(directory);
   if (!top) return prepare(directory);
   const run = async lock => {

@@ -18,9 +18,14 @@ const [command = "--help"] = args;
 const help = [
   "PlanStage " + version,
   "planstage [--help | --version] [--json]",
+  "planstage core list|status|explore|next|context|receipt [--json] < input.json",
+  "planstage core ACTION [--preview | --apply] [--json] < input.json",
+  "planstage core migrate inspect|preview|apply|verify|rollback [--isolated-copy] [--json] < input.json",
+  "planstage core clients list|preview|apply [--json] < input.json",
   "planstage create --interactive",
   "planstage catalog | migration-report | builder preview|create|previewPreset|savePreset < input.json",
   "planstage ui",
+  "planstage ui --core",
   "planstage ui --codex",
   "planstage codex check REQUEST_ID --json",
   "planstage planning capabilities --json",
@@ -60,6 +65,7 @@ const help = [
   "      --json     Вывести ответ в формате JSON",
 ].join("\n");
 
+if (command==="core") return (await import("../dist/cli/core.mjs")).runCore(process.cwd(),args.slice(1),json,options.core);
 const boundary = command === "verify-delivery-boundary";
 const migration = command === "migrate-delivery";
 const agent = command === "agent";
@@ -73,10 +79,10 @@ const proof = command === "acceptance" || command === "delivery" || command === 
 const audit = command === "doctor" || command === "check";
 const managed = managedCommand(process.cwd(), command, args.slice(1));
 const wizard = ["catalog","builder","migration-report"].includes(command) || command==="create" && args.includes("--interactive");
-if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==="--codex"))) {
+if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core","--codex"].includes(args[1])))) {
   const root = process.cwd();
-  const desktop = args.length===2 ? (await import("../dist/providers/codex-desktop.mjs")).desktop(root) : undefined;
-  const ui = await (await import("../dist/cli/ui.mjs")).startUI(root, { desktop });
+  const desktop = args[1]==="--codex" ? (await import("../dist/providers/codex-desktop.mjs")).desktop(root) : undefined;
+  const ui = await (await import("../dist/cli/ui.mjs")).startUI(root, { desktop,core:args[1]==="--core"?(options.core??{}):undefined });
   process.once("SIGINT", ui.close);
   process.once("SIGTERM", ui.close);
   console.log("PlanStage · "+ui.url+"\nДля остановки нажмите Ctrl+C");

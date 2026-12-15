@@ -1,0 +1,543 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as api from '../../dist/kernel/decision/index.mjs'
+
+const now = '2026-03-10T12:00:00Z'
+const until = '2026-03-11T00:00:00Z'
+const task = (id, fields = {}) => ({ id, kind: 'task', title: id, criterion: 'passes', progress: 'pending', ...fields })
+const plan = {
+  version: 5, project: 'demo', id: 'P', generation: 1, title: 'Release', goal: 'Send',
+  status: 'active', units: [task('S', { kind: 'stage' }), task('A', { parent: 'S', paths: ['src/a'] }), task('B')],
+  layout: 'file', schema: 'lightweight', workflow: 'guided', type: 'feature', checks: [], requirements: [], documents: {}
+}
+const actor = { id: 'alice', source: 'local', workspace: 'one' }
+const coordination = { mode: 'single-owner', identity: 'local' }
+const base = { plan, now, action: 'implement', unit: 'A', actor }
+const owner = () => ({ id: 'alice', generation: 1, revision: api.decisionRevision(plan) })
+const owned = () => ({ ...base, policy: { coordination }, facts: { owner: owner() } })
+const expect = (result, status, code) => {
+  assert.equal(result.status, status, JSON.stringify(result.reasons))
+  if (code) assert.ok(result.reasons.some(r => r.code === code), JSON.stringify(result.reasons))
+}
+
+test('Принятая редакция допускает владельца без захвата, правка в плане прав не даёт', () => {
+  const request = owned()
+  const decision = api.decide(request)
+  expect(decision, 'READY')
+  assert.equal(decision.coordination.claimRequired, false)
+  assert.deepEqual(decision, api.decide(structuredClone(request)))
+  expect(api.decide({ ...request, actor: { id: 'mallory' } }), 'BLOCKED', 'NOT_OWNER')
+  expect(api.decide({ ...request, facts: {}, plan: { ...plan, owner: owner() } }), 'UNKNOWN')
+  expect(api.decide({ ...request, actor: undefined }), 'UNKNOWN')
+  expect(api.decide({ ...request, facts: { owner: null } }), 'BLOCKED')
+  expect(api.decide({ ...request, plan: { ...plan, generation: 2 } }), 'BLOCKED')
+  expect(api.decide({ ...request, facts: { owner: { ...owner(), transferPending: true } } }), 'BLOCKED')
+  expect(api.decide({ ...request, policy: { coordination: { ...coordination, identity: 'none' } } }), 'BLOCKED')
+  const progressed = structuredClone(plan)
+  progressed.units[2].progress = 'done'
+  expect(api.decide({ ...request, plan: progressed }), 'READY')
+  progressed.units[2].criterion = 'changed'
+  expect(api.decide({ ...request, plan: progressed }), 'BLOCKED', 'STALE_OWNER')
+})
+
+test('Одинаковые имена из других источников не удостоверяют личность. Требуются полномочия на актуальную редакцию', () => {
+  for (const source of ['github', 'gitlab', 'external']) {
+    const identity = { source, server: 'demo.example', project: plan.project }
+    const request = {
+      ...owned(), policy: { coordination: { ...coordination, identity: source, server: identity.server } },
+      actor: { ...actor, ...identity, authorized: true, expiresAt: until, revoked: false, kind: 'human' },
+      facts: { owner: { ...owner(), ...identity } }
+    }
+    expect(api.decide(request), 'READY')
+    for (const patch of [{ server: 'fake.example' }, { project: 'other' }, { source: 'local' }, { revoked: true }, { expiresAt: now }]) {
+      expect(api.decide({ ...request, actor: { ...request.actor, ...patch } }), 'BLOCKED')
+    }
+    expect(api.decide({ ...request, actor: { ...request.actor, authorized: undefined } }), 'UNKNOWN')
+    expect(api.decide({ ...request, actor: { ...request.actor, kind: undefined } }), 'UNKNOWN')
+    expect(api.decide({ ...request, actor: { ...request.actor, kind: 'agent' } }), 'BLOCKED')
+  }
+})
+
+test('Делегация ограничивает действия, адресата, срок, предмет и поколение, агент в учётной записи владельца проверяется отдельно', () => {
+  const delegate = { ...actor, id: 'helper', kind: 'agent' }
+  const grant = { from: 'alice', to: 'helper', actions: ['implement'], generation: 1, unit: 'A', expiresAt: until }
+  for (const delegation of ['agents', 'team', 'explicit', 'none']) {
+    const request = { ...owned(), actor: delegate, policy: { coordination: { ...coordination, delegation, team: ['helper'] } },
+      facts: { owner: owner(), delegations: [grant] } }
+    expect(api.decide(request), delegation === 'none' ? 'BLOCKED' : 'READY')
+    expect(api.decide({ ...request, action: 'write' }), 'BLOCKED')
+    for (const patch of [{ from: 'other' }, { unit: 'B' }, { generation: 2 }, { expiresAt: now }, { revoked: true }]) {
+      expect(api.decide({ ...request, facts: { ...request.facts, delegations: [{ ...grant, ...patch }] } }), 'BLOCKED')
+    }
+    expect(api.decide({ ...request, actor: { ...actor, kind: 'agent' } }), 'BLOCKED')
+  }
+  expect(api.decide({ ...owned(), policy: { coordination: { ...coordination, humanOnly: true } } }), 'BLOCKED')
+})
+
+test('Свободное назначение сохраняет ограничения записи, роли, статуса, стадии и предков', () => {
+  expect(api.decide(base), 'READY')
+  expect(api.decide({ ...base, action: 'write', policy: { coordination: { permissions: { write: ['bob'] } } } }), 'BLOCKED')
+  expect(api.decide({ ...base, action: 'launch' }), 'BLOCKED')
+  for (const state of [{ status: 'blocked' }, { phase: 'verifying' }, { executionRestricted: true }, { legacy: { draftsOnly: true } }]) {
+    expect(api.decide({ ...base, plan: { ...plan, ...state } }), 'BLOCKED')
+  }
+  const blocked = structuredClone(plan)
+  blocked.units[0].blocked = true
+  for (const action of ['implement', 'write', 'resume']) expect(api.decide({ ...base, plan: blocked, action }), 'BLOCKED')
+  expect(api.decide({ ...base, unit: 'B', plan: blocked }), 'READY')
+  expect(api.decide({ ...base, unit: 'S', plan: blocked, action: 'resume' }), 'READY')
+  expect(api.decide({ ...base, unit: 'S', plan: { ...blocked, status: 'blocked' }, action: 'resume' }), 'BLOCKED')
+  blocked.units[2].dependsOn = ['A']
+  expect(api.decide({ ...base, unit: 'B', plan: blocked }), 'BLOCKED')
+  blocked.units[1].parent = 'A'
+  expect(api.decide({ ...base, plan: blocked }), 'BLOCKED')
+  const denial = api.decide({ ...owned(), plan: blocked, facts: {} })
+  expect(denial, 'BLOCKED')
+  assert.ok(denial.reasons.some(reason => reason.status === 'UNKNOWN'))
+})
+
+test('Последовательный порядок, оценка и лимит не исчезают при свободной координации', () => {
+  expect(api.decide({ ...base, unit: 'B', policy: { execution: { order: 'sequential' } } }), 'BLOCKED')
+  const request = { ...base, policy: { execution: { size: { task: { mode: 'hard', limit: 3 } } } } }
+  expect(api.decide(request), 'UNKNOWN')
+  expect(api.decide({ ...request, facts: { sizes: { A: { added: 2, deleted: 2 } } } }), 'BLOCKED')
+  expect(api.decide({ ...request, facts: { sizes: { A: { added: 1, deleted: 2 } } } }), 'READY')
+  request.policy.execution.size.task.mode = 'warn'
+  const warning = api.decide(request)
+  expect(warning, 'READY')
+  assert.equal(warning.warnings.length, 1)
+})
+
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+
+const empty = { version: 0, entries: [] }
+const claim = { ...base, operationId: 'take-1', action: 'claim', expectedVersion: 0,
+  facts: { registry: empty }, policy: { coordination: { mode: 'self', identity: 'local', registry: 'local', exclusivity: 'files' } } }
+const change = (input, coordination) => ({ ...input, policy: { coordination: { ...input.policy.coordination, ...coordination } } })
+
+test('Захват и освобождение требуют версии, проверяют повтор, область файлов, родителя и состояние источника', () => {
+  const first = api.registerAssignment(claim)
+  expect(first, 'READY')
+  const facts = { registry: first.registry }
+  assert.equal(first.registry.version, 1)
+  assert.equal(empty.entries.length, 0)
+  const next = { ...claim, facts }
+  assert.equal(api.registerAssignment(next).replayed, true)
+  expect(api.registerAssignment({ ...next, actor: { ...actor, id: 'guest' } }), 'BLOCKED', 'OPERATION_CONFLICT')
+  expect(api.registerAssignment({ ...next, operationId: 'take-2' }), 'BLOCKED', 'REGISTRY_CONFLICT')
+  expect(api.decide({ ...next, action: 'implement' }), 'READY')
+  expect(api.decide({ ...next, action: 'implement', actor: { ...actor, workspace: 'two' } }), 'BLOCKED')
+  expect(api.decide({ ...next, facts: {} }), 'UNKNOWN')
+  expect(api.decide({ ...next, facts: { registry: { ...first.registry, frozen: true } } }), 'BLOCKED')
+  expect(api.decide({ ...next, unit: 'B' }), 'UNKNOWN')
+  const collision = { ...next, unit: 'B', actor: { id: 'guest' }, plan: structuredClone(plan) }
+  collision.plan.units[2].paths = ['src/./a/index']
+  expect(api.decide(collision), 'BLOCKED', 'PATH_BUSY')
+  collision.plan.units[2].paths = ['src/../b']
+  expect(api.decide(collision), 'BLOCKED', 'PATH_INVALID')
+  collision.plan.units[2].paths = ['src/b']
+  expect(api.decide(collision), 'READY')
+  expect(api.decide(change(collision, { limit: 1 })), 'BLOCKED', 'SLOT_LIMIT')
+  expect(api.decide(change({ ...next, unit: 'S', actor: { id: 'guest' } }, { exclusivity: 'stage' })), 'BLOCKED')
+  const release = { ...next, action: 'release', operationId: 'free', expectedVersion: 1 }
+  expect(api.registerAssignment({ ...release, actor: { id: 'guest' } }), 'BLOCKED')
+  const freed = api.registerAssignment(release)
+  assert.equal(freed.registry.entries.length, 0)
+  assert.equal(freed.registry.version, 2)
+  expect(api.decide({ ...next, facts: { registry: freed.registry }, action: 'implement' }), 'BLOCKED')
+})
+
+test('Плановое, ручное и произвольное назначение не дают права на чужой резерв', () => {
+  const planned = change(claim, { mode: 'planned', planned: { A: actor.id } })
+  expect(api.decide(planned), 'READY')
+  expect(api.decide({ ...planned, actor: { id: 'guest' } }), 'BLOCKED')
+  expect(api.decide(change(claim, { mode: 'custom' })), 'BLOCKED')
+  expect(api.decide(change(claim, { mode: 'custom', assignment: 'self' })), 'READY')
+  const coordinator = change(claim, { mode: 'coordinator', coordinators: ['alice'] })
+  expect(api.decide(coordinator), 'BLOCKED')
+  const assign = { ...coordinator, action: 'assign', assignee: { id: 'bob', workspace: 'two' } }
+  expect(api.registerAssignment({ ...assign, actor: { id: 'guest' } }), 'BLOCKED')
+  const result = api.registerAssignment(assign)
+  expect(result, 'READY')
+  const start = { ...coordinator, facts: { registry: result.registry }, action: 'implement', actor: assign.assignee }
+  expect(api.decide(start), 'READY')
+  expect(api.decide({ ...start, plan: { ...plan, goal: 'updated' } }), 'BLOCKED', 'STALE_ASSIGNMENT')
+  const warning = change({ ...claim, facts: start.facts }, { exclusivity: 'advisory', mode: 'none' })
+  assert.ok(api.decide(warning).warnings.length)
+})
+
+async function serveRegistry(file, crash = false) {
+  const context = change(claim, { registry: 'shared', limit: 1 })
+  const module = new URL('../../dist/kernel/decision/index.mjs', import.meta.url).href
+  const service = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createServer } from 'node:http'
+    import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+    import { registryRequest } from '${module}'
+    const file = ${JSON.stringify(file)}
+    const server = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const request = JSON.parse(body)
+      const context = ${JSON.stringify(context)}
+      context.actor.id = req.headers.authorization
+      const registry = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { version: 0, entries: [] }
+      const result = registryRequest({ registry, request, context, scope: 'demo' })
+      if (result.registry?.version > registry.version) {
+        writeFileSync(file + '.new', JSON.stringify(result.registry), { flush: true })
+        renameSync(file + '.new', file)
+        if (${crash}) process.exit(0)
+      }
+      res.end(JSON.stringify(result.response))
+    })
+    server.listen(0, '127.0.0.1', () => process.send(server.address().port))
+  `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  const [port] = await Promise.race([once(service, 'message'), once(service, 'exit').then(() => { throw Error('Registry exited before listen') })])
+  const client = auth => api.createSharedRegistryClient({
+    scope: 'demo', address: 'http://127.0.0.1:' + port, auth,
+    transport: async ({ address, auth, request }) => (await fetch(address, {
+      method: 'POST', headers: { authorization: auth }, body: JSON.stringify(request)
+    })).json()
+  })
+  return { client, service }
+}
+
+test('Два клиента одного сервиса, гонка за последний слот, перезапуск после потери ответа и запрет чужого повтора', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'planstage-decision-'))
+  const file = path.join(dir, 'registry.json')
+  const servers = []
+  t.after(async () => {
+    for (const server of servers) if (server.exitCode === null) server.kill()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const first = await serveRegistry(file, true)
+  servers.push(first.service)
+  const client = first.client('alice')
+  const request = { operationId: 'a', expectedVersion: 0, action: 'claim', unit: 'A', project: 'demo', plan: 'P', generation: 1 }
+  const exit = once(first.service, 'exit')
+  expect(await client.apply(request), 'UNKNOWN')
+  await exit
+  expect(await client.read(), 'UNKNOWN')
+  const second = await serveRegistry(file)
+  servers.push(second.service)
+  const alice = second.client('alice')
+  const bob = second.client('bob')
+  assert.equal((await alice.lookup(request)).replayed, true)
+  assert.equal((await alice.apply(request)).replayed, true)
+  const stolen = await bob.lookup(request)
+  expect(stolen, 'BLOCKED', 'OPERATION_CONFLICT')
+  assert.equal(stolen.registry, undefined)
+  assert.equal((await alice.read()).registry.version, 1)
+  expect(await alice.apply({ ...request, operationId: 'release', expectedVersion: 1, action: 'release' }), 'READY')
+  const race = await Promise.all([alice, bob].map((c, i) => c.apply({ ...request, expectedVersion: 2, operationId: 'race' + i })))
+  assert.deepEqual(race.map(r => r.status).sort(), ['BLOCKED', 'READY'])
+  const final = await bob.read()
+  assert.equal(final.registry.version, 3)
+  assert.equal(final.registry.entries.length, 1)
+  assert.equal(final.registry.operations, undefined)
+})
+
+const finished = { ...plan, units: plan.units.map(unit => ({ ...unit, progress: 'done' })) }
+function signed(policy, fields = {}) {
+  return { id: 'alice', source: 'user', subject: 'plan', authorized: true, decision: 'approved',
+    revision: api.decisionRevision(finished), policyDigest: api.decisionPolicyDigest(policy), ...fields }
+}
+const closing = (policy, facts = {}) => ({ plan: finished, policy, actor, action: 'complete', facts, now })
+
+test('Согласование проверяет старые связи, порядок, независимость, кворум и точное слияние', () => {
+  const graph = { edges: [['FR2', 'ST2'], ['ST2', 'CHECK3']], complete: true }
+  const impact = api.reviewImpact({ mode: 'impact', changed: ['FR2'], before: graph, after: { ...graph, edges: [] } })
+  assert.deepEqual(impact.subjects.sort(), ['CHECK3', 'FR2', 'ST2'])
+  assert.deepEqual(api.reviewImpact({ mode: 'impact', changed: ['goal'], before: graph, after: graph }).subjects, ['plan'])
+  assert.deepEqual(api.reviewImpact({ mode: 'impact', changed: ['FR2'], before: graph }).subjects, ['plan'])
+  expect(api.reviewImpact({ mode: 'manual', changed: ['FR2'] }), 'UNKNOWN')
+  const policy = { review: { mode: 'impact', plan: { required: true, independent: true, sources: ['gitlab'], quorum: 2, requireMerge: true } } }
+  const first = signed(policy, { source: 'gitlab', independent: true, merged: true, inBase: true, mergeVerified: true })
+  const other = { ...first, id: 'bob' }
+  const evaluate = (reviews, authors = ['eve']) => api.decide({ ...base, policy, facts: { reviews, authors } })
+  expect(evaluate([first, other]), 'READY')
+  expect(evaluate([first, other], null), 'UNKNOWN')
+  expect(evaluate([first, other], ['alice']), 'BLOCKED')
+  expect(evaluate([first, { ...other, principal: 'alice' }]), 'BLOCKED')
+  for (const patch of [{ decision: 'rejected' }, { revoked: true }, { inBase: false }, { source: 'agent' },
+    { remarks: [{ required: true, resolved: false }] }, { revision: 'old' }, { policyDigest: 'stale' }]) {
+    expect(evaluate([first, { ...other, ...patch }]), 'BLOCKED')
+  }
+  expect(evaluate([first, { ...other, mergeVerified: undefined }]), 'UNKNOWN')
+  expect(evaluate([]), 'BLOCKED')
+  expect(evaluate(undefined), 'UNKNOWN')
+  expect(api.decide({ ...base, policy, action: 'review' }), 'READY')
+})
+
+test('Условия решения о приёмке не зависят от него самого. Обязательные факты не выводятся из прогресса', () => {
+  expect(api.decide({ ...closing({}), plan }), 'BLOCKED')
+  expect(api.decide(closing({}, { pendingOperations: ['op'] })), 'BLOCKED')
+  expect(api.decide({ ...closing({}), plan: { ...finished, units: [] } }), 'BLOCKED')
+  const withChecks = { ...finished, checks: [{ id: 'C1', type: 'test' }] }
+  expect(api.decide({ ...closing({}), plan: withChecks }), 'UNKNOWN')
+  expect(api.decide({ ...closing({}, { checks: { status: 'READY' } }), plan: withChecks }), 'READY')
+  const policy = { acceptance: { mode: 'manual', require: ['implementation', 'checks', 'verification', 'release', 'deployment'] } }
+  const facts = Object.fromEntries(['checks', 'verification', 'release', 'deployment'].map(key => [key, { status: 'READY' }]))
+  const request = closing(policy, facts)
+  expect(api.decide({ ...request, action: 'accept' }), 'READY')
+  expect(api.decide(request), 'UNKNOWN')
+  expect(api.decide({ ...request, facts: { ...facts, approvals: [] } }), 'BLOCKED')
+  expect(api.decide({ ...request, facts: { ...facts, verification: undefined, checks: { status: 'BLOCKED' } } }), 'BLOCKED')
+  expect(api.decide({ ...request, facts: { ...facts, approvals: [signed(policy)] } }), 'READY')
+  expect(api.decide({ ...request, facts: { ...facts, approvals: [signed(policy, { subject: 'A' })] } }), 'BLOCKED')
+  expect(api.decide({ ...request, facts: { ...facts, approvals: [signed(policy)], release: { status: 'READY', revoked: true } } }), 'BLOCKED')
+})
+
+test('Семь способов приёмки, явные исключения и просроченные решения', () => {
+  for (const mode of ['none', 'automatic']) expect(api.decide(closing({ acceptance: { mode } })), 'READY')
+  for (const [mode, source] of [['manual', 'user'], ['agent', 'agent'], ['external', 'external'], ['independent', 'user']]) {
+    const policy = { acceptance: { mode } }
+    const proof = signed(policy, { source, reportVerified: true, independent: true })
+    const evaluate = patch => api.decide(closing(policy, { approvals: [{ ...proof, ...patch }], authors: ['bob'] }))
+    expect(evaluate({}), 'READY')
+    for (const patch of [{ revoked: true }, { expiresAt: now }, { decision: 'rejected' }, { authorized: false }, { source: 'none' }]) {
+      expect(evaluate(patch), 'BLOCKED')
+    }
+    if (mode === 'agent') expect(evaluate({ reportVerified: false }), 'BLOCKED')
+    if (mode === 'independent') expect(evaluate({ id: 'bob' }), 'BLOCKED')
+  }
+  const policy = { acceptance: { mode: 'combined', approvals: [{ source: 'user' }, { source: 'external', quorum: 2 }] } }
+  const approvals = [signed(policy), signed(policy, { source: 'external', id: 'a' }), signed(policy, { source: 'external', id: 'b' })]
+  expect(api.decide(closing(policy, { approvals })), 'READY')
+  expect(api.decide(closing(policy, { approvals: approvals.slice(1) })), 'BLOCKED')
+  const partial = { acceptance: { mode: 'none', require: ['verification'], exceptions: { verification: ['defer'] } } }
+  const exception = signed(partial, { condition: 'verification', kind: 'defer', reason: 'Delayed', expiresAt: until, followUp: 'P2' })
+  const facts = { verification: { status: 'BLOCKED' }, exceptions: [exception] }
+  expect(api.decide(closing(partial, facts)), 'READY')
+  expect(api.decide(closing(partial, { ...facts, exceptions: [{ ...exception, expiresAt: now }] })), 'BLOCKED')
+})
+
+test('Независимый допуск связывает протокол с редакцией, изменением и проверяющим вне рабочего дерева', () => {
+  const revision = api.decisionRevision(finished)
+  const policy = { acceptance: { independentClosure: true } }
+  const receipt = { version: 1, project: plan.project, plan: plan.id, generation: 1, revision,
+    policyDigest: api.decisionPolicyDigest(policy), preview: 'a'.repeat(64), strategy: 'plan',
+    files: [{ path: 'report', before: 'b'.repeat(64), after: 'c'.repeat(64) }], from: 'before', to: 'after', decision: 'accepted' }
+  const checksum = api.decisionPolicyDigest(receipt)
+  const proof = { checksum, id: 'outside', authorized: true, independent: true, revoked: false, reproduced: true }
+  const verify = fields => api.verifyClosure({ plan: finished, policy, receipt, checksum, now, proof, ...fields })
+  expect(verify({}), 'READY')
+  expect(verify({ proof: { ...proof, status: 'BLOCKED' } }), 'BLOCKED')
+  expect(verify({ proof: { ...proof, status: 'UNKNOWN' } }), 'UNKNOWN')
+  expect(verify({ proof: undefined }), 'UNKNOWN')
+  expect(verify({ proof: null }), 'BLOCKED')
+  expect(verify({ proof: { ...proof, revoked: true } }), 'BLOCKED')
+  expect(verify({ policy: { acceptance: {} }, requireIndependent: true }), 'BLOCKED')
+  for (const changes of [{ generation: 2 }, { to: 'fake' }, { files: [] }]) {
+    const forged = { ...receipt, ...changes }
+    expect(verify({ receipt: forged, checksum: api.decisionPolicyDigest(forged) }), 'BLOCKED')
+  }
+})
+
+const shipped = { ...finished, units: ['A', 'B'].map(id => task(id, { kind: 'stage', progress: 'done' })) }
+function shipment(policy, fields = {}) {
+  return { ...signed(policy), source: policy.delivery.provider, id: 'm1', project: 'demo', plan: 'P',
+    revision: api.decisionRevision(shipped), target: 'main', units: ['A', 'B'], author: 'alice', integrated: true, preserved: true,
+    input: 'src', output: 'dest', complete: true, observedAt: now, revoked: false, ...fields }
+}
+function dispatch(policy, deliveries, facts) {
+  return { ...closing(policy, { deliveries, ...facts }), plan: shipped }
+}
+
+test('Общий результат, группа и отдельные поставки требуют точного покрытия без выбора случайного кандидата', () => {
+  for (const strategy of ['plan', 'group', 'stage', 'manual']) {
+    const policy = { delivery: { strategy, target: 'main', provider: strategy === 'manual' ? 'manual' : 'git', groups: [['A', 'B']] } }
+    const proof = shipment(policy)
+    const split = [{ ...proof, units: ['A'] }, { ...proof, id: 'm2', units: ['B'] }]
+    const evaluate = records => api.decide(dispatch(policy, records))
+    const valid = strategy === 'stage' ? split : [proof]
+    expect(evaluate(valid), 'READY')
+    if (strategy !== 'manual') {
+      expect(evaluate(strategy === 'stage' ? [proof] : split), 'BLOCKED')
+    }
+    expect(evaluate([{ ...proof, units: ['A'] }]), 'BLOCKED')
+    expect(evaluate(undefined), 'UNKNOWN')
+    expect(evaluate([]), 'BLOCKED')
+    expect(evaluate(valid.map(r => ({ ...r, revoked: true }))), 'BLOCKED')
+    expect(evaluate(valid.map(r => ({ ...r, authorized: false }))), 'BLOCKED')
+    if (strategy !== 'manual') expect(evaluate(valid.map(r => ({ ...r, preserved: undefined }))), 'UNKNOWN')
+  }
+  const policy = { delivery: { strategy: 'plan', provider: 'git', target: 'main' } }
+  const candidates = [shipment(policy), shipment(policy, { id: 'm2' })]
+  expect(api.deliveryDecision(dispatch(policy, candidates)), 'UNKNOWN', 'DELIVERY_AMBIGUOUS')
+  expect(api.deliveryDecision(dispatch(policy, candidates, { links: { plan: 'm2' } })), 'READY')
+})
+
+test('Серия проверяет последовательность, фактическое состояние после squash/rebase и CI на конечной цели', () => {
+  for (const provider of ['gitlab', 'github']) {
+    const policy = { delivery: { strategy: 'incremental', provider, server: 'demo.example', target: 'main', parts: ['one', 'two'], jobs: ['test'] } }
+    const part = shipment(policy, { server: 'demo.example', part: 'one', position: 1, method: 'squash', contentVerified: true,
+      authorVerified: true, jobs: [{ name: 'test', revision: 'dest', passed: true }] })
+    const last = { ...part, id: 'm2', part: 'two', position: 2, method: 'rebase' }
+    const evaluate = records => api.decide(dispatch(policy, records))
+    expect(evaluate([part, last]), 'READY')
+    expect(evaluate([part]), 'BLOCKED')
+    for (const patch of [{ position: 1 }, { authorVerified: false }, { target: 'epic' }, { project: 'other' },
+      { reverted: true }, { preserved: false }, { server: 'fake' }, { contentVerified: false },
+      { jobs: [{ name: 'test', revision: 'src', passed: true }] }, { source: 'manual' }]) {
+      expect(evaluate([part, { ...last, ...patch }]), 'BLOCKED')
+    }
+    expect(evaluate([part, { ...last, complete: false }]), 'UNKNOWN')
+  }
+})
+
+test('Доверенные клиенты выбираются по политике и привязке, пропажа связи не открывает ручное подтверждение', async () => {
+  const policy = { delivery: { strategy: 'plan', provider: 'github', target: 'main', server: 'demo.example' } }
+  const observed = shipment(policy, { source: 'github', server: 'demo.example', authorVerified: true })
+  const request = dispatch(policy, undefined)
+  const clients = api.registerDecisionClients({ github: { server: 'demo.example', project: 'demo',
+    deliveries: async () => [observed], identity: async () => ({ id: 'alice', authorized: true, kind: 'human' }) } })
+  const observation = await clients.observe(request)
+  expect(api.decide({ ...request, facts: observation.facts }), 'READY')
+  const mismatch = await clients.observe({ ...request, plan: { ...shipped, project: 'other' } })
+  expect(mismatch, 'BLOCKED')
+  const ownerRequest = { ...owned(), policy: { coordination: { ...coordination, identity: 'github', server: 'demo.example' } } }
+  const identity = await clients.observe(ownerRequest)
+  assert.equal(identity.actor.source, 'github')
+  expect(api.decide({ ...ownerRequest, actor: identity.actor, facts: { owner: { ...owner(), source: 'github', server: 'demo.example', project: 'demo' } } }), 'READY')
+  const offline = api.registerDecisionClients({ github: { server: 'demo.example', project: 'demo', deliveries: () => { throw Error('secret') } } })
+  const unavailable = await offline.observe({ ...request, facts: { deliveries: [observed] } })
+  expect(unavailable, 'UNKNOWN')
+  assert.equal(JSON.stringify(unavailable).includes('secret'), false)
+  expect(api.decide({ ...request, facts: unavailable.facts }), 'UNKNOWN')
+})
+
+test('Передача требует действующего владельца и одобрения преемника, старое поколение делегации теряет силу', () => {
+  const request = { ...owned(), unit: undefined, successor: { id: 'bob', source: 'local' }, reason: 'смена команды' }
+  const transfer = signed(request.policy, { from: 'alice', to: 'bob', ownershipGeneration: 1 })
+  const input = { ...request, facts: { ...request.facts, transfer } }
+  const granted = api.transferOwnership(input)
+  expect(granted, 'READY')
+  assert.equal(granted.owner.ownershipGeneration, 2)
+  assert.equal(granted.owner.id, 'bob')
+  expect(api.transferOwnership({ ...input, actor: { id: 'bob' } }), 'BLOCKED')
+  expect(api.transferOwnership({ ...input, successor: { id: 'eve' } }), 'BLOCKED')
+  expect(api.transferOwnership(request), 'UNKNOWN')
+  const delegate = { ...owned(), actor: { id: 'eve' }, policy: { coordination: { ...coordination, delegation: 'explicit' } },
+    facts: { owner: granted.owner, delegations: [{ from: 'bob', to: 'eve', unit: 'A', generation: 1, actions: ['implement'], expiresAt: until }] } }
+  expect(api.decide(delegate), 'BLOCKED')
+  delegate.facts.delegations[0].ownershipGeneration = 2
+  expect(api.decide(delegate), 'READY')
+})
+
+test('Один непроверенный источник оставляет UNKNOWN. Нельзя закрыть план одной задачей или назначить в verifying', () => {
+  const policy = { review: { plan: { required: true, sources: ['user'] } } }
+  expect(api.decide(closing(policy, { reviews: [{ ...signed(policy), unavailable: true }] })), 'UNKNOWN')
+  expect(api.decide({ ...closing({}), unit: 'A' }), 'BLOCKED')
+  const coordinator = change(claim, { mode: 'coordinator', coordinators: ['alice'] })
+  expect(api.decide({ ...coordinator, action: 'assign', plan: { ...plan, phase: 'verifying' } }), 'BLOCKED')
+  expect(api.decide({ ...base, action: 'deliver', policy: { delivery: { strategy: 'plan', provider: 'gitlab', target: 'main' } } }), 'UNKNOWN')
+  expect(api.decide({ ...base, action: 'deliver', policy: { delivery: { strategy: 'none' } } }), 'BLOCKED')
+  const pending = { ...base, action: 'deliver', policy: { delivery: { strategy: 'manual', provider: 'manual' } } }
+  expect(api.decide(pending), 'BLOCKED')
+})
+
+import { execFileSync } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+
+test('Прямой коммит в изолированном Git. Посторонний коммит не отменяет результат, возврат прежнего файла лишает допуска', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'planstage-evidence-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Alice', '-c', 'user.email=a@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, env, encoding: 'utf8' }).trim()
+  git('init', '--quiet', '-b', 'main')
+  async function commit(name, value) {
+    await writeFile(path.join(dir, name), value)
+    git('add', '--', name)
+    git('commit', '--quiet', '-m', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  await commit('a', 'before')
+  const sha = await commit('a', 'after')
+  const policy = { delivery: { strategy: 'plan', provider: 'git', target: 'main' } }
+  const link = shipment(policy, { id: sha, paths: ['a'] })
+  const input = dispatch(policy, [])
+  const evaluate = async () => {
+    const evidence = await api.localGitEvidence({ git, link, now })
+    return api.decide(dispatch(policy, [evidence]))
+  }
+  expect(await evaluate(), 'READY')
+  await commit('b', 'unrelated')
+  expect(await evaluate(), 'READY')
+  await commit('a', 'before')
+  expect(await evaluate(), 'BLOCKED')
+  await assert.rejects(() => api.localGitEvidence({ git, link: { ...link, paths: ['../out'] }, now }), /GIT_EVIDENCE/)
+})
+
+test('Отзыв права чтения блокирует повтор. Наружу не уходит журнал других операций и чужие снимки', async () => {
+  const registry = api.registerAssignment(claim).registry
+  const repeated = { ...claim, facts: { registry }, actor: { ...actor, actions: ['claim'] } }
+  expect(api.registerAssignment(repeated), 'BLOCKED')
+  const transport = ({ request }) => {
+    const { response } = api.registryRequest({ request, registry, context: claim, scope: 'demo' })
+    assert.equal(response.registry?.operations, undefined)
+    return response
+  }
+  const client = api.createSharedRegistryClient({ scope: 'demo', address: 'service', transport })
+  expect(await client.read(), 'READY')
+  const invalid = api.createSharedRegistryClient({ scope: 'demo', address: 'service', transport: async msg => ({ ...transport(msg), scope: 'another' }) })
+  expect(await invalid.read(), 'UNKNOWN')
+})
+
+test('Устаревший акт не даёт разрешения на изменённый код, частичное чтение доказательств не означает пустую выборку', async () => {
+  const policy = { acceptance: { mode: 'manual' } }
+  const facts = { approvals: [signed(policy, { result: 'old' })], result: 'after' }
+  expect(api.decide(closing(policy, facts)), 'BLOCKED')
+  expect(api.decide(closing(policy, { result: 'new', approvals: [signed(policy, { result: 'new' })] })), 'READY')
+  expect(api.decide(closing(policy, { approvals: [], approvalsComplete: false })), 'UNKNOWN')
+  const git = { delivery: { strategy: 'plan', provider: 'git', target: 'main' } }
+  expect(api.decide(dispatch(git, [], { deliveriesComplete: false })), 'UNKNOWN')
+  const observation = await api.registerDecisionClients({ git: {
+    server: 'local', project: 'demo', deliveries: () => [{ ...shipment(git), token: 'secret', logs: ['secret'] }]
+  } }).observe(dispatch({ delivery: { ...git.delivery, server: 'local' } }, []))
+  assert.equal(JSON.stringify(observation).includes('secret'), false)
+})
+
+test('Проверка содержимого журнала и отчёта, а также запрет неполного отчёта агента', () => {
+  const policy = { acceptance: { mode: 'none', require: ['verification'] } }
+  const record = { source: 'test', id: 'T', project: 'demo', plan: 'P', revision: api.decisionRevision(finished),
+    policyDigest: api.decisionPolicyDigest(policy), input: 'source', output: 'passed', complete: true, observedAt: now,
+    authorized: true, revoked: false, status: 'READY', checksum: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }
+  const test = (verification, log) => api.decide(closing(policy, { verification, logs: { T: log } }))
+  expect(test(record, 'abc'), 'READY')
+  expect(test(record, 'def'), 'BLOCKED')
+  expect(test(record, undefined), 'UNKNOWN')
+  expect(test({ ...record, source: 'agent', reportVerified: false }, 'abc'), 'BLOCKED')
+  expect(test({ ...record, source: 'agent', complete: false, reportVerified: true }, 'abc'), 'UNKNOWN')
+})
+
+test('После завершения дочерней задачи можно отметить сам этап и снять его блокировку, снятая задача не возвращается', () => {
+  const readyStage = structuredClone(finished)
+  readyStage.units[0].progress = 'in_progress'
+  const stage = { ...base, unit: 'S', plan: readyStage }
+  expect(api.decide(stage), 'READY')
+  readyStage.units[0].blocked = true
+  expect(api.decide({ ...stage, action: 'resume' }), 'READY')
+  readyStage.units[2].retired = true
+  readyStage.units[2].progress = 'pending'
+  expect(api.decide({ ...stage, unit: 'B' }), 'BLOCKED')
+})
+
+test('Условия на действие, срок и предмет нельзя подменить строкой или лишним полем из файла', () => {
+  expect(api.decide({ ...owned(), actor: { ...actor, actions: ['claim'] } }), 'BLOCKED')
+  const assigned = change(claim, { mode: 'planned', planned: {} })
+  expect(api.decide({ ...assigned, plan: { ...plan, assignments: { A: actor.id } } }), 'BLOCKED')
+  expect(api.decide({ ...base, policy: { coordination: 'single-owner' } }), 'BLOCKED')
+  expect(api.decide({ ...base, policy: { acceptance: 'manual' } }), 'BLOCKED')
+  expect(api.decide({ ...base, policy: { review: { rules: 'everyone' } } }), 'BLOCKED')
+  expect(api.decide({ ...base, policy: { execution: { order: 'unknown' } } }), 'BLOCKED')
+  expect(api.decide({ ...base, policy: { coordination: { permissions: { implement: 'alice' } } } }), 'BLOCKED')
+  const planned = change(claim, { mode: 'self' })
+  const advisory = api.decide(change(planned, { mode: 'none', registry: 'local', exclusivity: 'advisory' }))
+  expect(advisory, 'READY')
+  assert.equal(advisory.coordination.registryVersion, 0)
+})

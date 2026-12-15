@@ -6,6 +6,8 @@ Use PlanStage to describe the starting conditions, actions and expected outcome 
 
 Decide which stages agents can run in parallel, which files they can change and when you need to review their work. Define acceptance criteria up front so you can verify the outcome regardless of which agent wrote the code.
 
+The opt-in [PlanStage Core preview](https://github.com/Krivega/planstage/blob/main/docs/core.ru.md) adds format 5. Try `planstage ui --core` in an empty directory or use `createPlanStageCore({root})`. The commands below continue to use existing formats. Upgrading the package leaves existing plans in place. [Migration guide](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md).
+
 [Quick start](#quick-start) · [Web UI](#plan-builder-for-v4) · [Schemas](#project-schema) · [Parallel work](#parallel-work) · [Resume work](#resume-and-close) · [Acceptance](#acceptance-and-completion) · [Русский](README.ru.md)
 
 ![The author defines requirements and an implementation plan in Git. Coding agents carry out the stages. Each requirement maps to a stage and an acceptance check.](assets/planstage.svg)
@@ -34,9 +36,9 @@ Overview, Plans and My work support English and Russian. The builder, catalog an
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-**Optional Codex Desktop pilot in 0.15.0.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
+**Optional Codex Desktop pilot in 0.16.0-alpha.1.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
 
-**Planning in a separate chat.** The system adapter keeps `canPlan: false`. In a live trial, the bundled CLI could not confirm that the planning chat was idle. In **Add plan**, you can copy a prompt without a creation command or use the manual builder. Installing the package leaves Desktop, project skills and Superpowers unchanged.
+**Planning in a separate chat.** The system adapter keeps `canPlan: false`. In a previous live trial, the bundled CLI could not confirm that the planning chat was idle. In **Add plan**, you can copy a prompt without a creation command or use the manual builder. Installing the package leaves Desktop, project skills and Superpowers unchanged.
 
 A compatible adapter needs an active format 3 registry, a named branch with HEAD, the same worktree and CLI, the `planstage-planning` skill and Superpowers. Review the materials and approve the design and the exact plan separately. An independent reviewer checks the preview before creation. A request lasts 24 hours. After a lost response use `planstage planning status REQUEST_ID --json`, then `planning reconcile REQUEST_ID --json` with the original client setup. Use `planning cancel REQUEST_ID --json` before writing starts. Continuing in that chat requires a separate decision. Back up the worktree journals first. After the first planning link, versions 0.13.0 through 0.14.0 cannot read the entire Codex journal.
 
@@ -95,10 +97,10 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-Use the [local 0.15.0 archive](#install-from-an-archive) for this candidate. Once your npm registry provides the exact release, you can install it from your Git project root.
+Use the [local 0.16.0-alpha.1 archive](#install-from-an-archive) for this candidate. Once your npm registry provides the exact release, you can install it from your Git project root.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.15.0
+npm install --ignore-scripts --save-dev --save-exact planstage@0.16.0-alpha.1
 npx --offline planstage --version
 ```
 
@@ -119,18 +121,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.15.0.tgz"
+ARCHIVE="$PWD/planstage-0.16.0-alpha.1.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.15.0.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.16.0-alpha.1.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.15.0.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.1.tgz
 ./node_modules/.bin/planstage --version
 ```
 

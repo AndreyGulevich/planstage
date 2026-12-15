@@ -9,7 +9,7 @@ import {readFileSync} from "node:fs";
 import {commandInstallation,installation,localInstallation,localRead} from "./installation.js";
 import {captureChanges} from "../storage/managed-files.js";
 import {assemble} from "../markdown/directory.js";
-import {read} from "../storage/transactions.mjs";
+import {assertLegacyWritable,legacyWriteBlocked,read} from "../storage/transactions.mjs";
 import {orderedEntries,checkBundle} from "./next.js";
 import {catalog,verifiedCatalog} from "../storage/catalog.js";
 import {marker,folder} from "../markdown/render.js";
@@ -254,12 +254,20 @@ function normalized(input) {
   return {...rest,input:input.entity?JSON.parse(text):text};
 }
 
+const migrationRequired = () => ({...blocked("MIGRATION_REQUIRED"),
+  message:"Запись старым клиентом закрыта. Проверьте planstage core migrate inspect --json."});
+
 export function service(base,guards,selected) {
   async function run(kind,request) {
     let scope, actor;
     try {
       const input=structuredClone(request??{});
-      const env=environment(base);
+      const write=!["available","assignments","operations","previewComposition"].includes(kind);
+      if (write && legacyWriteBlocked(base.root)) return migrationRequired();
+      const env=environment(write ? {...base,check() {
+        assertLegacyWritable(base.root);
+        base.check();
+      }} : base);
       scope=env.binding.source;
       if (kind==="operations") return operations(env);
       const single = env.settings.coordination?.mode==="single-owner" && input.plan && !["createComposed","recover","assignments"].includes(kind) &&
@@ -288,6 +296,7 @@ export function service(base,guards,selected) {
       const result=await resolved(context,kind,{...data,actor});
       return kind==="recover" ? {actor,...result} : {...result,actor};
     } catch (error) {
+      if (error.message==="MIGRATION_REQUIRED") return migrationRequired();
       const denied=["LEGACY_REGISTRY","INIT_REQUIRED","ACTOR_REQUIRED"].includes(error.message);
       if (kind==="operations") return {...(denied?blocked(error.message):unknown("OPERATIONS_UNAVAILABLE")),operations:[]};
       if (denied) return blocked(error.message);
@@ -317,6 +326,7 @@ export function connectApi(base) {
   function mutation(kind,key,options,execute) {
     const command=kind==="transition" ? options.action : kind;
     const state=commandInstallation(root,command,base.adapter);
+    if (state.reason==="MIGRATION_REQUIRED") return migrationRequired();
     if (!localInstallation(state)) return managed[kind]({...options,plan:key});
     if (options?.composition || kind==="createComposed" && options?.schemaVersion!==undefined) return Promise.resolve(blocked("INIT_REQUIRED"));
     return execute();
@@ -413,22 +423,37 @@ export function connectApi(base) {
       return await managedAcceptance(env,model.doc,model.plan,evidence);
     } catch { return unknown("ACCEPTANCE_UNAVAILABLE"); }
   }
-  const connected = {...api,relatedStage:api.context,builder:builder(base),managed,acceptance,
+  function protectedWrites(client,methods) {
+    for (const key of methods) {
+      const invoke=client[key];
+      client[key]=async (...args)=>legacyWriteBlocked(root)?migrationRequired():invoke(...args);
+    }
+    return client;
+  }
+  const connected = {...api,relatedStage:api.context,builder:protectedWrites(builder(base),["create","savePreset"]),managed,acceptance,
     next:(key,options)=>selection(key,options),
     verifiedNext:(key,evidence,options)=>selection(key,{...options,evidence},true),
     eligibility:(key,stage,evidence,options)=>bound()
       ?choice(key,stage,{...options,evidence}):api.eligibility(key,stage,evidence),
     context:(key,stage,options)=>context(key,stage,options,false),
     verifiedContext:(key,stage,options)=>context(key,stage,options,true),
-    writeAssigned:(key,a,o)=>!localInstallation(commandInstallation(root,"writeAssigned",base.adapter))?blocked("ASSIGNMENT_REQUIRED"):api.writeAssigned(key,a,o),
+    writeAssigned:(key,a,o)=>{
+      const state=commandInstallation(root,"writeAssigned",base.adapter);
+      if (state.reason==="MIGRATION_REQUIRED") return migrationRequired();
+      return localInstallation(state)?api.writeAssigned(key,a,o):blocked("ASSIGNMENT_REQUIRED");
+    },
     create:o=>mutation("createComposed",undefined,o,()=>api.create(o)),
     write:(key,o)=>mutation("write",key,o,()=>api.write(key,o)),
     migrate:(key,o)=>mutation("migrate",key,o,()=>api.migrate(key,o)),
     transition:(key,action,o)=>mutation("transition",key,{...o,action},()=>api.transition(key,action,o)),
     complete:(key,o)=>mutation("complete",key,o,()=>api.complete(key,o)),
   };
-  return {...connected,planning:planning(base,connected),codex:codex(base,connected),workspace:workspace(base,connected,(guards,selected)=>({
+  const project=workspace(base,connected,(guards,selected)=>({
     available:service(base,guards,selected).available,
     legacy:plan=>selection(plan,{},true,guards),
-  }))};
+  }));
+  return {...connected,
+    planning:protectedWrites(planning(base,connected),["send","create","cancel","previewCandidate","reconcile","reconcileCreation"]),
+    codex:protectedWrites(codex(base,connected),["send","open","dismiss","reconcile","check","refresh"]),
+    workspace:{...project,async selectActor(actor) { assertLegacyWritable(root); return project.selectActor(actor); }}};
 }

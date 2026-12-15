@@ -8,7 +8,7 @@ import { hasLocalSnapshot, marker } from "../storage/git-files.mjs";
 import { gitIdentity, localSnapshot, readBinding, type Binding } from "../storage/git-registry.js";
 import { saveSchema, settingsDir } from "../storage/profiles.mjs";
 import { originalSource } from "../storage/journal.js";
-import { journalText, locked, position, read } from "../storage/transactions.mjs";
+import { assertLegacyWritable, journalText, legacyWriteBlocked, locked, position, read } from "../storage/transactions.mjs";
 import { version } from "../index.mjs";
 
 export function readManifest(raw: string, file: string, agent?: string): { version: string; hashes: Record<string, string>; registryFormat?: 3 } {
@@ -17,6 +17,7 @@ export function readManifest(raw: string, file: string, agent?: string): { versi
   const prior = alpha.exec(data?.version);
   if (
     data?.version !== version &&
+    data?.version !== "0.15.0" &&
     data?.version !== "0.14.0" &&
     data?.version !== "0.13.1" &&
     data?.version !== "0.13.0" &&
@@ -78,6 +79,7 @@ export function installation(root: string, adapter?: Registry): Installation {
 // опись нужна только для выбора обработчика той же команды. Перед записью
 // transaction заново строит операцию и сверяет все параметры, журнал и файлы.
 export function commandInstallation(root: string, command: string, adapter?: Registry): Installation {
+  if (legacyWriteBlocked(root)) return {kind:"needs-init",reason:"MIGRATION_REQUIRED"};
   const state=installation(root,adapter);
   if (state.kind!=="uncertain" ||
       !["complete","migrate","write","writeAssigned","block","resume","cancel","verify"].includes(command))
@@ -155,6 +157,7 @@ export function refusal(state: Installation) {
 }
 
 export function guardSetup(root: string) {
+  assertLegacyWritable(root);
   const state = installation(root);
   if (refusal(state)) throw Error(state.reason);
   return state;

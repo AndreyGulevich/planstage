@@ -1,5 +1,6 @@
 import { checkConnection, checkSnapshot, emptySnapshot, protocol, transition, unavailable,
   type Registry, type Snapshot } from "../core/registry.js";
+import { legacyWriteBlocked } from "./transactions.mjs";
 import { snapshotDigest, type JsonValue } from "../core/delivery.js";
 import { changeSlot, gitIdentity, hash, hasLocalSnapshot, loadSlot, marker, slot } from "./git-files.mjs";
 
@@ -77,6 +78,8 @@ export function localRegistry(root: string, projectId: string): Registry {
       try {
         check(op.project);
         return changeSlot(root,entry,(raw: Snapshot | null) => {
+          if (legacyWriteBlocked(root))
+            return {value:raw,result:{...unavailable(op,source),status:"BLOCKED",reasons:["MIGRATION_REQUIRED"]}};
           const current = decode(raw,projectId,source);
           const binding = readBinding(root);
           if (!binding && !current.version && hasLocalSnapshot(identity)) throw Error("REGISTRY_UNAVAILABLE");

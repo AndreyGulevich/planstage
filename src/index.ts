@@ -1,3 +1,11 @@
+export type * from "./kernel/types.js";
+export { createPlanStageCore } from "./application/core.mjs";
+export * as coreClients from "./kernel/clients.mjs";
+export * as coreDecision from "./kernel/decision/index.mjs";
+export * as corePlanning from "./kernel/planning/index.mjs";
+export * as coreChecks from "./kernel/checks.mjs";
+export * as coreMigration from "./kernel/legacy/index.mjs";
+export { createExtensions } from "./kernel/extensions.mjs";
 export type { VerificationReport } from "./application/verify-change.js";
 export { resolveActor, type Actor } from "./application/actor.mjs";
 export { migrationReport } from "./application/builder.mjs";

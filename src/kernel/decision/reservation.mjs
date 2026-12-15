@@ -1,0 +1,91 @@
+import { current, descendants, own, text } from './common.mjs'
+
+const intersects = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
+
+function normalized(paths, out) {
+  if (!Array.isArray(paths) || !paths.length) {
+    out.unknown('PATHS_UNKNOWN', 'Не подтверждена область файлов')
+    return []
+  }
+  const normalized = new Set()
+  for (const raw of paths) {
+    const path = text(raw) ? raw.normalize('NFC').replaceAll('\\', '/') : ''
+    const parts = path.split('/').filter(p => p && p !== '.')
+    if (!parts.length || parts.includes('..') || /^(?:[A-Za-z]:|\/)|\0/.test(path)) {
+      out.block('PATH_INVALID', 'Недопустимый путь резерва')
+    } else normalized.add(parts.join('/'))
+  }
+  return [...normalized].sort()
+}
+
+function paths(plan, item, out) {
+  if (item.paths?.length) return normalized(item.paths, out)
+  const children = descendants(plan, item.id).filter(child => child.id !== item.id && child.kind !== 'group')
+  if (!children.length) return normalized([], out)
+  return [...new Set(children.flatMap(child => normalized(child.paths, out)))].sort()
+}
+
+export function reservation(input, out, c, lineage) {
+  const { action, actor, unit, facts, plan } = input
+  const registry = facts.registry
+  const update = ['claim', 'assign', 'release'].includes(action)
+  if (c.registry === 'none') {
+    if (update) out.block('REGISTRY_DISABLED', 'Резервирование отключено')
+    return
+  }
+  if (!update && !['implement', 'resume', 'write', 'accept', 'complete'].includes(action)) return
+  if (action === 'write' && unit == null) return
+  if (!current(registry, input.now, out, 'REGISTRY_UNAVAILABLE') || registry.complete === false) {
+    if (registry?.complete === false) out.unknown('REGISTRY_INCOMPLETE', 'Нужен полный снимок реестра')
+    return
+  }
+  if (registry.frozen || registry.phase && registry.phase !== 'active') out.block('REGISTRY_FROZEN', 'Реестр закрыт для записи')
+  if (!Number.isSafeInteger(registry.version) || registry.version < 0 || !Array.isArray(registry.entries)) {
+    return out.unknown('REGISTRY_INVALID', 'Нет версии или записей реестра')
+  }
+  const belongs = e => e.project === plan.project && e.plan === plan.id && e.generation === plan.generation
+  if (['complete', 'accept'].includes(action)) {
+    const ids = new Set(descendants(plan, unit).map(u => u.id))
+    if (registry.entries.some(e => belongs(e) && (unit == null || ids.has(e.unit)) && !e.advisory)) {
+      out.block('ACTIVE_RESERVATION', 'Освободите действующие резервы')
+    }
+    return
+  }
+  if (!lineage.length) return
+  const item = c.exclusivity === 'stage' ? lineage.find(u => u.kind === 'stage') ?? lineage[0] : lineage[0]
+  const ancestors = lineage.slice(lineage.indexOf(item) + 1).map(u => u.id)
+  const exact = registry.entries.find(e => belongs(e) && e.unit === item.id)
+  const mine = e => e.actor === actor?.id && (e.workspace ?? null) === (actor?.workspace ?? null) &&
+    (e.principal ?? null) === (actor?.principal ?? null) && (e.source ?? 'local') === (actor?.source ?? 'local') &&
+    (e.server ?? null) === (actor?.server ?? null)
+  if (action === 'release') {
+    if (!exact || !mine(exact)) out.block('RELEASE_DENIED', 'Нет своего назначения на эту единицу')
+    return { previous: exact }
+  }
+  if (c.mode === 'planned' && own(c.planned, item.id) !== actor?.id) out.block('NOT_PLANNED', 'Исполнитель не назначен планом')
+  if (action === 'claim' && (c.mode === 'coordinator' || c.exclusivity === 'none' && !c.claimRequired)) {
+    out.block('CLAIM_DENIED', 'Самостоятельный захват запрещён')
+  }
+  const advisory = c.exclusivity === 'advisory'
+  const conflict = advisory ? out.warn : out.block
+  const area = c.exclusivity === 'files' ? paths(plan, item, out) : []
+  const stale = e => e.revision !== out.revision || e.policyDigest !== out.policyDigest
+  const replacing = action === 'assign' && exact && stale(exact)
+  let covered = false
+  for (const e of registry.entries) {
+    if (e === exact && replacing) continue
+    const parent = belongs(e) && (item.id === e.unit || ancestors.includes(e.unit))
+    if (!update && parent && mine(e)) {
+      covered = true
+      if (stale(e)) out.block('STALE_ASSIGNMENT', 'Назначение устарело')
+      continue
+    }
+    if (parent || belongs(e) && e.ancestors?.includes(item.id)) conflict('UNIT_BUSY', 'Единица или её предок уже заняты', item.id)
+    if (area.length && normalized(e.paths, out).some(a => area.some(b => intersects(a, b)))) {
+      conflict('PATH_BUSY', 'Файлы пересекаются с действующим резервом')
+    }
+  }
+  if (!update && c.claimRequired && !covered) out.block('CLAIM_REQUIRED', 'Требуется действующее назначение')
+  if (!covered && !replacing && c.limit && registry.entries.length >= c.limit) out.block('SLOT_LIMIT', 'Нет свободного места для исполнения')
+  return { unit: item.id, paths: area, ancestors, advisory, previous: replacing ? exact : undefined }
+}

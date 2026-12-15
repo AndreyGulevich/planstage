@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { createPlanStage } from "../index.js";
+import { createPlanStageCore } from "../application/core.mjs";
 import { readBinding } from "../storage/git-registry.js";
 import { sensitive } from "../application/codex-access.mjs";
 import { marker } from "../storage/git-files.mjs";
@@ -20,13 +21,16 @@ const assets = new Map([
   ["/app.js", "text/javascript"],
   ["/style.css", "text/css"],
 ]);
+const coreAssets = new Map([["/core.html","text/html"],["/core.css","text/css"],["/core.js","text/javascript"]]);
 const actions = new Set(["catalog", "sections", "preview", "create", "previewPreset", "savePreset"]);
 /**
  * @param {string} root
- * @param {Pick<import("../index.js").PlanStageOptions, "desktop"|"registry"|"config"|"trusted"|"provider"|"hooks">} [options]
+ * @param {Pick<import("../index.js").PlanStageOptions, "desktop"|"registry"|"config"|"trusted"|"provider"|"hooks"> & {core?:object}} [options]
  */
 export async function startUI(root, options = {}) {
   const { desktop, registry, config, trusted, provider, hooks } = options;
+  const core=options.core && createPlanStageCore({...options.core,root});
+  const files=core?coreAssets:assets;
   const settings = { root, desktop, registry, config, trusted, provider, hooks };
   if ("authority" in options) throw Error("Параметр authority удалён");
   const codex = desktop && (await import("./codex.mjs")).codexRoutes(settings);
@@ -49,12 +53,12 @@ export async function startUI(root, options = {}) {
     );
     try {
       if (req.headers.host !== host) return send(403, {});
-      if (req.method === "GET" && assets.has(req.url)) {
+      if (req.method === "GET" && files.has(req.url)) {
         const asset = req.url === "/" ? "/index.html" : req.url;
         const file = readFileSync(
           new URL(asset === "/stages.mjs" ? "./stages.mjs" : "../../ui" + asset, import.meta.url),
         );
-        res.setHeader("Content-Type", assets.get(req.url) + "; charset=utf-8");
+        res.setHeader("Content-Type", files.get(req.url) + "; charset=utf-8");
         return res.end(file);
       }
       if (req.method !== "POST" || !req.url.startsWith("/api/")) return send(404, {});
@@ -77,6 +81,13 @@ export async function startUI(root, options = {}) {
         key = null;
         token = secret();
         return send(200, codex ? { token, codex: true } : { token });
+      }
+      if (core) {
+        if (action!=="core") return send(404,{});
+        const {method,input:request}=input;
+        if (!["read","preview","apply","recover","tools"].includes(method) || !request ||
+            typeof request!=="object" || Array.isArray(request)) return send(400,{});
+        return send(200,await core[method](request));
       }
       if (action === "planningText") {
         // Для копирования достаточно локальных правил. Не опрашиваем Desktop или внешний реестр.
@@ -132,7 +143,7 @@ export async function startUI(root, options = {}) {
   await once(server, "listening");
   host = "127.0.0.1:" + server.address().port;
   return {
-    url: "http://" + host + "/#" + key,
+    url: "http://" + host + (core?"/core.html#":"/#") + key,
     close: () => {
       key = null;
       token = null;

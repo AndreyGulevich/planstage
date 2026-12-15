@@ -1,4 +1,4 @@
-# Upgrading to PlanStage 0.15.0
+# Upgrading to PlanStage 0.16.0-alpha.1
 
 ## Single-owner
 
@@ -54,7 +54,7 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the CLI separately
 
-Install this local build in a temporary tool directory. Set `ARCHIVE` to the absolute path of the [verified archive](../README.md#install-from-an-archive) for 0.15.0. Use a populated dependency cache for offline installation. Once your registry provides `planstage@0.15.0`, you can use that exact version in place of the archive.
+Install this local build in a temporary tool directory. Set `ARCHIVE` to the absolute path of the [verified archive](../README.md#install-from-an-archive) for 0.16.0-alpha.1. Use a populated dependency cache for offline installation. Once your registry provides `planstage@0.16.0-alpha.1`, you can use that exact version in place of the archive.
 
 ```sh
 TOOLS=$(mktemp -d)
@@ -63,11 +63,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0, 0.12.1, 0.13.0, 0.13.1 and 0.14.0 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
+Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0 and 0.15.0 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
 
-**Rollback after planning.** Keep the original working copy, selected executor, operation history, registry, both worktree journals (`planstage-codex/v1.json` and `planstage-planning/v1.json`) and their registration markers together. The first planning link with `planning: true` makes the **whole** Codex journal unreadable by versions 0.13.0 through 0.14.0. Even earlier chats return `UNKNOWN`. Disabling the integration leaves these records in place. Resolve pending operations with 0.15.0, preserve subsequent changes separately and restore a consistent pre-upgrade backup before switching back. Never remove individual links or edit the markers.
+**Rollback after planning.** Keep the original working copy, selected executor, operation history, registry, both worktree journals (`planstage-codex/v1.json` and `planstage-planning/v1.json`) and their registration markers together. The first planning link with `planning: true` makes the **whole** Codex journal unreadable by versions 0.13.0 through 0.14.0. Even earlier chats return `UNKNOWN`. Disabling the integration leaves these records in place. Resolve pending operations with 0.16.0-alpha.1, preserve subsequent changes separately and restore a consistent pre-upgrade backup before switching back. Never remove individual links or edit the markers.
 
-Confirm that the version is `0.15.0`. In the same shell, run the following commands
+Confirm that the version is `0.16.0-alpha.1`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Updating the agent skills from 0.11.0
@@ -96,7 +96,7 @@ does not copy local registry data. Never use a fresh clone to bypass recovery.
 
 ## Catalog migration
 
-For local v2 projects, PlanStage 0.15.0 requires `version: 2` in project settings and `schemaVersion: 2` with
+For local v2 projects, PlanStage 0.16.0-alpha.1 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -203,8 +203,8 @@ Installation and skill manifests from 0.3.2 and 0.6.0 remain readable.
 For an offline upgrade test in the package checkout, point `PLANSTAGE_021_ARCHIVE`,
 `PLANSTAGE_032_ARCHIVE`, `PLANSTAGE_060_ARCHIVE`, `PLANSTAGE_0100_ARCHIVE`,
 `PLANSTAGE_0110_ARCHIVE`, `PLANSTAGE_0121_ARCHIVE`, `PLANSTAGE_0130_ARCHIVE`,
-`PLANSTAGE_0131_ARCHIVE` and `PLANSTAGE_0140_ARCHIVE`
-at verified archives of 0.2.1, 0.3.2, 0.6.0, 0.10.0, 0.11.0, 0.12.1, 0.13.0, 0.13.1 and 0.14.0 respectively. Run
+`PLANSTAGE_0131_ARCHIVE`, `PLANSTAGE_0140_ARCHIVE` and `PLANSTAGE_0150_ARCHIVE`
+at verified archives of 0.2.1, 0.3.2, 0.6.0, 0.10.0, 0.11.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0 and 0.15.0 respectively. Run
 `PLANSTAGE_ACCEPT_UPGRADE=1 node --test tests/e2e/public-upgrade.test.mjs` after building.
 The original 0.3.2 SHA-256 is `3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b`.
 
@@ -243,7 +243,7 @@ Never edit the version or hashes in a manifest. The project configuration and pl
 can stay at v2. No catalog migration is needed for an existing v2 installation.
 
 These steps apply only to local v2 projects without a registry. Generate replacement
-files with **0.11.0**, then update them in place with 0.15.0. A fresh 0.15.0
+files with **0.11.0**, then update them in place with 0.16.0-alpha.1. A fresh 0.16.0-alpha.1
 `init` writes `registryFormat: 3` into the project manifest. Copying that manifest
 into an unbound local project blocks updates and local writes with `INIT_REQUIRED`.
 
@@ -253,7 +253,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.15.0 separately](#install-the-cli-separately) as `PF`.
+and [install 0.16.0-alpha.1 separately](#install-the-cli-separately) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were
@@ -337,9 +337,9 @@ From the disposable copy, check each replaced component with 0.11.0.
 Expect empty `dirs`, `files` and `conflicts` in the previews. Check the original
 plan IDs and revisions. Stop if anything differs.
 
-### 5. Update in place and switch to 0.15.0
+### 5. Update in place and switch to 0.16.0-alpha.1
 
-With `PF` pointing to 0.15.0, follow the [managed installation steps](#managed-installations)
+With `PF` pointing to 0.16.0-alpha.1, follow the [managed installation steps](#managed-installations)
 on the replacement 0.11.0 manifests. Review and apply the project update first,
 then each installed client's update with its own preview revision. Expect changes
 on the first previews, including the [new skill for Codex](#updating-the-agent-skills-from-0110).
