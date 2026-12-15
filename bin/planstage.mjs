@@ -81,7 +81,7 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
   try {
     const result = command==="codex" ? await (await import("../dist/cli/codex.mjs")).checkCodex(process.cwd(),args.slice(1),json) :
       wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) :
-      managed ? await runManaged(process.cwd(), command, args.slice(1)) :
+      managed ? await runManaged(process.cwd(), command, args.slice(1), trustedProvider) :
       await runPlan(process.cwd(), command, args.slice(1), command === "verify-change" ? trustedProvider : undefined);
     if (command === "verify-change" && !json && !result.help) console.log(formatVerification(result));
     else console.log(!json && (result.description || result.help) || JSON.stringify(result, null, json ? 0 : 2));

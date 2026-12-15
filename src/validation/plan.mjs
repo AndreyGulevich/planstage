@@ -534,7 +534,8 @@ export function inspectWithSeries(
   const missing = mode === 'draft' ? pending : errors;
   if (!['draft', 'review', 'stage', 'final'].includes(mode))
     errors.push('Неизвестный режим проверки');
-  const strategy = readHeader(plan,format).strategy;
+  const header = readHeader(plan,format);
+  const { strategy } = header;
   const sections = markdown(plan);
   const parts = sectionsOf(sections, planTitles, errors, missing);
   const sdk = isSdk(plan);
@@ -673,6 +674,7 @@ export function inspectWithSeries(
     hasUI,
     planning,
     strategy,
+    ...(header.schemaVersion === 4 && header.composition.ownership && {ownership:header.composition.ownership}),
     sdk,
   };
 }

@@ -193,7 +193,7 @@ test("Откат восстанавливает прежние настройк�
 for (const [source, key, digest] of [
   ["0.6.0", "PLANSTAGE_060_ARCHIVE", "91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44"],
   ["0.11.0", "PLANSTAGE_0110_ARCHIVE", "47fc62a6d7792ef163ca53c0974ac0d0948df2fbceb96a738de985a1cc3ab576"],
-]) test(`Обновление установленного PlanStage ${source} до 0.13.1`,
+]) test(`Обновление установленного PlanStage ${source} до 0.14.0`,
   {skip:!process.env[key] && !(source==="0.6.0" && process.env.PLANSTAGE_ACCEPT_UPGRADE)},()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
@@ -206,7 +206,7 @@ for (const [source, key, digest] of [
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
-    assert.equal(version(bin),"0.13.1");
+    assert.equal(version(bin),"0.14.0");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     previous("init","--non-interactive","--schema","standard","--agents","codex");
@@ -246,8 +246,8 @@ for (const [source, key, digest] of [
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.13.1");
-      checkManifest("0.13.1");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.14.0");
+      checkManifest("0.14.0");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -297,7 +297,7 @@ test("Чтение и откат к 0.10.0 сохраняют SHA-256 докум
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.13.1");
+    assert.equal(candidate.version, "0.14.0");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));

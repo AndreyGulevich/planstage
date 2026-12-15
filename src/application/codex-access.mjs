@@ -49,7 +49,7 @@ async function scope(base,api,{plan:id,actor},history=false,actorSource="explici
     const kind=classifyPlan(snap,id,doc.path);
     if (snap.state.phase!=="active" || (plan.schemaVersion===2 ?
       kind!=="legacy" || snap.state.legacy[id].scope!==doc.scope :
-      kind!=="managed" || !snap.state.tracked.includes(id)))
+      !plan.composition?.ownership && (kind!=="managed" || !snap.state.tracked.includes(id))))
       return unknown("PLAN_UNAVAILABLE");
   } else if (plan.schemaVersion!==2) return unknown("INIT_REQUIRED");
   const guards=[];
@@ -83,6 +83,7 @@ async function implementation(base,api,{doc,plan,env,snap,guards},{actor,stage})
   if (!step || !["Pending","In progress","InProgress","Review"].includes(step.status)) return blocked("STAGE_CLOSED");
   const input={actor,stage,plan:doc.id,revision:doc.revision};
   const managed=plan.schemaVersion!==2;
+  const single=!!plan.composition?.ownership;
   const owner=managed ? assignment(snap.state,input) : undefined;
   let choice,proof;
   if (managed) {
@@ -114,8 +115,8 @@ async function implementation(base,api,{doc,plan,env,snap,guards},{actor,stage})
     dependencies:proof.dependencies,files:plan.stageFiles?.[stage]??[],
     requirements:plan.requirements.filter(r=>links.some(l=>l.requirement===r.id)).map(describe),
     checks:plan.checks.filter(c=>links.some(l=>l.check===c.id)).map(describe)};
-  return ready({data,claim:managed && !owner,assignmentVersion:owner?.assignmentVersion,
-    basis:managed ? hash(snap.state.bases[doc.id]) : undefined,
+  return ready({data,claim:managed && !single && !owner,assignmentVersion:owner?.assignmentVersion,
+    basis:managed && !single ? hash(snap.state.bases[doc.id]) : undefined,
     evidence:proof.eligibilityDigest,choice:choice.eligibilityDigest});
 }
 
@@ -181,7 +182,7 @@ export async function access(base,api,target,requestId,checkCommand="planstage",
     const {claim,assignmentVersion,basis,evidence,choice,data}=details;
     const {revision}=doc, {branch,head}=git;
     if (sensitive({revision,data})) return blocked("SENSITIVE_CONTEXT");
-    const text=prompt(target,revision,requestId,data,plan.schemaVersion!==2,checkCommand);
+    const text=prompt(target,revision,requestId,data,plan.schemaVersion!==2 && !plan.composition?.ownership,checkCommand);
     if (Buffer.byteLength(text)>32768) return blocked("CONTEXT_TOO_LARGE");
     const contentDigest=hash({text,mode,intent,actorSource,git,basis,evidence,path:doc.path,settings:base.settings,
       trusted:base.trusted,configRevision:base.storage.configRevision});

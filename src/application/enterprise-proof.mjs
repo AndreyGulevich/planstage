@@ -5,7 +5,7 @@ import { folder } from '../markdown/render.js';
 import { markdown } from '../markdown/parser.mjs';
 import { revision } from '../markdown/entities.mjs';
 import { fieldsOf } from '../validation/documents.mjs';
-import { agreement, firstApproval, matchesTransition } from '../validation/snapshot.mjs';
+import { agreement, firstApproval, matchesTransition, ownerTransfer } from '../validation/snapshot.mjs';
 import { amounts, inspectPlan } from '../validation/plan.mjs';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { read } from '../storage/transactions.mjs';
@@ -139,6 +139,24 @@ export function approvalHistory(storage, plan, info, capture, dir, until) {
   }
   const approvedInfo=inspect(planText);
   check(approvedInfo.status === 'active','Согласованный план неактивен.');
+  if (info.ownership) {
+    check(!transition && operation!=='первое согласование','Перенос не подтверждает владельца плана.');
+    const positive=n=>Number.isSafeInteger(n) && n>0;
+    if (!positive(source.author) || !Array.isArray(source.approvers) || !source.approvers.every(positive))
+      throw Error('Нет сведений об авторе и ревью MR.');
+    check(source.approvers.some(id=>id!==source.author),'Нет независимого ревью плана.');
+    let owner=approvedInfo.ownership.owner;
+    if (operation==='корректировка') {
+      const before=document(root,base,path);
+      const old=inspectPlan({plan:before,mode:'draft'},storage);
+      check(old.planId===plan.id && !old.errors.length && old.ownership,
+        'В базе корректировки нет прежнего владельца.');
+      owner=old.ownership.owner;
+      if (owner!==approvedInfo.ownership.owner)
+        check(ownerTransfer(before,planText,storage.format),'Смена владельца требует отдельного MR.');
+    }
+    check(source.author===owner,'Автор MR плана не совпадает с владельцем.');
+  }
   const verifying = path.replace('/active/','/verifying/');
   for (const tip of new Set([planTargetSha,targetSha])) {
     for(const sha of changed(root,approved,tip,[report]))

@@ -442,3 +442,298 @@ strategy: {target: next, delivery: mr, epic: epic/a, epicMerge: mr}
   assert.equal(checks.status,"READY",JSON.stringify(checks));
   assert.equal((await recheck(env,checks)).status,"READY");
 });
+
+test('GitLab подтверждает пользователя только через переданный источник или пользовательский токен', async () => {
+  const injected=createGitlabProvider({project,get:async()=>({}),currentUser:async()=>({id:10})});
+  assert.equal(typeof injected.currentUser,'function');
+  assert.deepEqual(await injected.currentUser(),{id:10});
+  for (const options of [{get:async()=>({})},{jobToken:'test'}])
+    assert.equal(createGitlabProvider({project,...options}).currentUser,undefined);
+  const api=createGitlabProvider({project,readToken:'test',fetch:async(url,options)=>{
+    if (url!=='https://git.example.test/api/v4/user' || options.headers['PRIVATE-TOKEN']!=='test' || options.redirect!=='error')
+      throw Error();
+    return {ok:true,json:async()=>({id:15,username:'reviewer'})};
+  }});
+  assert.deepEqual(await api.currentUser(),{id:15});
+});
+
+test('GitLab передаёт автора принятого этапа для сверки с прежним владельцем', async ()=>{
+  const {provider,args}=fixture();
+  const result=await provider.capture(args);
+  assert.deepEqual(result.sources.map(s=>s.author),[5,5,5]);
+});
+
+import {initProject} from '../../dist/index.js';
+import {fill} from '../helpers/enterprise-plan.mjs';
+import {appendFileSync,mkdirSync,readFileSync} from 'node:fs';
+import {dirname} from 'node:path';
+
+async function singleHistory(t,{separate=false,review}={}) {
+  const {root,git,save}=repo(t);
+  const write=(file,body)=>{
+    mkdirSync(dirname(join(root,file)),{recursive:true});
+    writeFileSync(join(root,file),body);
+  };
+  const branch='codex/plan-timer', stage='ST-01';
+  git('remote','add','origin',project);
+  git('update-ref','refs/remotes/origin/next',save('start'));
+  await initProject(root,{schema:'enterprise',agents:[]});
+  appendFileSync(join(root,'.planstage/config.yaml'),'\ncoordination: {mode: single-owner}\n');
+  const facts={user:10,author:10,stageAuthor:10,transferAuthor:10};
+  const requests=[];
+  const provider=createGitlabProvider({project,currentUser:async()=>({id:typeof facts.user==='function'?facts.user():facts.user}),
+    async get(url,query) {
+      if (!url) return {id:7,web_url:project};
+      if (url==='/repository/branches/next') return {name:'next',commit:{id:requests.at(-1).sha}};
+      if (url==='/repository/merge_base') return {id:query['refs[]'][0]};
+      if (url.endsWith('/raw')) return requests.find(r=>r.sha===query.ref)?.body;
+      const iid=Number(url.split('/')[2]);
+      const {sha,start,source,author}=requests[iid-1];
+      if (url.endsWith('/approvals')) return {iid,project_id:7,sha,approved:facts.revoked!==iid,approved_by:[{user:{id:facts.reviewer??12}}]};
+      if (url.startsWith('/pipelines/')) return {id:iid,sha,source:'merge_request_event',ref:'refs/merge-requests/'+iid+'/head',status:'success',project_id:7};
+      return {iid,web_url:project+'/-/merge_requests/'+iid,project_id:7,source_project_id:7,target_project_id:7,
+        state:'merged',title:'Таймер',draft:false,sha,source_branch:source,target_branch:'next',author:{id:facts[author]},has_conflicts:false,
+        merge_commit_sha:null,squash_commit_sha:null,diff_refs:{head_sha:sha,start_sha:start,base_sha:start},head_pipeline:{id:iid,sha,status:'success'}};
+    }});
+  const api=createPlanStage({root,provider,hooks:{classify:path=>path.startsWith('docs/feature-assets/')?'Описание':null}});
+  const commit=()=>{
+    git('add','.');
+    git('commit','-qm','Fixture');
+    return git('rev-parse','HEAD');
+  };
+  commit();
+  const created=await api.create({name:'Таймер',slug:'timer',issue:'TEST-1',composition:{strategy:{delivery:'mr',target:'next'},...(review&&{review})}});
+  assert.equal(created.status,'READY',JSON.stringify(created));
+  const {id,path}=created;
+  const raw=readFileSync(join(root,path),'utf8');
+  const report='docs/feature-assets/timer/mr/';
+  const header='## Паспорт\n\n- ID плана — '+id+'\n';
+  const merge=(source,author,body)=>{
+    const start=git('rev-parse','HEAD');
+    const sha=commit();
+    requests.push({source,author,body,start,sha});
+    git('update-ref','refs/remotes/origin/next',sha);
+    return sha;
+  };
+  const contents=options=>{
+    const text=fill(raw,{...options,project});
+    return separate?text.replace('Остановка | ST-01 |','Остановка | Нет |').replace('Зависимости — ST-01.','Зависимости — Нет.'):text;
+  };
+  const body=contents({draft:true});
+  write(path,body);
+  write(report+'plan.md',header+'- Операция — создание\n- MR плана — Ожидается после открытия\n');
+  const first=merge(branch,'author',body);
+  const link='[!1]('+project+'/-/merge_requests/1), SHA '+first;
+  const current=body.replace(branch,branch+' !1 '+first);
+  write(path,current);
+  const deliver=()=>{
+    write(path,body);
+    write('client.js','export const a = 1;\n');
+    write(report+stage+'.md',header+'- ID шага — ST-01\n- Оценка — +1/−0 = 1. Факт — +1/−0 = 1\n- MR плана — '+link+'\n');
+    const sha1=merge('codex/stage-timer-ST-01','stageAuthor');
+    const delivered=contents({sha1}).replace(branch,branch+' !1 '+first);
+    write(path,delivered);
+    write('test.log','Passed');
+    const evidence=text=>({records:[{plan:id,stage,source:'gitlab',revision:revision(text),check:'CHECK-01',input:sha1,
+      log:'test.log',digest:revision('Passed'),author:'Reviewer',limitations:[],result:'passed'}]});
+    return {delivered,evidence};
+  };
+  const transfer=(text)=>{
+    write(path,text);
+    commit();
+    const next=text.replace('owner: 10','owner: 20');
+    write(path,next);
+    write(report+'plan.md',header+'- Операция — корректировка\n- MR плана — '+link+'\n');
+    const sha=merge(branch,'transferAuthor',next);
+    const active=next.replace('!1 '+first,'!'+requests.length+' '+sha);
+    write(path,active);
+    return active;
+  };
+  return {api,id,stage,facts,transfer,deliver,current,git,change:text=>write(path,text)};
+}
+
+test('Владелец получает проверенный этап и контекст без назначения, actor не удостоверяет личность',async t=>{
+  const {api,id,stage,facts,current,change}=await singleHistory(t);
+  assert.equal(api.relatedStage(id,stage).step.id,stage);
+  const ready=()=>api.readiness(id,{stage});
+  const result=await ready();
+  assert.equal(result.readiness,'READY',JSON.stringify(result));
+  assert.equal(result.owner,10);
+  const selection=await api.verifiedNext(id);
+  assert.equal(selection.next,stage,JSON.stringify(selection));
+  assert.equal(selection.owner,10);
+  assert.equal((await api.verifiedNext()).next,stage);
+  const {revision,eligibilityDigest}=selection;
+  const context=()=>api.verifiedContext(id,stage,{revision,eligibilityDigest});
+  assert.equal((await context()).step.id,stage);
+  assert.equal((await api.managed.claim({plan:id,stage,actor:'10'})).status,'BLOCKED');
+  assert.deepEqual((await api.managed.assignments({plan:id})).assignments,[]);
+  facts.user=20;
+  assert.equal((await context()).status,'BLOCKED');
+  assert.equal((await api.verifiedNext(id,undefined,{actor:'10'})).status,'BLOCKED');
+  change(current.replace('owner: 10','owner: 20'));
+  assert.equal((await ready()).readiness,'BLOCKED');
+  change(current);
+  facts.user=10;
+  facts.author=20;
+  assert.equal((await ready()).readiness,'BLOCKED');
+  facts.author=10;
+  facts.user='10';
+  assert.equal((await ready()).readiness,'UNKNOWN');
+  let calls=0;
+  facts.user=()=>++calls===1?10:20;
+  assert.notEqual((await ready()).readiness,'READY');
+});
+
+test('Передача после поставки сверяет автора этапа с владельцем той редакции и проверяет цепочку согласований',async t=>{
+  const {api,id,facts,transfer,deliver}=await singleHistory(t);
+  const {delivered,evidence}=deliver();
+  const ready=text=>api.readiness(id,{stage:'ST-02',evidence:evidence(text)});
+  const before=await ready(delivered);
+  assert.equal(before.readiness,'READY',JSON.stringify(before));
+  const next=transfer(delivered);
+  assert.equal((await ready(next)).readiness,'BLOCKED');
+  facts.user=20;
+  const after=await ready(next);
+  assert.equal(after.readiness,'READY',JSON.stringify(after));
+  facts.stageAuthor=20;
+  assert.equal((await ready(next)).readiness,'BLOCKED');
+  facts.stageAuthor=10;
+  facts.transferAuthor=20;
+  assert.equal((await ready(next)).readiness,'BLOCKED');
+  facts.transferAuthor=10;
+  facts.revoked=1;
+  assert.equal((await ready(next)).readiness,'BLOCKED');
+});
+
+test('Даже без поставок новый владелец не может сам себе передать план',async t=>{
+  const {api,id,stage,facts,transfer,current}=await singleHistory(t);
+  transfer(current);
+  facts.user=20;
+  const ready=()=>api.readiness(id,{stage});
+  const result=await ready();
+  assert.equal(result.readiness,'READY',JSON.stringify(result));
+  facts.transferAuthor=20;
+  assert.equal((await ready()).readiness,'BLOCKED');
+  facts.transferAuthor=10;
+  facts.author=20;
+  assert.equal((await ready()).readiness,'BLOCKED');
+});
+
+test('Запись статуса одним владельцем меняет только строку и паспорт разрешённого этапа',async t=>{
+  const {api,id,stage,current,facts}=await singleHistory(t);
+  const {sections}=api.model(id).plan;
+  const input=sections.stages.replace('Pending','In progress');
+  const edit={stage,revision:revision(current),section:'17',input};
+  assert.equal((await api.write(id,{...edit,assignmentVersion:1})).status,'BLOCKED');
+  facts.user=20;
+  assert.equal((await api.write(id,edit)).status,'BLOCKED');
+  facts.user=10;
+  assert.notEqual((await api.write(id,{...edit,input:input.replace('Pending','Review')})).status,'READY');
+  assert.equal(api.locate(id).text,current);
+  const written=await api.write(id,edit);
+  assert.equal(written.status,'READY',JSON.stringify(written));
+  const expected=current.replace('Нет | Pending |','Нет | In progress |')
+    .replace('ST-01`, Pending.','ST-01`, In progress.');
+  assert.equal(api.locate(id).revision,revision(expected));
+  assert.deepEqual((await api.managed.assignments({plan:id})).assignments,[]);
+});
+
+test('Прямой readiness соблюдает последовательность даже без явной зависимости',async t=>{
+  const {api,id}=await singleHistory(t,{separate:true});
+  assert.deepEqual(api.model(id).plan.stages[1].dependencies,[]);
+  const report=await api.readiness(id,{stage:'ST-02'});
+  assert.equal(report.readiness,'BLOCKED',JSON.stringify(report));
+  assert.deepEqual(report.reasons,['ORDER']);
+});
+
+test('Прямой readiness отказывает при отзыве обязательного ревью поставленного этапа',async t=>{
+  const review={stage:'required',plan:'required',independent:true};
+  const {api,id,deliver,facts}=await singleHistory(t,{review});
+  const {delivered,evidence}=deliver();
+  const ready=()=>api.readiness(id,{stage:'ST-02',evidence:evidence(delivered)});
+  const accepted=await ready();
+  assert.equal(accepted.readiness,'READY',JSON.stringify(accepted));
+  facts.revoked=2;
+  assert.equal((await ready()).readiness,'BLOCKED');
+});
+
+test('Возобновление Blocked требует действующего согласования и подтверждения владельца',async t=>{
+  const {api,id,stage,facts}=await singleHistory(t);
+  const update=(from,to)=>api.write(id,{stage,revision:api.locate(id).revision,section:'17',
+    input:api.model(id).plan.sections.stages.replace(from,to)});
+  const blocked=await update('Pending','Blocked');
+  assert.equal(blocked.status,'READY',JSON.stringify(blocked));
+  assert.equal((await api.readiness(id,{stage})).readiness,'BLOCKED');
+  assert.equal((await api.verifiedNext(id)).next,null);
+  facts.revoked=1;
+  assert.equal((await update('Blocked','In progress')).status,'BLOCKED');
+  facts.revoked=undefined;
+  facts.user=20;
+  assert.equal((await update('Blocked','In progress')).status,'BLOCKED');
+  facts.user=10;
+  assert.equal(api.locate(id).revision,blocked.localRevision);
+  const resumed=await update('Blocked','In progress');
+  assert.equal(resumed.status,'READY',JSON.stringify(resumed));
+  assert.equal(api.model(id).plan.stages[0].status,'In progress');
+});
+
+import {localSnapshot,readBinding} from '../../dist/storage/git-registry.js';
+
+test('Смена SHA цели после открытия операции отменяет запись статуса владельцем',async t=>{
+  const {api,id,stage,facts,git,current}=await singleHistory(t);
+  const root=git('rev-parse','--show-toplevel');
+  const {project}=readBinding(root);
+  const operationId='move-target';
+  let moved=false;
+  facts.user=()=>{
+    if (!moved && localSnapshot(root,project).state.open[operationId]) {
+      git('update-ref','refs/remotes/origin/next','HEAD^');
+      moved=true;
+    }
+    return 10;
+  };
+  const input=api.model(id).plan.sections.stages.replace('Pending','In progress');
+  const result=await api.write(id,{stage,revision:revision(current),section:'17',input,operationId});
+  assert.ok(moved,'Операция должна дойти до повторной проверки владельца после регистрации');
+  assert.notEqual(result.status,'READY',JSON.stringify(result));
+  assert.equal(api.locate(id).text,current);
+});
+
+test('Отзыв согласования принятого плана до записи статуса отменяет правку даже при optional',async t=>{
+  const {api,id,stage,facts,current}=await singleHistory(t);
+  assert.equal(api.model(id).plan.composition.review.plan,'optional');
+  let approvals=0,revoked=false;
+  Object.defineProperty(facts,'revoked',{get(){
+    approvals++;
+    return revoked?1:undefined;
+  }});
+  facts.user=()=>{
+    if (approvals>=2) revoked=true;
+    return 10;
+  };
+  const input=api.model(id).plan.sections.stages.replace('Pending','In progress');
+  const result=await api.write(id,{stage,revision:revision(current),section:'17',input});
+  assert.ok(revoked,'Согласование отозвано после двух чтений GitLab');
+  assert.notEqual(result.status,'READY',JSON.stringify(result));
+  assert.equal(api.locate(id).text,current);
+});
+
+test('Локальная подмена владельца не даёт заблокировать принятый план',async t=>{
+  const {api,id,facts,current,change}=await singleHistory(t);
+  facts.user=20;
+  change(current.replace('owner: 10','owner: 20'));
+  const before=api.locate(id);
+  const result=await api.transition(id,'block',{revision:before.revision,reason:'Стоп'});
+  assert.notEqual(result.status,'READY');
+  assert.equal(api.locate(id).text,before.text);
+});
+
+test('После передачи прежняя редакция не даёт владельцу заблокировать план',async t=>{
+  const {api,id,current,change,transfer}=await singleHistory(t);
+  transfer(current);
+  change(current);
+  const outcome=await api.transition(id,'block',{revision:revision(current),reason:'Стоп'});
+  assert.notEqual(outcome.status,'READY');
+  assert.equal(api.locate(id).text,current);
+});

@@ -20,6 +20,8 @@ import { markdown, rows } from '../markdown/parser.mjs';
 import { revision } from '../markdown/entities.mjs';
 import { agreement } from '../validation/snapshot.mjs';
 import { card } from './views.mjs';
+import { checkOwner } from './owner.mjs';
+import { admit } from '../core/admission.js';
 
 export function reference(text, stage, source, project) {
   const iid = Number(text.match(/!(\d+)\b/)?.[1]);
@@ -128,7 +130,7 @@ function logs(root, input, plan, step, sha) {
 function previousApproval(snapshot, id, ref, project) {
   const {approvedInfo,operation,link}=snapshot;
   if (operation!=='корректировка' ||
-      !['Committed','Merged'].includes(approvedInfo.steps.get(id)?.status)) return;
+      (id && !['Committed','Merged'].includes(approvedInfo.steps.get(id)?.status))) return;
   const previous=reference(approvedInfo.planning,'plan',ref.source,project);
   check(link==='[!'+previous.iid+']('+project+'/-/merge_requests/'+previous.iid+'), SHA '+previous.sha,
     'Другая ссылка на предыдущее согласование.');
@@ -181,6 +183,21 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   // Доказательства этапов поступают из отдельной проверки серии.
   const series = delivered && final && options.seriesOnly === true;
   const deps = series ? new Set() : dependencies(info,info.steps.get(stage));
+  const reviewStages=info.ownership && parsed.plan.composition.review.stage==='required';
+  if (info.ownership && !delivered) {
+    const {stages,composition,stageFiles}=parsed.plan;
+    const verdict=admit({plan:plan.id,stage,actor:String(info.ownership.owner),
+      basis:{...composition.execution,actors:composition.actors,stages},files:stageFiles[stage]??[]},
+      {state:{assignments:[]}});
+    if (verdict.status==='UNKNOWN') throw Error();
+    check(verdict.status==='READY',verdict.reasons[0]);
+    // В последовательном плане все предыдущие поставки обязательны,
+    // даже если явного ребра в графе нет.
+    if (composition.execution.mode==='sequential') for (const step of stages) {
+      if (step.id===stage) break;
+      if (step.status==='Merged') deps.add(step.id);
+    }
+  }
   if (delivered && !series) deps.add(stage);
   const items = new Map();
   const unique = new Set([ref.sha]);
@@ -195,7 +212,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const rows = inspectContractLinks(root,info.contracts,{ref:baseSha});
   const planPath = activePath(plan.path);
   const capture = (requests=refs) => provider.capture({
-    target:stageTarget, strategy, final, refs:requests, planPath,
+    target:stageTarget, strategy, final, refs:requests, planPath,...(reviewStages && {reviewStages}),
     removals:rows.map(r=>r.iid).filter(Boolean),
   });
   const first = await capture();
@@ -220,6 +237,42 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const history = [], measurements = [];
   const verifyLogs = () => [...items].flatMap(([id,item])=>logs(root,evidence,plan,info.steps.get(id),item.sha));
   const checks = verifyLogs();
+  const revisions=new Map();
+  async function earlier(approval,snapshot,saved=false) {
+    const historical = await capture([approval]);
+    check(historical.targetSha === targetSha && historical.projectId === projectId &&
+      historical.planTargetSha === planTargetSha,'Изменилась цель прежней редакции.');
+    const source=historical.sources?.[0];
+    if (!source?.approvers?.length || source.mergedSha!==approval.sha ||
+        source.stage!=='plan' || source.target!==target || source.source!==ref.source || source.pipeline?.status!=='success' ||
+        source.pipeline.sha!==source.headSha || !source.pipeline.id) throw Error();
+    if (saved) historicalApproval(root,plan,historical,dir,snapshot.base);
+    let old;
+    try {
+      // Проверенный снимок до миграции приводим к v2 только в памяти.
+      const text = saved ? migrateHeader(historical.planText,storage.profile.id,strategy) : historical.planText;
+      old=inspectPlan({plan:text,mode:'draft'},storage);
+    }
+    catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
+    check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
+      (saved || equal(old.strategy,strategy)) && !!old.ownership===!!info.ownership,
+      'Не подтверждена прежняя редакция.');
+    const prior=saved?undefined:approvalHistory(storage,plan,old,historical,dir,snapshot.base);
+    if (prior) verifyTransitions.push(prior.verifyTransition);
+    return {old,prior,historical,approval};
+  }
+  // Полномочия автора каждой корректировки восстанавливаем до создания,
+  // даже когда в плане ещё нет ни одной поставленной зависимости.
+  if (info.ownership) {
+    let snapshot=current;
+    while (snapshot.operation==='корректировка') {
+      const approval=previousApproval(snapshot,undefined,ref,project);
+      check(approval.sha!==ref.sha && !revisions.has(approval.sha),'Повтор согласования плана.');
+      const entry=await earlier(approval,snapshot);
+      revisions.set(approval.sha,entry);
+      snapshot=entry.prior;
+    }
+  }
   for (const [id,item] of items) {
     const step = info.steps.get(id);
     if (['Merged','Committed'].includes(prior.steps.get(id)?.status))
@@ -235,33 +288,25 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
       approval=previous;
       check(!visited.has(approval.sha),'Повтор согласования плана.');
       visited.add(approval.sha);
-      const historical = await capture([approval]);
-      check(historical.targetSha === targetSha && historical.projectId === projectId &&
-        historical.planTargetSha === planTargetSha,'Изменилась цель прежней редакции.');
-      const source=historical.sources?.[0];
-      if (!source?.approvers?.length || source.mergedSha!==approval.sha ||
-          source.target!==target || source.source!==ref.source || source.pipeline?.status!=='success' ||
-          source.pipeline.sha!==source.headSha || !source.pipeline.id) throw Error();
-      if (saved) historicalApproval(root,plan,historical,dir,snapshot.base);
-      let old;
-      try {
-        // Проверенный снимок до миграции приводим к v2 только в памяти.
-        const text = saved ? migrateHeader(historical.planText,storage.profile.id,strategy) : historical.planText;
-        old=inspectPlan({plan:text,mode:'draft'},storage);
-      }
-      catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
-      check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
-        (saved || equal(old.strategy,strategy)) && equal(stageAgreement(old,id),stageAgreement(info,id)),
+      const {old,historical,prior}=revisions.get(approval.sha)??await earlier(approval,snapshot,saved);
+      check(equal(stageAgreement(old,id),stageAgreement(info,id)),
         'Не подтверждена прежняя редакция.');
-      if (!equal(historical,await capture([approval]))) throw Error();
+      if (!info.ownership && !equal(historical,await capture([approval]))) throw Error();
       history.push({id,source:historical.sources[0],revision:revision(historical.planText)});
       if (saved) break;
       // До следующей корректировки действовало прежнее согласование.
-      snapshot=approvalHistory(storage,plan,old,historical,dir,snapshot.base);
-      verifyTransitions.push(snapshot.verifyTransition);
+      snapshot=prior;
     }
     const required = [approval.sha,...step.deps.map(dep=>items.get(dep).sha)];
     const source = sources.find(s=>s.stage === id);
+    if (info.ownership) {
+      if (!Number.isSafeInteger(source?.author) || source.author<1) throw Error();
+      check(source.author===snapshot.approvedInfo.ownership.owner,'Автор MR этапа не совпадает с владельцем той редакции.');
+      if (reviewStages) {
+        if (!Array.isArray(source.approvers) || !source.approvers.every(n=>Number.isSafeInteger(n) && n>0)) throw Error();
+        check(source.approvers.some(id=>id!==source.author),'Нет независимого ревью этапа.');
+      }
+    }
     const before = commit ? commitOrder(root,item.sha,targetSha,required)
       : stageHistory(root,plan,step,dir,source,targetSha,head,required,approval,project);
     const range = commit ? {base:before,head:item.sha} : {base:source.baseSha,head:source.headSha};
@@ -275,6 +320,10 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   }
   for (const id of series ? options.stages : [stage])
     mockups(root,dir,plan,info,id,ref.sha,delivered?{...initial,head:baseSha}:initial);
+  for (const {historical,approval} of revisions.values()) {
+    if (!equal(historical,await capture([approval]))) throw Error();
+    history.push({id:'plan',source:historical.sources[0],revision:revision(historical.planText)});
+  }
   const second = await capture();
   storage.checkRules();
   if (!verifyTransitions.every(verify=>verify()) || !equal(first,second) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
@@ -284,23 +333,38 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
     ...(transition && {transitionRevision:transition.revision,sourceRevision:transition.sourceRevision})};
 }
 
-export async function readiness(storage, plan, options, provider) {
+export async function readiness(storage, plan, options, provider, resume=false) {
   const {stage} = options;
   if (!stage || !plan.feature) throw Error('Укажите план функции и --stage ST-ID.');
-  if (readSelector(plan.text).schemaVersion === 4 && readBinding(storage.root)?.draftsOnly)
-    return {plan:plan.id,stage,revision:plan.revision,sources:[],readiness:'BLOCKED',reasons:['SHARED_REGISTRY_REQUIRED']};
   const info = inspectPlan({plan:plan.text,mode:'draft',checkContracts:true},storage);
+  if (!info.ownership && readSelector(plan.text).schemaVersion === 4 && readBinding(storage.root)?.draftsOnly)
+    return {plan:plan.id,stage,revision:plan.revision,sources:[],readiness:'BLOCKED',reasons:['SHARED_REGISTRY_REQUIRED']};
   const step = info.steps.get(stage);
   if (!step) throw Error('Неизвестный шаг '+stage);
-  const result = {plan:plan.id,stage,revision:plan.revision,sources:[],reasons:[]};
+  const result = {plan:plan.id,stage,revision:plan.revision,sources:[],reasons:[],
+    ...(info.ownership && {owner:info.ownership.owner})};
+  async function denied() {
+    if (!info.ownership) return;
+    const {status,reasons,message}=await checkOwner({root:storage.root,provider},info.ownership);
+    if (status!=='READY') return {...result,readiness:status,reasons,...(message && {message})};
+  }
   try {
-    check(info.status === 'active' && ['Pending','In progress','InProgress','Review'].includes(step.status),
+    const refused=await denied();
+    if (refused) return refused;
+    check(info.status === 'active' && (['Pending','In progress','InProgress','Review'].includes(step.status) ||
+      resume && info.ownership && step.status==='Blocked'),
       'План или шаг вне доступного состояния.');
     check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
     const facts = await verifyEnterprise(storage,plan,info,provider,{
       stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,
       'target-branch':options['target-branch'],
     });
+    if (info.ownership) {
+      const changed=await denied();
+      if (changed) return changed;
+      storage.checkRules();
+      if (revision(currentPlan(storage.root,plan.path))!==plan.revision) throw Error();
+    }
     return {...result,...facts,readiness:'READY'};
   } catch (error) {
     if (error instanceof Blocked) return {...result,readiness:'BLOCKED',reasons:[error.message]};

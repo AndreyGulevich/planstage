@@ -5,6 +5,7 @@ import { assemble, readPlan } from "../markdown/directory.js";
 import { marker, folder } from "../markdown/render.js";
 import { isDeepStrictEqual } from "node:util";
 import { verifyClosure } from "../application/complete.js";
+import { readHeader, withoutOwnerId } from "../core/diagnostics.js";
 import { allowed, changeStatus } from "../core/lifecycle.js";
 import { redirect } from "../storage/links.mjs";
 import { describe, planRecord } from "../storage/catalog.js";
@@ -250,10 +251,38 @@ function checkTransition(info, basePlan, fields, errors) {
   checkAgreement(prior, info, false, errors);
 }
 
+// При оформлении корректировки в паспорте можно зафиксировать MR и SHA
+// ранее принятого плана. Их подлинность проверяет поставщик GitLab.
+export function ownerTransfer(before, after, format) {
+  try {
+    const prior = readHeader(before,format), next = readHeader(after,format);
+    if (prior.schemaVersion !== 4 || next.schemaVersion !== 4 || !prior.composition.ownership ||
+        !next.composition.ownership || prior.composition.ownership.owner === next.composition.ownership.owner)
+      return false;
+    const old = withoutOwnerId(before), updated = withoutOwnerId(after);
+    if (old === updated) return true;
+    const planning = /^\| Планирование \| ([^|\r\n]+) \|$/gm;
+    const [a, extra] = old.matchAll(planning), [b, another] = updated.matchAll(planning);
+    if (!a || !b || extra || another) return false;
+    const refs = b[1].match(/!\d+\b/g) ?? [];
+    const iid = Number(refs[0]?.slice(1));
+    if (refs.length !== 1 || !Number.isSafeInteger(iid) || iid < 1 ||
+        b[1].match(/\b[a-f0-9]{40}\b/g)?.length !== 1) return false;
+    const branch = value => value.split(/[\s\x60,]/).find(Boolean);
+    return branch(a[1]) === branch(b[1]) && old.replace(planning, () => b[0]) === updated &&
+      markdown(updated)[1]?.body.includes(b[0]) === true;
+  } catch {
+    return false;
+  }
+}
+
 // Сравниваем с базой и при корректировке. Слияние и историческую
 // достоверность MR подтверждает поставщик данных о проекте.
-function checkHistory(old, info, storage, stepId, errors) {
+function checkHistory(old, info, storage, stepId, errors, transfer) {
   const prior = inspectPlan({ plan: old.text, mode: 'draft' }, storage);
+  if (!isDeepStrictEqual(prior.ownership,info.ownership) &&
+      (!transfer || !ownerTransfer(old.text,info.plan,storage.format)))
+    errors.push("Владельца можно передать только отдельной корректировкой плана");
   if (!isDeepStrictEqual(prior.strategy, info.strategy)) {
     const started = [...prior.steps.values()].some(s => !['Pending','Group'].includes(s.status) || /!\d+|[a-f0-9]{40}/.test(s.mr));
     if (started || stepId || storage.hooks?.unstarted?.({
@@ -409,7 +438,17 @@ export function checkSnapshot(
        /!\d+|\b[a-f0-9]{40}\b/.test(info.planning+" "+info.parts[18]) ||
        [...info.steps.values()].some(s=>!["Pending","Group"].includes(s.status))))
     errors.push("Не подтверждено первое согласование перенесённого черновика");
-  if (old) checkHistory(old, info, storage, fields.get('ID шага'), errors);
+  const single = storage.coordination?.mode === "single-owner";
+  if (info.ownership && (!single || info.sdk))
+    errors.push("Для владения планом требуется режим single-owner в проекте enterprise");
+  if (operation === "создание" && single && !info.sdk && !info.ownership &&
+      readHeader(info.plan,storage.format).schemaVersion === 4)
+    errors.push("Укажите владельца нового плана");
+  if (old) {
+    const transfer = operation === "корректировка" && next?.path === old.path &&
+      paths.every(path => path === canonical || path === old.path || (old.parts?.has(path) && next.parts?.has(path)));
+    checkHistory(old, info, storage, fields.get('ID шага'), errors, transfer);
+  }
   if (!operation && old) checkStep(old, info, fields, revision, errors);
   if ((operation === 'создание') === Boolean(old))
     errors.push('Операция не соответствует ID плана в базе');

@@ -1,4 +1,33 @@
-# Upgrading to PlanStage 0.13.1
+# Upgrading to PlanStage 0.14.0
+
+## Single-owner
+
+For GitLab projects using enterprise v4 with merge requests, set the following
+top-level key in `.planstage/config.yaml` before creating a plan.
+
+```yaml
+coordination: {mode: single-owner}
+```
+
+Pass `--project https://gitlab.example/team/project` matching origin to the
+managed CLI commands, or supply a GitLab provider to `createPlanStage`.
+Sign in with glab on that host. A new plan records the authenticated numeric
+user ID in `ownership: {mode: single, owner: 42}`. Keep the working copy ID
+and operation ID for retries. Each clone still needs initialization for its
+local journal. The mixed catalog import below also accepts valid single-owner
+plans with stage results when this mode is enabled.
+
+Check readiness against the current target before working on a stage. Use
+`write` with the current revision and stage, without a claim or assignment
+version. A different user is blocked. Missing identity yields UNKNOWN.
+One owner coordinates concurrent agents across clones. Local revision checks
+cannot reserve a file in a different clone.
+
+Require trusted CI to verify the plan and stage MR authors against the accepted
+owner. To transfer a plan, the current owner opens a separate correction MR
+changing only the owner ID and planning references. Keep independent review,
+CI and merge checks. Update the epic branch too before resuming work.
+Existing plans without ownership keep their original coordination policy.
 
 ## Local v4 drafts in a mixed catalog
 
@@ -8,7 +37,7 @@ then run `planstage init --import-drafts --revision SHA256` with that revision.
 Commit the manifest. Repeat the preview and confirmation in each new clone.
 The operation keeps custom templates, instructions and older documents intact.
 It supports legacy documents, v2 and active v4 drafts with pending stages.
-Use `create` and `write` for drafts. The local registry cannot publish a basis,
+For plans without ownership, use `create` and `write` for drafts. The local registry cannot publish a basis,
 assign work, authorize v4 implementation or migrate v2 plans. There is no
 automatic switch from this mode to a shared registry. Ordinary init and
 independent start retain their existing restrictions.
@@ -25,18 +54,18 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the CLI separately
 
-Install PlanStage 0.13.1 from npm in a temporary tool directory. For an offline installation, replace `planstage@0.13.1` with the absolute path to the [verified archive](../README.md#install-from-an-archive) and use a populated dependency cache.
+Install PlanStage 0.14.0 from npm in a temporary tool directory. For an offline installation, replace `planstage@0.14.0` with the absolute path to the [verified archive](../README.md#install-from-an-archive) and use a populated dependency cache.
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.13.1
+npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.14.0
 PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
 Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0 and 0.12.1 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
 
-Confirm that the version is `0.13.1`. In the same shell, run the following commands
+Confirm that the version is `0.14.0`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Updating the agent skills from 0.11.0
@@ -63,7 +92,7 @@ does not copy local registry data. Never use a fresh clone to bypass recovery.
 
 ## Catalog migration
 
-For local v2 projects, PlanStage 0.13.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+For local v2 projects, PlanStage 0.14.0 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -207,7 +236,7 @@ Never edit the version or hashes in a manifest. The project configuration and pl
 can stay at v2. No catalog migration is needed for an existing v2 installation.
 
 These steps apply only to local v2 projects without a registry. Generate replacement
-files with **0.11.0**, then update them in place with 0.13.1. A fresh 0.13.1
+files with **0.11.0**, then update them in place with 0.14.0. A fresh 0.14.0
 `init` writes `registryFormat: 3` into the project manifest. Copying that manifest
 into an unbound local project blocks updates and local writes with `INIT_REQUIRED`.
 
@@ -217,7 +246,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.13.1 separately](#install-the-cli-separately) as `PF`.
+and [install 0.14.0 separately](#install-the-cli-separately) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were
@@ -301,9 +330,9 @@ From the disposable copy, check each replaced component with 0.11.0.
 Expect empty `dirs`, `files` and `conflicts` in the previews. Check the original
 plan IDs and revisions. Stop if anything differs.
 
-### 5. Update in place and switch to 0.13.1
+### 5. Update in place and switch to 0.14.0
 
-With `PF` pointing to 0.13.1, follow the [managed installation steps](#managed-installations)
+With `PF` pointing to 0.14.0, follow the [managed installation steps](#managed-installations)
 on the replacement 0.11.0 manifests. Review and apply the project update first,
 then each installed client's update with its own preview revision. Expect changes
 on the first previews, including the [new skill for Codex](#updating-the-agent-skills-from-0110).

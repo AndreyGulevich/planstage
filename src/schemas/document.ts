@@ -34,6 +34,7 @@ function render(profile: Profile, input: PlanInput | ComposedPlanInput, language
   if ("composition" in input) {
     const { composition, definitionsSha256, stageFiles = {} } = input;
     checkComposition({ ...composition }, "count" in composition.actors);
+    if (composition.ownership && !legacy) throw new ProfileError("ownership", profile.id);
     if (composition.schema !== profile.id || (legacy && composition.type !== "feature"))
       throw new ProfileError("composition", profile.id);
     if (!validStrategy(composition.strategy, legacy)) throw new ProfileError("strategy", profile.id);

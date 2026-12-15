@@ -5,6 +5,7 @@ import type { Action,Options } from "../core/lifecycle.js";
 import type { CompleteOptions } from "./complete.js";
 import type { StrategyInput } from "../core/strategy.js";
 import type { StageFiles } from "../core/diagnostics.js";
+import type { Composition } from "../core/composition.js";
 import type { Data } from "../schemas/registry.js";
 
 export type ActorOptions = {actor?:string; evidence?:DeliveryOptions|string};
@@ -14,7 +15,7 @@ type Stage = Mutation & {stage:string;assignmentVersion:number};
 type Edit = Mutation & WriteOptions;
 type Migration = Mutation & {revision:string;composition:Data;stageFiles?:StageFiles};
 export interface Selection {
-  id?:string; actor?:string; next:string|null; status?:Decision["status"]; reasons?:string[]; message?:string;
+  id?:string; actor?:string; owner?:number; next:string|null; status?:Decision["status"]; reasons?:string[]; message?:string;
   revision?:string; eligibilityDigest?:string; scope?:string; version?:number;
 }
 export interface ManagedAssignment {
@@ -24,6 +25,7 @@ export interface ManagedAssignment {
 type CheckWarning = {kind:CheckKind;reason:string};
 export type ManagedResult = Decision & Partial<Omit<Outcome,"status"|"reasons">> & {
   warnings?:CheckWarning[];
+  owner?:number; ownership?:Composition["ownership"]; composition?:Composition;
   field?:string;message?:string;actor?:string;version?:number;scope?:string;operationId?:string;assignmentVersion?:number;localRevision?:string;
   id?:string;path?:string;digest?:string;previewDigest?:string;revision?:string|null;backup?:string;
 };

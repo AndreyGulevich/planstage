@@ -1,7 +1,7 @@
 import { resolveStrategy } from "./strategy.js";
 import type { StrategyInput } from "../core/strategy.js";
 import { record, type Data } from "../schemas/registry.js";
-import { v4Shape, checkComposition, actorId, allowedShapes, check, fail, map, one, planShape, positive, requiredShape, text, validId, type Composition } from "../core/composition.js";
+import { ownedShape, v4Shape, checkComposition, actorId, allowedShapes, check, fail, map, one, planShape, positive, requiredShape, text, validId, type Composition } from "../core/composition.js";
 export type { ActorCategory, ActorMode, Composition, Requirement } from "../core/composition.js";
 
 const localFields = ["projectId", "actors", "defaults", "presets", "allowed", "required", "maxParallel"];
@@ -61,7 +61,9 @@ function selection(settings: Data, input: Data, stored = false) {
   const presets = (settings.presets ?? {}) as Data;
   if (preset !== undefined && (stored || !validId(preset) || !Object.hasOwn(presets, preset))) fail("preset");
   if (schemaVersion !== undefined && schemaVersion !== 4) fail("schemaVersion");
-  check(fields, schemaVersion===4?v4Shape:planShape);
+  const single = schemaVersion === 4 && Object.hasOwn(fields, "ownership");
+  check(fields, single ? {...ownedShape, actors:{...ownedShape.actors, requireAssignment:one(true,false)}}
+    : schemaVersion===4 ? v4Shape : planShape);
   return stored ? fields : overlay(overlay(settings.defaults as Data, preset === undefined ? {} : presets[preset as string] as Data), fields);
 }
 
@@ -74,7 +76,15 @@ export function compositionSelector(project: Data, trusted: Data, input: Data) {
 export function compose(project: Data, trusted: Data, input: Data, stored = false): Composition {
   const settings = mergeCompositionSettings(project.composition, trusted.composition ?? {});
   const selected = selection(settings, input, stored);
+  const single = Object.hasOwn(selected, "ownership");
+  if (single) {
+    if ((project.coordination as Data)?.mode !== "single-owner" || (project.workflow as Data)?.delivery)
+      fail("ownership");
+    selected.actors = {...selected.actors as Data, requireAssignment:false};
+  }
   for (const [key, constraints] of Object.entries(settings.required as Data)) {
+    // Подтверждённый владелец плана заменяет назначение каждого этапа.
+    if (single && key === "actors") continue;
     const section = (selected[key] ?? {}) as Data;
     for (const [field, required] of Object.entries(constraints as Data))
       if (section[field] !== undefined && section[field] !== required) fail(key + "." + field);

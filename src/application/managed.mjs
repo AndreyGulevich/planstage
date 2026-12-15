@@ -22,6 +22,8 @@ import {complete} from "./complete.js";
 import {checkEvidence} from "./check-evidence.js";
 import {prepareEdit} from "./stage-edit.js";
 
+import {checkOwner,creationOwner,ownershipOf} from "./owner.mjs";
+
 function afterText(change,path) {
   const file=change.files.find(f=>f.path===path);
   if (!file?.after) throw Error("Нет документа");
@@ -44,14 +46,27 @@ function touchesOther(env,id,paths) {
     paths.some(path=>path===r.path || path.startsWith(folder(r.path)+"/")));
 }
 async function prepare(env,kind,input,snap,lock) {
-  const result=await prepareOne(env,kind,input,snap,lock);
+  const owner = kind==="createComposed" ? await creationOwner(env,input)
+    : {ownership:ownershipOf(env,env.api.locate(input.plan))};
+  if (owner.status) return owner;
+  const {ownership}=owner;
+  if (ownership && kind!=="createComposed") {
+    const check=await checkOwner(env,ownership);
+    if (check.status!=="READY") return check;
+    if (input.assignmentVersion!==undefined) return blocked("ASSIGNMENT_NOT_APPLICABLE");
+  }
+  const result=await prepareOne(env,kind,input,snap,lock,ownership);
+  if (ownership && result.change) {
+    result.ownership=ownership;
+    result.result={...result.result,ownership};
+  }
   if (kind==="transition" || kind==="complete") {
     const paths=result.change?.files.filter(f=>f.before!==f.after).map(f=>f.path)??result.files;
     if (paths && touchesOther(env,input.plan,paths)) return blocked("OTHER_PLAN_REFERENCED");
   }
   return result;
 }
-async function prepareOne(env,kind,input,snap,lock) {
+async function prepareOne(env,kind,input,snap,lock,ownership) {
   const {api}=env,{state}=snap;
   const {plan:id,stage}=input;
   if (kind==="createComposed") {
@@ -63,6 +78,7 @@ async function prepareOne(env,kind,input,snap,lock) {
     const invalid=misplacedStrategy(input);
     if (invalid) return invalid;
     input={...input,composition:buildInput(input,snap,env.settings).composition};
+    if (ownership) input.composition.ownership=ownership;
     const change=await captureChanges(lock,()=>operation(api,kind,input));
     const {id,path,revision:localRevision,slug}=change.result;
     const text=afterText(change,path);
@@ -105,16 +121,17 @@ async function prepareOne(env,kind,input,snap,lock) {
   }
   const drafts = env.binding.draftsOnly;
   if (drafts && (doc.schemaVersion!==4 || state.legacy[id])) return blocked("INVALID_DRAFT");
-  if (!drafts && !state.tracked.includes(id) || kind==="migrate") return blocked("MANAGED_ONLY");
+  if (!ownership && !drafts && !state.tracked.includes(id) || kind==="migrate") return blocked("MANAGED_ONLY");
   const {plan,diagnostics}=api.parse(doc.text);
   if (diagnostics.some(d=>["DEFINITIONS_CHANGED","INVALID_COMPOSITION"].includes(d.code))) return unknown("RULES_CHANGED");
-  if (drafts && !activeDraft(plan))
+  if (drafts && !ownership && !activeDraft(plan))
     return blocked("INVALID_DRAFT");
   const basis=state.bases[id];
   const assigned=state.assignments.filter(a=>a.plan===id);
+  if (ownership && (basis || assigned.length || state.legacy[id])) return blocked("COORDINATION_CONFLICT");
   if (kind==="write" && stage) {
-    const required=[];
-    const choice=await ownedStage(env,input,snap,undefined,undefined,required);
+    const required=[], guards=[];
+    const choice=await ownedStage(env,input,snap,guards,undefined,required);
     if (choice.status!=="READY") return {status:choice.status,reasons:choice.reasons};
     const change=await captureChanges(lock,()=>operation(api,kind,input));
     const text=afterText(change,doc.path);
@@ -122,7 +139,7 @@ async function prepareOne(env,kind,input,snap,lock) {
     if (!updated.plan || updated.diagnostics.length || revision(text)!==change.result.revision) return blocked("INVALID_EDIT");
     const before=plan.stages.find(s=>s.id===stage), next=updated.plan.stages.find(s=>s.id===stage);
     let edit;
-    try { edit=prepareEdit({before:doc.text,after:text,stage:before,delivery:plan.strategy.delivery}); }
+    try { edit=prepareEdit({before:doc.text,after:text,stage:before,delivery:plan.strategy.delivery,single:!!ownership}); }
     catch { return blocked("OUTSIDE_STAGE"); }
     const result={rowDigest:stageDigest(updated.plan,next)};
     let checks;
@@ -136,7 +153,7 @@ async function prepareOne(env,kind,input,snap,lock) {
     }
     checks??=await checkEvidence(env,required);
     if (checks.status!=="READY") return checks;
-    return {change,plan:id,stage,localRevision:revision(text),exclusive:false,result,checks};
+    return {change,plan:id,stage,localRevision:revision(text),exclusive:false,result,checks,guards};
   }
   if (assigned.length || stage) return blocked("ACTIVE_ASSIGNMENTS");
   if (!plan || !plan.composition || (basis && basis.rules!==rules(env,plan))) return blocked("STALE_RULES");
@@ -155,14 +172,14 @@ async function prepareOne(env,kind,input,snap,lock) {
     if (plan.stages.some(s=>s.status!=="Pending" && !updated.stages.some(t=>t.id===s.id))) return blocked("HISTORY");
     return {change,plan:id,localRevision:revision(text),exclusive:true,...(drafts && {effect:{track:true}})};
   }
-  if (!basis || basis.suspended || basis.revision!==doc.revision || diagnostics.length) return blocked("BASIS_REQUIRED");
+  if ((!ownership && (!basis || basis.suspended || basis.revision!==doc.revision)) || diagnostics.length) return blocked("BASIS_REQUIRED");
   let reviewed,change;
   if (kind==="complete") {
     const close=()=>complete(env.storage,env.settings,env.provider,id,input,async snapshot=>{
       reviewed=await reviewBasis(env,input,doc,plan,snapshot);
       if (reviewed.status!=="READY") throw Error("CHECKS_REQUIRED");
       return reviewed.digest;
-    },env.actorDigest);
+    },ownership ? hash(ownership) : env.actorDigest);
     try {
       if (input.dryRun) return await close();
       change=await captureChanges(lock,close);
@@ -183,7 +200,7 @@ async function prepareOne(env,kind,input,snap,lock) {
   const {path,revision:localRevision}=change.result;
   const status=kind==="complete"?"completed":change.result.status;
   return {change,plan:id,exclusive:true,localRevision,result:{path},checks:reviewed,
-    effect:{basis:{...basis,status,revision:localRevision}}};
+    effect:ownership?{track:true}:{basis:{...basis,status,revision:localRevision}}};
 }
 
 async function migrate(env,input,preview) {
@@ -244,7 +261,11 @@ export function service(base,guards,selected) {
       const env=environment(base);
       scope=env.binding.source;
       if (kind==="operations") return operations(env);
-      if (env.binding.draftsOnly && !["createComposed","recover","assignments"].includes(kind) &&
+      const single = env.settings.coordination?.mode==="single-owner" && input.plan && !["createComposed","recover","assignments"].includes(kind) &&
+        ownershipOf(env,base.api.locate(input.plan));
+      if (single && !["available","write","transition","complete"].includes(kind))
+        return blocked("ASSIGNMENT_NOT_APPLICABLE");
+      if (!single && env.binding.draftsOnly && !["createComposed","recover","assignments"].includes(kind) &&
           !(kind==="write" && !input.stage) &&
           !(["transition","complete"].includes(kind) && base.api.locate(input.plan).schemaVersion===2))
         return blocked("SHARED_REGISTRY_REQUIRED");
@@ -391,7 +412,7 @@ export function connectApi(base) {
       return await managedAcceptance(env,model.doc,model.plan,evidence);
     } catch { return unknown("ACCEPTANCE_UNAVAILABLE"); }
   }
-  const connected = {...api,builder:builder(base),managed,acceptance,
+  const connected = {...api,relatedStage:api.context,builder:builder(base),managed,acceptance,
     next:(key,options)=>selection(key,options),
     verifiedNext:(key,evidence,options)=>selection(key,{...options,evidence},true),
     eligibility:(key,stage,evidence,options)=>bound()

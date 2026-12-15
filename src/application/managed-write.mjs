@@ -3,6 +3,7 @@ import { previewUnderLock, read, journalText } from "../storage/transactions.mjs
 import { readHeader, readSelector } from "../core/diagnostics.js";
 import { marker } from "../markdown/render.js";
 import { blocked, conflict, hash, opId, pending, success, unknown } from "./enroll.mjs";
+import { checkOwner } from "./owner.mjs";
 import { recheck } from "./check-evidence.js";
 import { checkInputs, finish, inputState, registered, replay } from "./recover.mjs";
 export { recover } from "./recover.mjs";
@@ -24,11 +25,11 @@ function inputs(env,ready,evidence,kind) {
   if (text?.startsWith(marker)) text = after(path.slice(0,-3)+"/plan.md")?.replace(/^<!-- planflow:part 0 -->\r?\n/,"");
   const selector = text && readSelector(text);
   const context = {paths:[...paths]};
-  if (kind==="complete" || result?.stageDigest) {
+  if (kind==="complete" || result?.stageDigest || ready.ownership && (ready.stage || kind==="transition")) {
     context.delivery={strategy:env.api.locate(plan).strategy,final:kind==="complete"};
   }
   if (selector && selector.schemaVersion !== 2) {
-    const header = readHeader(text,{},selector.schema);
+    const header = env.storage.resolveDocument?.(text).header ?? readHeader(text,{},selector.schema);
     context.definition = {schema:selector.schema,type:selector.type,expected:header.definitionsSha256};
   }
   return {...context,digest:inputState(env,context)};
@@ -42,6 +43,10 @@ async function start(env, lock, kind, input, prepare) {
     const snapshot = await registry.read(project);
     const {state,version,scope} = snapshot;
     const saved = !dryRun && (snapshot.operations[id] ?? state.imported?.[id]);
+    if (saved?.ownership) {
+      const current=await checkOwner(env,saved.ownership);
+      if (current.status!=="READY") return current;
+    }
     if (saved) return saved.inputDigest === inputDigest && saved.kind === kind ? (saved.changed===false ? saved : replay(env,lock,saved)) : blocked("OPERATION_CONFLICT");
     if (state.phase !== "active") return unknown("FROZEN");
     if (!dryRun && state.open[id])
@@ -53,6 +58,11 @@ async function start(env, lock, kind, input, prepare) {
     if (pending(state,plan,exclusive ? undefined : stage)) return blocked("WRITE_IN_PROGRESS");
     const op = {operationId:id,kind,inputDigest,plan,stage,actor,exclusive,localRevision,
       sourceRevision,assignmentVersion,effect,result,worktree:getWorktreeId(lock)};
+    if (ready.ownership) {
+      const current=await checkOwner(env,ready.ownership);
+      if (current.status!=="READY") return current;
+      op.ownership=ready.ownership;
+    }
     if (stage && !registered(state,op)) return blocked("VERSION");
     op.inputs = inputs(env,ready,input.evidence,kind);
     if (ready.checks) {
@@ -62,6 +72,13 @@ async function start(env, lock, kind, input, prepare) {
       const decision=await recheck(env,op.checks);
       if (decision.status!=="READY") return decision;
     }
+    // Проверка исходного документа действует лишь до первой замены.
+    // Дальше за согласованность всех частей отвечает журнал.
+    const beforeWrite=()=>{
+      checkInputs(env,op.inputs);
+      for (const check of ready.guards??[]) check();
+    };
+    beforeWrite();
     const guard = token => { checkInputs(env,op.inputs); change.guard?.(token); };
     const tx = prepareManaged(lock,op,{...change,guard});
     const changed = change.files.some(f => f.before !== f.after);
@@ -84,8 +101,13 @@ async function start(env, lock, kind, input, prepare) {
     if (out.status !== "READY") return out;
     // Во время условной записи источники могли измениться. Снять резерв
     // можно лишь при неизменных исходных файлах и отсутствии журнала.
-    if (op.checks) {
-      const current=await recheck(env,op.checks);
+    if (op.checks || op.ownership) {
+      let current=op.checks ? await recheck(env,op.checks) : success({});
+      if (op.ownership && current.status==="READY") current=await checkOwner(env,op.ownership);
+      if (current.status==="READY") {
+        try { beforeWrite(); }
+        catch { current=unknown("INPUT_CHANGED"); }
+      }
       if (current.status!=="READY") {
         const untouched=recoverManaged(lock,op,tx.digest,()=>{
           if (journalText(lock)!==null) throw Error("JOURNAL_CHANGED");

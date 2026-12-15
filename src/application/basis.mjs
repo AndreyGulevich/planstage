@@ -14,8 +14,10 @@ export function document(env,id) {
 }
 export function rules(env,plan) {
   const {defaults,presets,...constraints}=env.settings.composition??{};
+  // Выбор режима для новых планов не меняет опубликованные правила прежних v4.
+  const {coordination,...settings}=env.settings;
   return hash({composition:plan.composition,definitions:plan.definitionsSha256,
-    policy:{...env.settings,composition:constraints}});
+    policy:{...settings,...(plan.composition.ownership && {coordination}),composition:constraints}});
 }
 export const stageDigest=(plan,stage)=>hash(plan.source.slice(stage.start,stage.end));
 export function describeBasis(env,plan,revision,draft=false) {

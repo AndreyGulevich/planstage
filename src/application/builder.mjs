@@ -1,3 +1,4 @@
+import { creationOwner } from "./owner.mjs";
 import { runOperation } from "./operations.mjs";
 import { actorContext, actorEnvironment } from "./actor.mjs";
 import { installation, refusal } from "./installation.js";
@@ -126,7 +127,10 @@ async function prepare(base, env, snap, input, lock, preview, selected) {
     if (value?.schemaVersion !== undefined && value.schemaVersion !== 4)
       return { ...blocked("V4_REQUIRED"), field: prefix + "schemaVersion" };
   }
+  const owner = await creationOwner(base,input);
+  if (owner.status) return owner;
   const options = buildInput(input, snap, base.settings);
+  Object.assign(options.composition,owner);
   const change = await captureChanges(lock, () => base.api.create(options));
   const { id, path, revision: localRevision } = change.result;
   const text = change.files.find((f) => f.path === path).after;
@@ -191,7 +195,8 @@ async function prepare(base, env, snap, input, lock, preview, selected) {
     localRevision,
     exclusive: true,
     effect: { track: true },
-    result: { id, path, slug: options.slug, warnings },
+    result: { id, path, slug: options.slug, warnings, ...owner },
+    ...owner,
   };
 }
 async function save(base, input, preview, selected) {

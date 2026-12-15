@@ -1,12 +1,38 @@
 import type { Stage } from "../core/model.js";
 import type { PlanStrategy } from "../core/strategy.js";
 import { delivered } from "../core/lifecycle.js";
-import { rows } from "../markdown/parser.mjs";
+import { parseDocument, rows } from "../markdown/parser.mjs";
+import { range } from "../markdown/sections.mjs";
 
-type EditRequest = {before:string;after:string;stage:Stage;delivery:PlanStrategy["delivery"]};
+type EditRequest = {before:string;after:string;stage:Stage;delivery:PlanStrategy["delivery"];single?:boolean};
+
+// В enterprise статус ручной строки повторён в паспорте этапа. Заголовки
+// определяем по Markdown, чтобы пример кода не мог сместить границу правки.
+export function withStageStatus(text:string,stage:Stage,status:string):string {
+  if (stage.status===status) return text;
+  const {body,end}=range(text,"18");
+  const section=text.slice(body,end);
+  const headings=parseDocument(section).sections as {depth:number;start:number}[];
+  const titles=headings.filter(h=>h.depth===3);
+  const index=titles.findIndex(h=>/^### (ST-\d+(?:\.\d+)?)\s/.exec(section.slice(h.start))?.[1]===stage.id);
+  if (index<0) throw Error("Нет карточки этапа");
+  const fields=headings.filter(h=>h.depth===4 && h.start>titles[index]!.start &&
+    h.start<(titles[index+1]?.start??section.length));
+  const header=section.slice(fields[0]?.start,fields[1]?.start);
+  const [line,extra]=header.matchAll(/^(Ветка `[^`\r\n]+`, )([^\r\n.]+)\./gm);
+  if (!header.startsWith("#### 18.1.") || !fields[1] || !line || extra || line[2]!==stage.status)
+    throw Error("Проверьте статус в паспорте этапа");
+  const offset=body+fields[0]!.start+line.index+line[1]!.length;
+  return text.slice(0,offset)+status+text.slice(offset+stage.status.length);
+}
 
 // Проверяем реальные байты вне строки и все ячейки, кроме результата и статуса.
-export function prepareEdit({before,after,stage,delivery}:EditRequest) {
+export function prepareEdit({before,after,stage,delivery,single}:EditRequest) {
+  if (single) {
+    const status=rows(after.slice(stage.start,after.indexOf("\n",stage.start)))[0]?.[7];
+    if (!status) throw Error("Нет статуса этапа");
+    before=withStageStatus(before,stage,status);
+  }
   const prefix=before.slice(0,stage.start), suffix=before.slice(stage.end);
   const line=after.slice(prefix.length,after.length-suffix.length);
   if (!after.startsWith(prefix) || !after.endsWith(suffix) || /[\r\n\0]/.test(line))

@@ -38,7 +38,9 @@ function catalogAt(root, files, independent, drafts) {
     const {parsed,definitionsSha256,profile,policy} = resolveDocument(root,text);
     definitions.push(hash([definitionsSha256,profile,policy]));
     if (drafts && parsed.plan?.schemaVersion!==2 &&
-        (!policy || !activeDraft(parsed.plan)))
+        (!policy || !activeDraft(parsed.plan) && !(parsed.plan?.schemaVersion===4 &&
+          parsed.plan.composition?.ownership && files.settings.coordination?.mode==="single-owner" &&
+          !parsed.diagnostics.length)))
       throw Error("INIT_NOT_DRAFT");
     return parsed;
   }};
@@ -162,7 +164,9 @@ async function connect(ctx, files, binding, identity, check, project) {
   const intended = {...active, active:false, intent};
   const proposed = {action,project,protocol:3};
   ctx.registry = {...ctx.registry,...proposed};
-  if (drafts) ctx.registry.message = "Локальные черновики v4. Назначения и допуск к реализации недоступны.";
+  if (drafts) ctx.registry.message = files.settings.coordination?.mode==="single-owner"
+    ? "Новые планы enterprise v4 ведёт их владелец в GitLab. Назначения недоступны."
+    : "Локальные черновики v4. Назначения и допуск к реализации недоступны.";
   if ((review || drafts && !prior) && !options.dryRun && options.revision===undefined) {
     ctx.report = {...files.report,revision:""};
     return ctx.result(blocked("REVISION_REQUIRED"));

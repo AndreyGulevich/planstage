@@ -20,7 +20,8 @@ function same(actual, expected, reason) {
 
 // Адрес и способ авторизации выбирает вызывающая сторона, не содержимое checkout.
 /** @param {{project:string, jobToken?:string, readToken?:string, fetch?:typeof globalThis.fetch,
- * timeout?:number, get?:(path:string, query:any, options:any)=>Promise<any>}} options */
+ * timeout?:number, get?:(path:string, query:any, options:any)=>Promise<any>,
+ * currentUser?:()=>Promise<{id:number}>}} options */
 export function createGitlabProvider({
   project,
   jobToken,
@@ -28,6 +29,7 @@ export function createGitlabProvider({
   fetch = globalThis.fetch,
   timeout = 15000,
   get: reader,
+  currentUser,
 }) {
   const url = new URL(project);
   if (
@@ -40,13 +42,8 @@ export function createGitlabProvider({
   )
     throw Error('Проверьте параметры GitLab.');
   const scope = 'projects/' + encodeURIComponent(url.pathname.slice(1));
-  async function get(path, query = {}, { raw = false } = {}) {
+  async function request(endpoint, raw = false) {
     try {
-      if (reader) return await reader(path, query, { raw });
-      const params = new URLSearchParams();
-      for (const [key, values] of Object.entries(query))
-        for (const value of [values].flat()) params.append(key, value);
-      const endpoint = scope + path + (params.size ? '?' + params : '');
       if (jobToken !== undefined || readToken !== undefined) {
         const response = await fetch(url.origin + '/api/v4/' + endpoint, {
           method: 'GET',
@@ -67,7 +64,25 @@ export function createGitlabProvider({
       throw Error('GitLab API недоступен или вернул неполный ответ.');
     }
   }
+  async function get(path, query = {}, { raw = false } = {}) {
+    try {
+      if (reader) return await reader(path, query, { raw });
+      const params = new URLSearchParams();
+      for (const [key, values] of Object.entries(query))
+        for (const value of [values].flat()) params.append(key, value);
+      return await request(scope + path + (params.size ? '?' + params : ''), raw);
+    } catch {
+      throw Error('GitLab API недоступен или вернул неполный ответ.');
+    }
+  }
+  // Не смешиваем учётную запись glab с переданным клиентом или токеном задания.
+  if (!reader && jobToken === undefined && currentUser === undefined) currentUser = async () => {
+    const user = await request('user');
+    known(id(user?.id));
+    return {id:user.id};
+  };
   return { type: /** @type {const} */ ('gitlab'), project, get,
+    ...(currentUser && {currentUser}),
     async branchHead(name) {
       const branch = await get('/repository/branches/' + encodeURIComponent(name));
       known(branch?.name === name && sha(branch.commit?.id));
@@ -114,7 +129,7 @@ async function currentApprovers(get, mr, approval) {
   return rows.map(row => row.user.id).sort((a,b) => a-b);
 }
 
-async function capture({ project, get }, { target, refs, planPath, removals, strategy, final, comparePlanHead = false }) {
+async function capture({ project, get }, { target, refs, planPath, removals, strategy, final, comparePlanHead = false, reviewStages = false }) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -160,6 +175,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
         baseSha: base_sha,
         mergedSha,
         ...(strategy && { start:mr.diff_refs.start_sha }),
+        ...(strategy && id(mr.author?.id) && {author:mr.author.id}),
         merge,
         squash,
         target: mr.target_branch,
@@ -213,6 +229,8 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
       };
       planText = await readPlan(ref);
       if (comparePlanHead && mr.sha !== ref) headPlanText = await readPlan(mr.sha);
+    }
+    if (stage === 'plan' || reviewStages) {
       const approval = await get('/merge_requests/' + iid + '/approvals');
       known(typeof approval?.approved === 'boolean' && Array.isArray(approval.approved_by));
       if (approval.iid !== undefined) same(approval.iid, iid, 'Одобрение другого MR.');
@@ -220,13 +238,12 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
         same(approval.project_id, projectId, 'Одобрение другого проекта.');
       requireEvidence(
         approval.approved && approval.approved_by.length && !(approval.approvals_left > 0),
-        'Одобрение плана отсутствует или отозвано.',
+        stage==='plan' ? 'Одобрение плана отсутствует или отозвано.' : 'Одобрение этапа отсутствует или отозвано.',
       );
       known(approval.approved_by.every((row) => id(row.user?.id)));
       record.approvers = approval.approved_by.map((row) => row.user.id).sort();
       if (strategy) {
         record.approvers = await currentApprovers(get, mr, approval);
-        record.author = mr.author.id;
       }
     }
     const pipeline = mr.head_pipeline;
@@ -306,6 +323,7 @@ async function inspectChange(project, get, { number, target, base, head, merged 
     if (run.ref !== undefined) match(run.ref, ci.ref);
     requireEvidence(ci.status === 'success' && run.status === 'success', 'Нет успешного CI.');
     Object.assign(result, { approver, run: run.id, runHead: ci.sha,
+      ...(strictApproval && {author:mr.author.id}),
       ...(strictApproval || approval.sha === head ? {approvalHead:head} : {}) });
   }
   const branch = await get('/repository/branches/' + encodeURIComponent(target));

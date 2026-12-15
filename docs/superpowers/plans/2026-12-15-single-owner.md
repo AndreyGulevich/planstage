@@ -18,28 +18,36 @@ Preserve existing assignments and v2 behavior. No release before local validatio
 
 ## 1. Schema and selection
 
-- [ ] Reproduce failures using new v4 and historical fixtures in tests/e2e.
-- [ ] Validate coordination.mode and composition.ownership in src/config and src/core.
-- [ ] Expose ownership in inspectPlan, status and parsed documents. Reject invalid IDs and migrations.
-- [ ] Test parsing, rendering, old formats and configuration defaults.
+- [x] Reproduce failures using new v4 and historical fixtures in tests/e2e.
+- [x] Validate coordination.mode and composition.ownership in src/config and src/core.
+- [x] Expose ownership in inspectPlan, status and parsed documents. Reject invalid IDs and migrations.
+- [x] Test parsing, rendering, old formats and configuration defaults.
 
 ## 2. Verified work
 
-- [ ] Add owner, wrong user and missing identity scenarios in tests/e2e.
-- [ ] Implement provider.currentUser() returning {id}, compare with the accepted plan at readiness.
-- [ ] Reuse existing proof, dependency, review and delivery checks in src/application.
-- [ ] Verify available, next, context and Codex without a claim and recheck identity after awaits.
+- [x] Add owner, wrong user and missing identity scenarios in tests/e2e.
+- [x] Implement provider.currentUser() returning {id}, compare with the accepted plan at readiness.
+- [x] Reuse existing proof, dependency, review and delivery checks in src/application.
+- [x] Verify available, next, context and Codex without a claim and recheck identity after awaits.
 
 ## 3. Mutations
 
-- [ ] Reproduce the local draft restriction in two temporary clones.
-- [ ] Derive owner in builder and managed creation. Permit only proven stage edits without assignmentVersion.
-- [ ] Check recovery, publication, lifecycle and import with and without ownership.
-- [ ] Run npm test and npm pack --dry-run, check the installed tarball and commit the release.
+- [x] Reproduce the local draft restriction in two temporary clones.
+- [x] Derive owner in builder and managed creation. Permit only proven stage edits without assignmentVersion.
+- [x] Check recovery, publication, lifecycle and import with and without ownership.
+- [x] Run npm test and npm pack --dry-run, check the installed tarball and commit the release.
 
 ## 4. Consumer
 
-- [ ] Check plan creation, MR author, transfer and tampering in isolated GitLab fixtures.
-- [ ] Wire CLI and Dashboard to the GitLab account and remove assignment prompts for single-owner plans.
+- [x] Check plan creation, MR author, transfer and tampering in isolated GitLab fixtures.
+- [x] Wire CLI and Dashboard to the GitLab account and remove assignment prompts for single-owner plans.
 - [ ] Check the actual package pin, clean installation, docs, CI and a new clone.
 - [ ] Publish only the validated artifact, verify its digest and push the consumer after successful tests.
+
+## Release checks
+
+The full 0.14.0 test run recorded 722 passes, 17 skips and one missed startup
+marker in the Codex UI process test. Three isolated reruns and the complete
+23-test Codex UI file passed on the same build. Both installed README links
+and the archive contents were checked again. The consumer tracks deployment
+and GitLab acceptance in its migration plan.

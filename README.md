@@ -34,7 +34,7 @@ Overview, Plans and My work support English and Russian. The builder, catalog an
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-**Optional Codex Desktop pilot in 0.13.1.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
+**Optional Codex Desktop pilot in 0.14.0.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
 
 **Even discussions can run with full access to files outside the project and to the network.** Desktop applies its current permissions when it processes the message. PlanStage cannot verify or change them. Review the executor, assignment and full text, then explicitly accept these permissions for each send or continuation. If the installation is incompatible, you can still copy an authorized discussion preview. Restart without `--codex` to disable the integration. Stop pending tasks in Desktop itself. See `docs/codex-desktop.ru.md` in the matching source checkout for recovery instructions.
 
@@ -91,10 +91,10 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-To install PlanStage 0.13.1 from npm, run these commands from your Git project root.
+To install PlanStage 0.14.0 from npm, run these commands from your Git project root.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.13.1
+npm install --ignore-scripts --save-dev --save-exact planstage@0.14.0
 npx --offline planstage --version
 ```
 
@@ -115,18 +115,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.13.1.tgz"
+ARCHIVE="$PWD/planstage-0.14.0.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.13.1.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.14.0.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.13.1.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.14.0.tgz
 ./node_modules/.bin/planstage --version
 ```
 
@@ -195,6 +195,8 @@ For example, in `coordinator` mode run `planstage assign ID --stage ST-01 --to b
 In `coordinator` mode, you can refresh a stale assignment after publishing a new revision without releasing the stage. Repeat `assign` for the same owner with the current `--assignment-version N` from `planstage assignments ID --json`.
 
 ## Parallel work
+
+In GitLab, [single-owner](https://github.com/Krivega/planstage/blob/main/docs/migration.md#single-owner) lets one developer run agents across clones for a new enterprise v4 plan. The developer coordinates the agents. Independent reviewers still check the merge requests.
 
 Once the coordinator accepts `ST-01`, a developer can take `ST-02` and an agent can take `ST-03` in separate Git branches and working copies. Here `maxParallel` allows two assignments on this plan. On assignment, the registry checks the declared `stageFiles` against paths reserved across all project plans.
 

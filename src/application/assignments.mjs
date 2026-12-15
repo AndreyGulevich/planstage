@@ -2,34 +2,65 @@ import {actorId} from "../core/composition.js";
 import {actorHint} from "./actor.mjs";
 import {admit} from "../core/admission.js";
 import {decisionsFor} from "./graph.js";
-import {document,rules} from "./basis.mjs";
+import {describeBasis,document,rules} from "./basis.mjs";
 import {hash,success,blocked,unknown,mutate,pending} from "./enroll.mjs";
 import {position} from "../storage/transactions.mjs";
 import {resolveBranch} from "../git/snapshot.mjs";
 import {recheck} from "./check-evidence.js";
-import {checkTransition} from "./managed-transition.mjs";
+import {checkTransition,reviewBasis} from "./managed-transition.mjs";
+import {checkOwner,ownershipOf} from "./owner.mjs";
+import {readiness} from "./readiness.mjs";
 
 export const assignment=(state,{plan,stage})=>state.assignments.find(a=>a.plan===plan && a.stage===stage);
 export const stale=(state,a)=>state.bases[a.plan]?.version!==a.basis;
 export function owns(current,input) {
   return current && current.actor===input.actor && current.assignmentVersion===input.assignmentVersion;
 }
-export async function inspect(env,input,snapshot,{replace=false,guards,proofs,target,coordinated=false,checks}={}) {
+export async function inspect(env,input,snapshot,{replace=false,guards,proofs,target,coordinated=false,checks,write=false}={}) {
   const {plan:id,actor}=input;
-  const {state,scope,version}=snapshot, basis=state.bases[id];
-  if (!basis || basis.suspended || state.phase!=="active") return unknown("NO_ACTIVE_BASIS");
-  const {plan,doc}=document(env,id);
+  const {state,scope,version}=snapshot;
+  const published=state.bases[id];
+  if (state.phase!=="active" || !published && env.settings.coordination?.mode!=="single-owner")
+    return unknown("NO_ACTIVE_BASIS");
+  const initial=env.settings.coordination?.mode==="single-owner" && env.api.locate(id);
+  const ownership=initial && ownershipOf(env,initial);
   const own=assignment(state,input);
+  if (ownership) {
+    if (published || state.legacy[id] || state.assignments.some(a=>a.plan===id)) return blocked("COORDINATION_CONFLICT");
+    if (input.assignmentVersion!==undefined) return blocked("ASSIGNMENT_NOT_APPLICABLE");
+    const user=await checkOwner(env,ownership);
+    if (user.status!=="READY") return {...user,owner:ownership.owner};
+  } else {
+    if (write && (!owns(own,input) || stale(state,own) || own.localRevision!==input.revision)) return blocked("NOT_OWNER");
+    if (!published || published.suspended) return unknown("NO_ACTIVE_BASIS");
+  }
+  const {plan,doc}=document(env,id);
+  if (initial && initial.revision!==doc.revision) return unknown("INPUT_CHANGED");
+  const basis=ownership?describeBasis(env,plan,doc.revision):published;
   const expected=replace && own && !stale(state,own)?own.localRevision:basis.revision;
   if (doc.revision!==expected || rules(env,plan)!==basis.rules) return unknown("STALE_BASIS");
   if (input.revision!==undefined && input.revision!==doc.revision) return blocked("STALE_REVISION");
   const candidates=target?basis.stages.filter(s=>s.id===target):basis.stages;
-  const approval=await checkTransition(env,{...input,stage:undefined},plan,"publish",doc.revision,undefined,undefined,doc);
+  const approval=ownership ? await reviewBasis(env,input,doc,plan,undefined,true)
+    : await checkTransition(env,{...input,stage:undefined},plan,"publish",doc.revision,undefined,undefined,doc);
   if (approval.status!=="READY") return approval;
   const category=env.settings.composition?.actors?.[actor];
   const {verified,guard}=await decisionsFor(env.storage,env.settings,env.provider,doc,input.evidence);
+  // Закрытый этап не попадает в обычную проверку готовности. При снятии
+  // блокировки проверяем его согласование и поставки до разрешения записи.
+  const resume=target && plan.stages.find(s=>s.id===target)?.status==="Blocked";
+  if (ownership && resume && write) {
+    const selected=env.storage.forDocument(doc.text);
+    const result=await readiness(selected,doc,{stage:target,evidence:input.evidence},env.provider,true);
+    if (result.readiness!=="READY") return {status:result.readiness,reasons:result.reasons};
+  }
   const again=await recheck(env,approval);
   if (again.status!=="READY") return again;
+  if (ownership) {
+    const user=await checkOwner(env,ownership);
+    if (user.status!=="READY") return {...user,owner:ownership.owner};
+    approval.guard?.();
+  }
   checks?.push(...approval.requirements);
   const stages=candidates.map(s=>{
     const choice=verified.get(s.id);
@@ -38,12 +69,13 @@ export async function inspect(env,input,snapshot,{replace=false,guards,proofs,ta
     if (pending(state,id,s.id)) status=blocked("WRITE_IN_PROGRESS");
     else if (!choice) status=unknown("STAGE_UNKNOWN");
     else if (choice.status!=="READY" &&
-      !(target===s.id && plan.stages.find(t=>t.id===s.id)?.status==="Blocked" &&
+      !(resume && (!ownership || write) && target===s.id &&
         choice.reasons.length===1 && choice.reasons[0].code==="STAGE_CLOSED")) status={status:choice.status,reasons:choice.reasons.map(r=>r.code)};
     const owner=assignment(state,{plan:id,stage:s.id});
-    return {...choice,...status,actor,stage:s.id,owner:owner?.actor,stale:!!owner && stale(state,owner),
+    return {...choice,...status,actor,stage:s.id,owner:ownership?.owner??owner?.actor,stale:!!owner && stale(state,owner),
       ...(status.reasons.includes("ACTOR_UNKNOWN") && {message:actorHint}),
-      eligibilityDigest:hash({checks:approval.digest,digest:choice?.eligibilityDigest,version,basis:basis.version,actor,category,scope,actorDigest:env.actorDigest})};
+      eligibilityDigest:hash({checks:approval.digest,digest:choice?.eligibilityDigest,
+        ...(ownership?{ownership}:{version,basis:basis.version,actor,category,scope,actorDigest:env.actorDigest})})};
   });
   const selected=stages.find(s=>s.status==="READY");
   const status=selected?"READY":stages.some(s=>s.status==="UNKNOWN")?"UNKNOWN":"BLOCKED";
@@ -53,17 +85,14 @@ export async function inspect(env,input,snapshot,{replace=false,guards,proofs,ta
   env.guard();
   if (document(env,id).doc.revision!==doc.revision) return unknown("INPUT_CHANGED");
   const reasons=selected?[]:[...new Set(stages.flatMap(s=>s.reasons))];
-  return {id,status,scope,version,remaining,stages,next:selected?.stage??null,revision:doc.revision,actor,
+  return {id,status,scope,...(ownership?{owner:ownership.owner,ownership}:{version}),remaining,stages,next:selected?.stage??null,revision:doc.revision,actor,
     eligibilityDigest:selected?.eligibilityDigest,reasons,...(reasons.includes("ACTOR_UNKNOWN") && {message:actorHint})};
 }
 
 // Для записи и поручения владельца заменяем только его собственный резерв.
 export async function ownedStage(env,input,snapshot,guards,proofs,checks) {
-  const owner=assignment(snapshot.state,input);
-  if (!owns(owner,input) || stale(snapshot.state,owner) || owner.localRevision!==input.revision)
-    return blocked("NOT_OWNER");
   const eligibility=await inspect(env,{...input,action:"write"},snapshot,
-    {replace:true,target:input.stage,coordinated:true,guards,proofs,checks});
+    {write:true,replace:true,target:input.stage,coordinated:true,guards,proofs,checks});
   return eligibility.stages?.find(s=>s.stage===input.stage) ??
     (eligibility.stages ? blocked("STAGE_UNKNOWN") : eligibility);
 }
@@ -76,10 +105,12 @@ export async function query(env,input,kind,guards) {
     await inspect(env,{...input,action:"claim"},snap,{guards});
   if ((await env.registry.read(env.project)).digest!==snap.digest) return unknown("STALE_SNAPSHOT");
   env.guard();
-  return {scope,version,next:null,...result};
+  return {scope,...(!result.ownership && {version}),next:null,...result};
 }
 
 export function assign(env,kind,input) {
+  if (env.settings.coordination?.mode==="single-owner" && ownershipOf(env,env.api.locate(input.plan)))
+    return blocked("ASSIGNMENT_NOT_APPLICABLE");
   if (["assign","handoff"].includes(kind) && !actorId(input.to))
     return {...blocked("ACTOR_REQUIRED"),field:"to"};
   return mutate(env,kind,input,async snap=>{

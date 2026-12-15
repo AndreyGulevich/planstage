@@ -87,7 +87,16 @@ function frontMatter(text: string) {
   });
   const data = doc.toJS({maxAliasCount:0});
   const offset = open[0].length + close.index + close[0].length;
-  return { data, offset };
+  return { data, offset, doc, start:open[0].length };
+}
+
+// Для сравнения редакций при передаче игнорируем только значение скаляра,
+// сохраняя исходные байты прочих полей, комментариев и тела плана.
+export function withoutOwnerId(text: string): string {
+  const { doc, start } = frontMatter(text);
+  const owner = doc.getIn(["ownership", "owner"], true);
+  if (!isScalar(owner) || !owner.range) throw new PlanFormatError("INVALID_METADATA");
+  return text.slice(0, start + owner.range[0]) + text.slice(start + owner.range[1]);
 }
 
 function selector(data: Record<string, unknown>): Selector {
@@ -97,7 +106,7 @@ function selector(data: Record<string, unknown>): Selector {
   if (!validId(schema))
     throw new PlanFormatError("UNSUPPORTED_SCHEMA");
   if (schemaVersion !== 2) return { schemaVersion, schema, type: composed(data).type };
-  if (["type", "execution", "actors", "review", "acceptance", "definitionsSha256", "stageFiles", "preset"]
+  if (["type", "execution", "actors", "ownership", "review", "acceptance", "definitionsSha256", "stageFiles", "preset"]
        .some(key => Object.hasOwn(data, key))) throw new PlanFormatError("INVALID_METADATA");
   return { schemaVersion, schema, type: "feature" };
 }
@@ -157,6 +166,7 @@ function header(text: string, config: FormatPolicy, expected: string, template: 
     throw error;
   }
   if (schemaVersion !== 2) {
+    if (!enterprise && Object.hasOwn(data,"ownership")) throw new PlanFormatError("INVALID_METADATA");
     if (enterprise && data.type !== "feature") throw new PlanFormatError("INVALID_METADATA");
     return { offset, schemaVersion, strategy, ...composed(data) };
   }

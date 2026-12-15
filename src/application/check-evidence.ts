@@ -2,14 +2,18 @@ import {snapshotDigest, type CheckFact, type CheckRequest} from "../core/deliver
 import type {Decision} from "../core/registry.js";
 import {inspectChange, type ChangeRequest, type DeliveryProvider} from "./change-provider.js";
 import {Blocked} from "../providers/gitlab.mjs";
+import {agreement} from "../validation/snapshot.mjs";
+import {markdown} from "../markdown/parser.mjs";
 import {revision} from "../markdown/entities.mjs";
 
 export type VerifyChecks = (request: CheckRequest) => Promise<CheckFact[]>;
 interface PlanCapture {
   projectId:number;
+  targetSha?:string;
+  planTargetSha?:string;
   planText:string;
   headPlanText?:string;
-  sources:{stage:string;source:string;headSha:string;mergedSha:string;approvers:number[];
+  sources:{author?:number;stage:string;source:string;headSha:string;mergedSha:string;approvers:number[];
     pipeline:{id:number;sha:string;status:string}}[];
 }
 type Client = DeliveryProvider & {capture?: (input: object) => Promise<PlanCapture>};
@@ -17,7 +21,8 @@ type Environment = {project:string; root:string; verifyChecks?:VerifyChecks; pro
 type Requirement = {
   request:CheckRequest;
   independent?:boolean;
-  remote?:{project:string; type:Client["type"]; projectId?:number;
+  single?:boolean;
+  remote?:{agreement?:string;targetSha?:string;planTargetSha?:string;project:string; type:Client["type"]; projectId?:number;
     change?:ChangeRequest; enterprise?:boolean; capture?:{refs:{sha:string;source:string}[]}};
 };
 type Result = Decision & {digest?:string; requirements?:Requirement[]};
@@ -28,7 +33,7 @@ const missing = ():Decision => ({status:"UNKNOWN",reasons:["CHECK_EVIDENCE_REQUI
 
 // В журнал попадает адрес проверяемого изменения. При повторе обращаемся к
 // клиенту заново, без сохранения токена, ответа API или локальных заявлений.
-async function remoteFacts({provider,root}:Environment,{request,remote}:Requirement):Promise<CheckFact[]> {
+async function remoteFacts({provider,root}:Environment,{request,remote,single}:Requirement):Promise<CheckFact[]> {
   if (!remote) return [];
   if (!provider) throw Error();
   if (provider.type!==remote.type || provider.project!==remote.project) throw new Blocked("WRONG_PROVIDER");
@@ -44,7 +49,13 @@ async function remoteFacts({provider,root}:Environment,{request,remote}:Requirem
     if (plan.stage!=="plan" || plan.source!==ref.source || plan.mergedSha!==ref.sha ||
         plan.pipeline.sha!==plan.headSha || plan.pipeline.status!=="success") throw new Blocked("WRONG_PLAN");
     // Согласованный MR может относиться к более раннему состоянию плана.
-    if (revision(data.planText)!==request.revision) return [];
+    if (single) {
+      if (!remote.targetSha || data.targetSha!==remote.targetSha || data.planTargetSha!==remote.planTargetSha ||
+          !remote.agreement || hash(agreement(markdown(data.planText),true))!==remote.agreement)
+        throw new Blocked("WRONG_PLAN");
+      if (!Number.isSafeInteger(plan.author) || !plan.author || plan.author<1) throw Error();
+      if (!plan.approvers.some(id=>id!==plan.author)) throw new Blocked("SELF_REVIEW");
+    } else if (revision(data.planText)!==request.revision) return [];
     if (plan.headSha!==plan.mergedSha) {
       if (typeof data.headPlanText!=="string") return [];
       if (data.headPlanText!==data.planText) throw new Blocked("WRONG_PLAN");
@@ -60,6 +71,10 @@ async function remoteFacts({provider,root}:Environment,{request,remote}:Requirem
   const change=result.change;
   if (change.projectId!==remote.projectId) throw new Blocked("WRONG_PROJECT");
   const review=request.kind==="reviewStage";
+  if (single && review) {
+    if (!remote.enterprise || !Number.isSafeInteger(change.author) || !change.author || change.author<1) throw Error();
+    if (change.author===change.approver) throw new Blocked("SELF_REVIEW");
+  }
   if ((review ? change.approvalHead : change.runHead)!==change.head) return [];
   return [{...request,source,version:hash(change),result:"passed",...(review && {reviewer:String(change.approver)})}];
 }
@@ -79,8 +94,10 @@ export async function checkEvidence(env:Environment, requirements:Requirement[])
       incomplete=true;
     }
     // Одобрение клиента без перечня авторов само по себе не доказывает независимость.
-    let confirmed=facts.length>0 && !independent;
+    const ownerProof=spec.single && spec.remote?.type==="gitlab" && facts.length>0;
+    let confirmed=facts.length>0 && (!independent || ownerProof===true);
     const remoteCount=facts.length;
+    if (spec.single && request.kind==="reviewPlan" && !ownerProof) incomplete=true;
     if (env.verifyChecks) {
       try {
         const supplied=structuredClone(await env.verifyChecks({...request}));
@@ -106,7 +123,10 @@ export async function checkEvidence(env:Environment, requirements:Requirement[])
         authors.set(f.source,list);
       }
       if (index>=remoteCount) confirmed=true;
-      versions.push(hash({...request,source:f.source,version:f.version,result:f.result,
+      // Локальные журналы разных клонов имеют разные project ID.
+      // При повторе закрытия привязываем результат к одному проекту GitLab.
+      versions.push(hash({...request,...(spec.single && {project:env.provider?.project}),
+        source:f.source,version:f.version,result:f.result,
         ...(review && {reviewer:f.reviewer}),...(independent && index>=remoteCount && {authors:f.authors!})}));
     }
     if (!confirmed) incomplete=true;

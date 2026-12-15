@@ -105,6 +105,8 @@ function create(storage, options) {
   const input = Object.fromEntries(strategyKeys.filter(key => options[key] !== undefined).map(key => [key, options[key]]));
   const compositionInput = options.composition === undefined ? undefined : structuredClone(options.composition);
   const composed = compositionInput === undefined ? undefined : storage.resolveComposition(compositionInput);
+  if (storage.coordination?.mode === "single-owner" && composed?.profile.family === "enterprise" &&
+      "count" in composed.composition.actors && !composed.composition.ownership) throw Error("OWNER_REQUIRED");
   const stageFiles = composed ? structuredClone(options.stageFiles ?? {}) : undefined;
   const sections = composed ? structuredClone(options.sections ?? {}) : undefined;
   if (composed && Object.keys(input).length) throw Error("Укажите strategy в composition");
@@ -221,6 +223,7 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
   const portable = isPortable ? document : undefined;
   const storage = Object.assign(roots(root, config), document, {hooks, size:{...config.size, classify:hooks.classify}});
   storage.configRevision = configRevision;
+  storage.coordination = config.coordination;
   const checkRules = () => checkStrategyRules(storage.root, document.profile, configRevision);
   storage.checkRules = checkRules;
   storage.format = {family:document.profile.family, version:config.version, schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
@@ -241,7 +244,8 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
     const { header, parsed, policy, profile: selected } = document.resolveDocument(text);
     if (header.schemaVersion === 2) checkRules();
     const { offset, ...format } = header;
-    return { schema:selected.id, ...format, deliveryPolicy:policy?.deliveryPolicy, planDelivery:structuredClone(policy?.planDelivery),
+    return { schema:selected.id, ...format,
+      ...(header.schemaVersion === 4 && header.composition.ownership && {ownership:header.composition.ownership}), deliveryPolicy:policy?.deliveryPolicy, planDelivery:structuredClone(policy?.planDelivery),
       ...(header.schemaVersion !== 2 && { diagnostics:parsed.diagnostics }) };
   }
   storage.metadata = metadata;

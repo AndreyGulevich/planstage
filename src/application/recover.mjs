@@ -1,3 +1,4 @@
+import { checkOwner } from "./owner.mjs";
 import { recheck } from "./check-evidence.js";
 import { deliveryPosition } from "./evidence.js";
 import { cleanupManaged, getWorktreeId, lockedAsync, recoverManaged } from "../storage/managed-files.js";
@@ -28,7 +29,10 @@ export function checkInputs(env,inputs) {
   if (inputState(env,inputs) !== inputs.digest) throw Error("INPUT_CHANGED");
 }
 
+
 export function registered(state, op) {
+  if (op.ownership) return op.ownership.mode==="single" && !assignment(state,op) &&
+    !state.bases[op.plan] && !state.legacy[op.plan] && op.assignmentVersion===undefined;
   const current = assignment(state,op);
   return owns(current,op) && current.localRevision === op.sourceRevision &&
     current.assignmentVersion === state.counters[op.plan+"/"+op.stage];
@@ -37,7 +41,7 @@ export function registered(state, op) {
 function update(state, op, version) {
   const {plan,stage,localRevision,effect = {}} = op;
   const result = {...op.result, localRevision};
-  if (stage) {
+  if (stage && !op.ownership) {
     const current = assignment(state,op);
     const key = plan+"/"+stage;
     result.assignmentVersion = ++state.counters[key];
@@ -106,6 +110,10 @@ export async function recover(env,input) {
       if (!op?.journalDigest || op.worktree !== getWorktreeId(lock)) return unknown("WRONG_WORKTREE");
       const {plan,stage} = op;
       if (input.plan !== undefined && input.plan !== plan) return blocked("WRONG_PLAN");
+      if (op.ownership) {
+        const owner=await checkOwner(env,op.ownership);
+        if (owner.status!=="READY") return owner;
+      }
       if (saved) return replay(env,lock,saved);
       if (!["active","drain"].includes(state.phase) || (stage && !registered(state,op)))
         return unknown("RESERVATION_CHANGED");

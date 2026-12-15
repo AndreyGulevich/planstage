@@ -1,4 +1,4 @@
-import { createGitlabProvider, createPlanStage } from "../index.js";
+import { createGitlabProvider, createPlanStage, type DeliveryProvider } from "../index.js";
 import { commandInstallation, installation, localInstallation, refusal } from "../application/installation.js";
 import { actorId as validActor } from "../core/composition.js";
 import { opId } from "../application/enroll.mjs";
@@ -11,7 +11,7 @@ const select = "[--schema-version 4] [--preset ID] [--schema ID] [--type ID] [--
 const evidence = " [--file FILE] [--project HTTPS_URL]";
 const revision = "ID --revision SHA256 " + actor;
 const preview = " (--dry-run | --digest SHA256)";
-const move = revision + " --reason TEXT [--dry-run]";
+const move = revision + " --reason TEXT [--dry-run] [--project HTTPS_URL]";
 const specs: Record<string,string> = {
   assign:stage+" --to NAME [--assignment-version N]" + evidence,
   available: "ID [--actor NAME]" + evidence,
@@ -24,9 +24,9 @@ const specs: Record<string,string> = {
   recover: "ID [--actor NAME] --operation-id ID [--project HTTPS_URL]",
   "migrate-composition": revision + " " + select + preview,
   create: "--name TITLE --slug SLUG --issue TEXT [--base REF] [--scope NAME] " +
-    actor + " " + select + " [--sections JSON] [--dry-run]",
+    actor + " " + select + " [--sections JSON] [--dry-run] [--project HTTPS_URL]",
   write: "ID SECTION|--entity KIND [--id KEY] --file PATH|- --revision SHA256 " +
-    actor + " [--stage ST --assignment-version N] [--evidence FILE] [--dry-run]",
+    actor + " [--stage ST [--assignment-version N]] [--evidence FILE] [--dry-run] [--project HTTPS_URL]",
   block:move, resume:move, cancel:move, verify:move + " --to verifying",
   complete: revision + " --reason TEXT --file FILE [--project HTTPS_URL]" + preview,
   migrate: revision + " (--to directory|single | --restore SHA256) [--dry-run]",
@@ -51,7 +51,7 @@ function object(text:string) {
   throw Error("Ожидается объект JSON");
 }
 
-export async function runManaged(root:string, op:string, args:string[]):Promise<unknown> {
+export async function runManaged(root:string, op:string, args:string[], trustedProvider?:DeliveryProvider):Promise<unknown> {
   if (args.length===1 && ["--help","-h"].includes(args[0]!)) return {help:usage(op)};
   const denied = refusal(installation(root));
   if (denied) return op==="operations" ? {...denied,operations:[]} : denied;
@@ -73,7 +73,7 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
   if (v.revision && !/^[0-9a-f]{64}$/.test(v.revision)) throw Error(usage(op));
   if (specs[op]!.includes("--digest") && (!!v.digest===!!dryRun ||
       (v.digest && !/^[0-9a-f]{64}$/.test(v.digest)))) throw Error(usage(op));
-  const provider = v.project ? createGitlabProvider({project:v.project}) : undefined;
+  const provider = trustedProvider ?? (v.project ? createGitlabProvider({project:v.project}) : undefined);
   const api = createPlanStage({root,provider});
   const m = api.managed;
   const input = {...v,plan};
@@ -134,7 +134,7 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
     case "recover": return m.recover(input);
     case "write":
       required("file");
-      if (!!v.stage!==!!input.assignmentVersion || v.id && !v.entity) throw Error(usage(op));
+      if ((!!v.stage!==!!input.assignmentVersion && !(v.stage && plan && api.status(plan).ownership)) || v.id && !v.entity) throw Error(usage(op));
       return m.write({...input,section});
     case "migrate-composition": return dryRun ? m.previewComposition(input) : m.applyComposition(input);
     case "complete":

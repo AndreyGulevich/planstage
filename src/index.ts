@@ -65,6 +65,7 @@ export type ValidationOptions = { base?: string; verifyRemoval?: boolean } & (
 export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").planRecord>,"text"|"title"> & {
   schema?: string;
   schemaVersion?: 2 | 3 | 4;
+  ownership?: Composition["ownership"];
   strategy?: PlanStrategy;
   deliveryPolicy?: ReturnType<typeof import("./core/strategy.js").deliveryPolicy>;
   planDelivery?: import("./core/strategy.js").DeliveryLimits;
@@ -132,8 +133,10 @@ export function createPlanStage(options: PlanStageOptions) {
       managed: ManagedApi;
       builder: import("./application/managed-api.js").Builder;
       next(key:string,options?:ActorOptions):Promise<Selection>;
-      verifiedNext(key?:string,evidence?:Parameters<Raw["verifiedNext"]>[1],options?:ActorOptions):Promise<Awaited<ReturnType<Raw["verifiedNext"]>> & Pick<Selection,"actor"|"message">>;
+      verifiedNext(key?:string,evidence?:Parameters<Raw["verifiedNext"]>[1],options?:ActorOptions):Promise<Awaited<ReturnType<Raw["verifiedNext"]>> & Pick<Selection,"actor"|"message"|"owner">>;
       eligibility(key:string,stage:string,evidence?:Parameters<Raw["eligibility"]>[2],options?:ActorOptions):ReturnType<Raw["eligibility"]>;
+      /** Read the local stage card without authorizing implementation. */
+      relatedStage(key:string,stage:string,options?:Parameters<Raw["context"]>[2]):LocalContext;
       context(key:string,stage:string,options?:Parameters<Raw["context"]>[2] & ActorOptions & {eligibilityDigest?:string}):
         LocalContext | Promise<LocalContext | ManagedContext>;
       verifiedContext(key:string,stage:string,options:Parameters<Raw["verifiedContext"]>[2] & ActorOptions):Promise<Awaited<ReturnType<Raw["verifiedContext"]>> | ManagedContext>;

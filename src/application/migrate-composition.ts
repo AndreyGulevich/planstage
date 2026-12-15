@@ -111,6 +111,8 @@ export function prepareComposition(env: Environment, input: MigrationRequest, re
   }
   if(plan.schemaVersion===4) selection.schemaVersion=4;
   const next = api.resolveComposition(selection);
+  if ((migrated ? undefined : plan.composition.ownership?.owner) !== next.composition.ownership?.owner)
+    throw Error("OWNERSHIP_CHANGE_REQUIRES_MR");
   if (digest(plan.strategy) !== digest(next.composition.strategy) &&
       plan.stages.some(stage => ["Committed", "Merged", "Accepted"].includes(stage.status)))
     throw Error("Сохраните стратегию с подтверждениями поставки");

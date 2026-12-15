@@ -14,9 +14,10 @@ export interface Composition {
   schema: string;
   type: string;
   execution: { mode: "sequential" | "parallel"; maxParallel: number };
+  ownership?: { mode: "single"; owner: number };
   actors: { mode: ActorMode; requireAssignment: true } | {
     count: "single" | "multiple"; assignment: "self" | "coordinator" | "planned";
-    owners?: Record<string,string>; requireAssignment: true;
+    owners?: Record<string,string>; requireAssignment: boolean;
   };
   review: { plan: Requirement; stage: Requirement; independent: boolean };
   strategy: PlanStrategy;
@@ -71,8 +72,16 @@ export const v4Shape = {...planShape, actors: {
   requireAssignment: one(true),
   owners: (v:unknown)=>record(v) && Object.entries(v).every(([id,a])=>/^ST-\d+(?:\.\d+)?$/.test(id) && actorId(a))
 }};
+export const ownedShape = {
+  ...v4Shape,
+  ownership: { mode: one("single"), owner: positive },
+  actors: { count: v4Shape.actors.count, assignment: one("self"), requireAssignment: one(false) },
+};
 export function checkComposition(value: Data, v4=false): void {
-  if (v4) {
+  if (v4 && Object.hasOwn(value, "ownership")) {
+    check(value, ownedShape, "", true);
+    if ((value.strategy as Data).delivery !== "mr") fail("strategy.delivery");
+  } else if (v4) {
     const actors=map(value.actors,"actors");
     const {owners,...basic}=v4Shape.actors;
     check(value,{...v4Shape,actors:actors.assignment==="planned"?v4Shape.actors:basic},"",true);

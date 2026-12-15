@@ -14,6 +14,7 @@ import { transfer } from '../storage/journal.js';
 import { snapshot, references, incoming } from './migrate.js';
 import { locked, replace, pendingTransaction } from '../storage/transactions.mjs';
 import { stat } from '../config/roots.mjs';
+import { withStageStatus } from './stage-edit.js';
 
 // В старых переносимых планах журнал находился внутри последнего раздела.
 function historyRows(body) {
@@ -22,7 +23,7 @@ function historyRows(body) {
   ) ?? []);
 }
 
-function section(text, key, input, portable) {
+function section(text, key, input, portable, preserveSpacing = false) {
   const { start, depth, body, end } = range(text, key);
   if (
     depth < 2 ||
@@ -36,8 +37,10 @@ function section(text, key, input, portable) {
     if (history.length && JSON.stringify(history) !== JSON.stringify(historyRows(input)))
       throw Error('Сохраните историю переходов в отдельном разделе второго уровня перед записью.');
   }
-  const result =
-    text.slice(0, body) + lines(text, '\n' + input.trimEnd() + '\n\n') + text.slice(end);
+  const content = text.slice(body, end);
+  const replacement = preserveSpacing ? content.replace(content.trim(), () => lines(text,input.trim()))
+    : lines(text, '\n' + input.trimEnd() + '\n\n');
+  const result = text.slice(0, body) + replacement + text.slice(end);
   if (range(result, key).end !== result.length - (text.length - end))
     throw Error('Нарушена граница раздела ' + key);
   return result;
@@ -105,9 +108,18 @@ export function write(storage, locate, options, verify = () => {}, selector, ass
       throw Error('Редакция изменилась. Повторите read и перенесите свои правки.');
 
     if (!entity && typeof input !== 'string') throw Error('Укажите текст раздела');
+    const single = options.stage && resolved?.parsed.plan?.composition?.ownership;
     const patch = entity
       ? edit(plan, entity, id, input, storage.stage, strategy.delivery === "commit")
-      : { text: section(plan.text, key, input, profile) };
+      : { text: section(plan.text, key, input, profile, !!single) };
+    if (single && !entity) {
+      const step=resolved.parsed.plan.stages.find(s=>s.id===options.stage);
+      if (!step || key!=='17') throw Error('Укажите этап из раздела 17');
+      const line=patch.text.slice(step.start,patch.text.indexOf('\n',step.start));
+      const status=rows(line)[0]?.[7];
+      if (!status) throw Error('Нет статуса этапа');
+      patch.text=withStageStatus(patch.text,step,status);
+    }
     const text = profile ? patch.text : rebuild(patch.text, !entity, storage);
     if (resolved && resolved.header.schemaVersion !== 2) {
       const updated=storage.resolveDocument(text);

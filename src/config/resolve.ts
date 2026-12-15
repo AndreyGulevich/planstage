@@ -27,6 +27,7 @@ const shape: Data = {
 
 const enterpriseShape = {
   ...shape,
+  coordination: {mode: one("single-owner")},
   planDelivery: {
     allowed: choices(enterpriseKinds),
     epicMerge: (v: unknown) => Array.isArray(v) && (!v.length || choices(integrations)(v))
@@ -35,6 +36,8 @@ const enterpriseShape = {
 
 function validateEnterprise(selected: Data, file: string, restricted = false) {
   const { workflow, provider, git, planDelivery } = selected;
+  if (selected.coordination !== undefined && (!record(selected.coordination) || selected.coordination.mode !== "single-owner"))
+    throw new ProfileError("coordination.mode", file);
   if (selected.schemaVersion !== undefined) throw new ProfileError("schemaVersion", file);
   if (!record(provider) || provider.type !== "gitlab") throw new ProfileError("provider", file);
   if (!record(workflow) || "delivery" in workflow ||

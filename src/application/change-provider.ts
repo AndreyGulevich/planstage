@@ -12,6 +12,7 @@ export type Change = Omit<ChangeRequest, "merged"> & {
   title: string;
   source: string;
   merged: string | null;
+  author?: number;
   approver?: number;
   approvalHead?: string;
   runHead?: string;
@@ -23,6 +24,7 @@ export type Change = Omit<ChangeRequest, "merged"> & {
 export interface DeliveryProvider {
   type: "github" | "gitlab";
   project: string;
+  currentUser?(): Promise<{id:number}>;
   branchHead?(branch: string): Promise<string>;
   inspect(request: ChangeRequest, verify: boolean, strictApproval?: boolean): Promise<Change>;
 }
