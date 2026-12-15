@@ -13,7 +13,7 @@ import {orderedEntries,checkBundle} from "./next.js";
 import {catalog,verifiedCatalog} from "../storage/catalog.js";
 import {marker,folder} from "../markdown/render.js";
 import {revision} from "../markdown/entities.mjs";
-import {checkCreateHead,externalRefusal,environment,hash,blocked,unknown,success,classifyPlan,pending} from "./enroll.mjs";
+import {activeDraft,checkCreateHead,externalRefusal,environment,hash,blocked,unknown,success,classifyPlan,pending} from "./enroll.mjs";
 import {publishBasis,document,stageDigest,rules,describeBasis} from "./basis.mjs";
 import {assign,query,ownedStage,inspect} from "./assignments.mjs";
 import {writeManaged} from "./managed-write.mjs";
@@ -70,6 +70,7 @@ async function prepareOne(env,kind,input,snap,lock) {
     if (resolved.parsed.plan?.schemaVersion!==4 ||
         resolved.parsed.diagnostics.some(d=>d.code==="INVALID_METADATA"))
       return blocked("INVALID_DOCUMENT");
+    if (env.binding.draftsOnly && !activeDraft(resolved.parsed.plan)) return blocked("INVALID_DRAFT");
     const restriction=creationRestriction(resolved);
     if (restriction) return blocked(restriction);
     if (state.tracked.includes(id) || state.legacy[id] || state.migrated.includes(id)) return blocked("DUPLICATE_ID");
@@ -102,9 +103,13 @@ async function prepareOne(env,kind,input,snap,lock) {
     return {change,plan:id,localRevision:kind==="migrate"?doc.revision:stamp,exclusive:true,
       result:kind==="migrate"?{path,backup,revision:stamp,to,files}:{path}};
   }
-  if (!state.tracked.includes(id) || kind==="migrate") return blocked("MANAGED_ONLY");
+  const drafts = env.binding.draftsOnly;
+  if (drafts && (doc.schemaVersion!==4 || state.legacy[id])) return blocked("INVALID_DRAFT");
+  if (!drafts && !state.tracked.includes(id) || kind==="migrate") return blocked("MANAGED_ONLY");
   const {plan,diagnostics}=api.parse(doc.text);
   if (diagnostics.some(d=>["DEFINITIONS_CHANGED","INVALID_COMPOSITION"].includes(d.code))) return unknown("RULES_CHANGED");
+  if (drafts && !activeDraft(plan))
+    return blocked("INVALID_DRAFT");
   const basis=state.bases[id];
   const assigned=state.assignments.filter(a=>a.plan===id);
   if (kind==="write" && stage) {
@@ -148,7 +153,7 @@ async function prepareOne(env,kind,input,snap,lock) {
            stage.status!=="Pending"))) return blocked("INVALID_TRANSITION");
     }
     if (plan.stages.some(s=>s.status!=="Pending" && !updated.stages.some(t=>t.id===s.id))) return blocked("HISTORY");
-    return {change,plan:id,localRevision:revision(text),exclusive:true};
+    return {change,plan:id,localRevision:revision(text),exclusive:true,...(drafts && {effect:{track:true}})};
   }
   if (!basis || basis.suspended || basis.revision!==doc.revision || diagnostics.length) return blocked("BASIS_REQUIRED");
   let reviewed,change;
@@ -198,6 +203,7 @@ async function migrate(env,input,preview) {
       return unknown("MIGRATION_DENIED");
     const resolved=env.api.resolveDocument(text);
     const {parsed}=resolved;
+    if (env.binding.draftsOnly && !activeDraft(resolved.parsed.plan)) return blocked("INVALID_DRAFT");
     const restriction=creationRestriction(resolved);
     if (restriction) return blocked(restriction);
     if (!parsed.plan || parsed.plan.id!==id) return blocked("INVALID_MIGRATION");
@@ -238,6 +244,10 @@ export function service(base,guards,selected) {
       const env=environment(base);
       scope=env.binding.source;
       if (kind==="operations") return operations(env);
+      if (env.binding.draftsOnly && !["createComposed","recover","assignments"].includes(kind) &&
+          !(kind==="write" && !input.stage) &&
+          !(["transition","complete"].includes(kind) && base.api.locate(input.plan).schemaVersion===2))
+        return blocked("SHARED_REGISTRY_REQUIRED");
       if (kind==="createComposed") {
         const denied = checkCreateHead(env.root);
         if (denied) return denied;

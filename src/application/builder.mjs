@@ -12,6 +12,7 @@ import { listSchemas, validId, record } from "../schemas/registry.js";
 import { resolveType } from "../schemas/types.js";
 import { loadSchema } from "../schemas/registry.js";
 import { profileFiles } from "../storage/profiles.mjs";
+import { activeDraft } from "./enroll.mjs";
 import { writeManaged } from "./managed-write.mjs";
 
 const names = [
@@ -132,6 +133,7 @@ async function prepare(base, env, snap, input, lock, preview, selected) {
   const resolved = base.api.resolveDocument(text);
   const { plan, diagnostics } = resolved.parsed;
   if (!plan || diagnostics.length) return { ...blocked("INVALID_DOCUMENT"), diagnostics };
+  if (env?.binding.draftsOnly && !activeDraft(plan)) return blocked("INVALID_DRAFT");
   for (const s of plan.stages) {
     if (["Retired", "Group"].includes(s.status)) continue;
     try {

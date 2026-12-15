@@ -134,6 +134,7 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       const snapshot = await registry.read(project);
       if (snapshot.protocol !== 3) throw new Refused("LEGACY_REGISTRY");
       checkRegistryState(snapshot);
+      if (snapshot.state.draftsOnly) throw new Refused("INCOMPATIBLE_REGISTRY");
       if (registry.supportsV3Snapshot !== true) throw Error();
       if (snapshot.state.phase !== "active" && !matches(snapshot.state)) throw new Refused("TRANSFER_CONFLICT");
       return {registry,snapshot};

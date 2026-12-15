@@ -1,13 +1,13 @@
 import { initProject, updateProject } from "../application/update.js";
 import type { InitOptions } from "../application/init.js";
 
-type Flags = Omit<InitOptions, "agents" | "registry" | "projectId"> & { agents?: string; revision?: string; "dry-run"?: boolean };
+type Flags = Omit<InitOptions, "agents" | "registry" | "projectId"> & { "import-drafts"?: boolean; agents?: string; revision?: string; "dry-run"?: boolean };
 type Ask = (prompt: string) => Promise<string>;
 
 export async function setupCommand(root: string, command: "init" | "update", flags: Flags, ask?: Ask) {
-  const { revision, "dry-run": dryRun, agents, ...options } = flags;
+  const { revision, "dry-run": dryRun, agents, "import-drafts": importDrafts, ...options } = flags;
   let list = agents;
-  if (ask && command === "init" && !options.independent) {
+  if (ask && command === "init" && !options.independent && !importDrafts) {
     options.type ??= (await ask("Проект generic/node/game [generic]")) || undefined;
     options.schema ??= (await ask("Схема [standard]")) || undefined;
     options.language ??= (await ask("Язык ru/en [ru]")) || undefined;
@@ -19,7 +19,7 @@ export async function setupCommand(root: string, command: "init" | "update", fla
   const run = (preview: boolean, stamp?: string) => {
     const settings = { dryRun: preview, revision: stamp };
     return command === "init"
-      ? initProject(root, { ...options, agents: selected, ...settings })
+      ? initProject(root, { ...options, importDrafts, agents: selected, ...settings })
       : updateProject(root, settings);
   };
   if (!ask || dryRun) return run(!!dryRun, revision);

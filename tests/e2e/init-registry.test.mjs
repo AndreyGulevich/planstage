@@ -367,3 +367,84 @@ for (const option of ["projectId","registry"]) test("Прежний v2 пров�
   assert.equal(existsSync(file),false);
   assert.equal(readBinding(root),null);
 });
+
+test("import-drafts сохраняет прежний каталог и даёт двум клонам править v4 без назначения",async()=>{
+  const {legacyProject}=await import("../helpers/packed.mjs");
+  const {cwd,git,run}=legacyProject();
+  const api=createPlanStage({root:cwd});
+  const old=api.create(input);
+  const oldText=api.locate(old.id).text;
+  const manifest=join(cwd,".planstage/manifest.json");
+  rmSync(manifest);
+  const flags=[...init,"--import-drafts"];
+  const preview=run([...flags,"--dry-run"]);
+  assert.equal(ready(preview).action,"import-drafts");
+  assert.deepEqual(preview.files,[".planstage/manifest.json"]);
+  assert.equal(existsSync(manifest),false);
+  assert.deepEqual((await initProject(cwd,{importDrafts:true})).registry.reasons,["REVISION_REQUIRED"]);
+  ready(run([...flags,"--revision",preview.revision]));
+  const created=await api.create({...input,slug:"calendar"});
+  assert.equal(created.status,"READY",JSON.stringify(created));
+  assert.ok(created.actor && created.operationId);
+  assert.equal(api.locate(created.id).schemaVersion,4);
+  assert.equal(api.locate(old.id).text,oldText);
+  commit(git);
+  const peer=cwd+"-peer";
+  execFileSync("git",["clone","-q",cwd,peer]);
+  const options={importDrafts:true};
+  const scan=await initProject(peer,{...options,dryRun:true});
+  ready(scan);
+  ready(await initProject(peer,{...options,revision:scan.revision}));
+  for (const root of [peer,cwd]) {
+    const client=createPlanStage({root});
+    const admission=await client.readiness(created.id,{stage:"ST-01"});
+    assert.equal(admission.readiness,"BLOCKED");
+    assert.deepEqual(admission.reasons,["SHARED_REGISTRY_REQUIRED"]);
+    const {revision}=client.locate(created.id);
+    const edited=await client.write(created.id,{revision,section:"goal",input:"Calendar"});
+    assert.equal(edited.status,"READY",JSON.stringify(edited));
+    assert.match(client.locate(created.id).text,/Calendar/);
+    for(const action of ["publishBasis","claim","assign","available","applyComposition"])
+      assert.deepEqual((await client.managed[action]({plan:created.id})).reasons,["SHARED_REGISTRY_REQUIRED"]);
+  }
+});
+
+test("import-drafts сверяет шаблоны и архивы и не скрывает планы с настоящим ID",async()=>{
+  const {legacyProject}=await import("../helpers/packed.mjs");
+  const {cwd}=legacyProject();
+  const api=createPlanStage({root:cwd});
+  const old=api.locate(api.create(input).id);
+  const template=join(cwd,"docs/plans/active/_template.md");
+  const archived=join(cwd,"docs/plans/completed/archive.md");
+  const opts={importDrafts:true,dryRun:true};
+  writeFileSync(template,old.text);
+  assert.notEqual((await initProject(cwd,opts)).registry.status,"READY");
+  writeFileSync(template,old.text.replaceAll(old.id,"PLAN-{{YYYYMMDD-SLUG}}"));
+  writeFileSync(archived,"# Archive");
+  const preview=await initProject(cwd,opts);
+  ready(preview);
+  for(const path of [template,archived]) {
+    const before=readFileSync(path);
+    appendFileSync(path,"\n");
+    await assert.rejects(initProject(cwd,{importDrafts:true,revision:preview.revision}),/Редакция/);
+    assert.equal(readBinding(cwd),null);
+    writeFileSync(path,before);
+  }
+  ready(await initProject(cwd,{importDrafts:true,revision:preview.revision}));
+  assert.notEqual((await initProject(cwd)).registry.status,"READY");
+});
+
+test("Другой клон не может использовать локальные черновики как общий реестр",async()=>{
+  const {legacyProject}=await import("../helpers/packed.mjs");
+  const {cwd}=legacyProject();
+  const opts={importDrafts:true};
+  const scan=await initProject(cwd,{...opts,dryRun:true});
+  const {project}=ready(await initProject(cwd,{...opts,revision:scan.revision}));
+  const registry=localRegistry(cwd,project);
+  const before=await registry.read(project);
+  const peer=emptyProject();
+  const attempt=await initProject(peer.cwd,{registry,projectId:project});
+  assert.equal(attempt.registry.status,"BLOCKED");
+  assert.deepEqual(await registry.read(project),before);
+  assert.equal(readBinding(peer.cwd),null);
+});

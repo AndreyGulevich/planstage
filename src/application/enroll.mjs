@@ -51,11 +51,28 @@ export function environment(base) {
   return {...base,project,binding,registry,guard};
 }
 
-export function inventory({root,settings,api}, allowMissing = false) {
+export function activeDraft(plan) {
+  return plan?.schemaVersion===4 && plan.status==="active" &&
+    plan.stages.every(stage=>["Pending","Group"].includes(stage.status));
+}
+
+export function inventory({root,settings,api}, allowMissing = false, archived = undefined) {
   const issues=[], legacy={}, documents=[], ids=new Set();
   for(const {record:r,validStatus} of catalog(roots(root,settings),undefined,undefined,issues,undefined,undefined,true)) {
-    if (!r.slug) throw Error("EXCLUDED_PLAN");
+    if (!r.slug) {
+      // Шаблоны с незаполненным ID учитываем в редакции импорта, но не регистрируем как планы.
+      if (!archived || !/\/active\/_(?:[\w-]+-)?template\.md$/.test(r.path) ||
+          !/^PLAN-\{\{YYYYMMDD-SLUG\}\}\.?$/.test(r.id ?? "") || /schemaVersion:\s*[34]/.test(r.text))
+        throw Error("EXCLUDED_PLAN");
+      archived.push([r.id,r.path,r.scope,revision(r.text)]);
+      continue;
+    }
     if (!r.feature) {
+      if (archived) {
+        if (r.id && ids.has(r.id)) throw Error("INVALID_CATALOG");
+        if (r.id) ids.add(r.id);
+        archived.push([r.id,r.path,r.scope,revision(r.text)]);
+      }
       if (/schemaVersion:\s*[234]/.test(r.text)) throw Error("INVALID_PLAN");
       continue;
     }

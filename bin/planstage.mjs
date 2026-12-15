@@ -26,6 +26,7 @@ const help = [
   ...managedHelp,
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
   "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
+  "planstage init --import-drafts (--dry-run | --revision SHA256 | --interactive) [--json]",
   "planstage init --independent (--dry-run | --revision SHA256 | --interactive) [--json]",
   "planstage init | update [--interactive | --non-interactive] [--dry-run] [--revision SHA256] [--json]",
   "planstage verify-delivery-boundary --project URL --mr NUMBER --base SHA --head SHA --approval FILE --old-package FILE --old-package-digest SHA256 [--json]",
@@ -102,7 +103,7 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
       agents:string, "client-version":string, revision:string, "dry-run":flag
     } : setup ? {
       interactive: flag, "non-interactive": flag, "dry-run": flag, revision: string,
-      ...(command === "init" && { type:string, schema:string, language:string, provider:string, agents:string, branch:string, independent:flag })
+      ...(command === "init" && { type:string, schema:string, language:string, provider:string, agents:string, branch:string, independent:flag, "import-drafts":flag })
     } : history ? {
       ref: { ...string, multiple: true }, ...(command === "contracts" && {from:string,to:string,stage:string})
     } : remote ? Object.fromEntries(

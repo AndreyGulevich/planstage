@@ -1,4 +1,6 @@
 import { convert as migrateHeader } from './delivery-map.mjs';
+import { readSelector } from '../core/diagnostics.js';
+import { readBinding } from '../storage/git-registry.js';
 import { currentPlan } from '../markdown/directory.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
@@ -285,6 +287,8 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
 export async function readiness(storage, plan, options, provider) {
   const {stage} = options;
   if (!stage || !plan.feature) throw Error('Укажите план функции и --stage ST-ID.');
+  if (readSelector(plan.text).schemaVersion === 4 && readBinding(storage.root)?.draftsOnly)
+    return {plan:plan.id,stage,revision:plan.revision,sources:[],readiness:'BLOCKED',reasons:['SHARED_REGISTRY_REQUIRED']};
   const info = inspectPlan({plan:plan.text,mode:'draft',checkContracts:true},storage);
   const step = info.steps.get(stage);
   if (!step) throw Error('Неизвестный шаг '+stage);

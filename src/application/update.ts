@@ -1,3 +1,4 @@
+import { resolveConfig } from "../config/resolve.js";
 import { initialize } from "./init-registry.mjs";
 import { guardSetup, readManifest } from "./installation.js";
 import { version } from "../index.mjs";
@@ -27,7 +28,7 @@ function difference(before: string, after: string) {
 }
 
 type Original = { inputs: [string, string | null][]; dirs: string[] };
-function prepareSetup(root: string, command: "init" | "update", options: InitOptions, dryRun: boolean, original?: Original, independent = false) {
+function prepareSetup(root: string, command: "init" | "update", options: InitOptions, dryRun: boolean, original?: Original, independent = false, importDrafts = false) {
   const prior = new Map(original?.inputs);
   const inputs = new Map<string, string | null>();
   function load(path: string): string | null {
@@ -62,6 +63,14 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
     const stamp: string = revision(JSON.stringify([command, selected, [...inputs], dirs, changes, plan?.profile, version]));
     const report = { version, revision: stamp, dryRun, selected, dirs, files: changes.map((c) => c.path), conflicts };
     return { report, inputs, changes, settings:plan?.settings, installed, metadata };
+  }
+  if (importDrafts) {
+    if (!config || Object.values(options).some(value => value !== undefined))
+      throw Error("Для --import-drafts нужна существующая конфигурация без переопределений");
+    const settings = resolveConfig(root);
+    // Владелец шаблона, индекса и инструкций остаётся прежним.
+    change(manifest, raw, JSON.stringify({format:1, version, registryFormat:3, hashes}, null, 2) + "\n");
+    return {...finish([]), settings};
   }
   if (!installed && config !== null) {
     conflict(configPath, "Существующая конфигурация без манифеста. Перенесите её перед init.");
@@ -126,7 +135,7 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
 
 export type InitResult = ReturnType<typeof prepareSetup>["report"] & {
   registry: import("../core/registry.js").Decision & {
-    action: "create" | "attach" | "reuse" | "independent" | "none";
+    action: "create" | "attach" | "reuse" | "independent" | "import-drafts" | "none";
     project?: string;
     protocol?: 3;
     message?: string;
@@ -137,14 +146,14 @@ export type InitResult = ReturnType<typeof prepareSetup>["report"] & {
 
 export async function initProject(root: string, options: InitOptions = {}): Promise<InitResult> {
   for (const key of ["mode", "authority"]) if (key in options) throw Error("Параметр " + key + " удалён");
-  const { dryRun, revision, registry, projectId, independent, ...files } = options;
+  const { dryRun, revision, registry, projectId, independent, importDrafts, ...files } = options;
   for (const key of Object.keys(files))
     if (!["schema","type","provider","agents","branch","language"].includes(key))
       throw Error("Неизвестный параметр init " + key);
   if (dryRun !== undefined && typeof dryRun !== "boolean") throw Error("Проверьте dryRun");
   const selected = structuredClone(files);
-  return initialize(root, {dryRun, revision, registry, projectId, independent},
-    (directory: string, original?: Original) => prepareSetup(directory, "init", selected, dryRun === true, original, independent));
+  return initialize(root, {dryRun, revision, registry, projectId, independent, importDrafts},
+    (directory: string, original?: Original) => prepareSetup(directory, "init", selected, dryRun === true, original, independent, importDrafts));
 }
 
 export function updateProject(root: string, settings: Settings = {}) {

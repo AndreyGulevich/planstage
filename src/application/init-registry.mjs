@@ -7,7 +7,7 @@ import { checkedRegistry } from "../storage/registry.js";
 import { apply, missing } from "../storage/setup.mjs";
 import { clearTemps, read, temporaryPath, withInitLock } from "../storage/transactions.mjs";
 import { resolveDocument } from "./document.js";
-import { blocked, classifyPlan, hash, inventory, success, unknown } from "./enroll.mjs";
+import { activeDraft, blocked, classifyPlan, hash, inventory, success, unknown } from "./enroll.mjs";
 import { inspectIndependent } from "./independent-start.js";
 import { installation } from "./installation.js";
 
@@ -27,25 +27,28 @@ function filesOnly(files, root, options, reason) {
     ...(reason==="GIT_REQUIRED" && {message:"Реестр доступен в Git. После git init повторите planstage init."})}};
 }
 
-function catalogAt(root, files, independent) {
+function catalogAt(root, files, independent, drafts) {
   if (independent) {
     const inspection = inspectIndependent(root,files.settings);
     const documents = inspection.plans.map(({id,path,revision,schemaVersion})=>[id,path,revision,schemaVersion]);
     return {inspection,documents,legacy:{}};
   }
-  const definitions = [];
+  const definitions = [], archived = drafts ? [] : undefined;
   const api = {parse(text) {
     const {parsed,definitionsSha256,profile,policy} = resolveDocument(root,text);
     definitions.push(hash([definitionsSha256,profile,policy]));
+    if (drafts && parsed.plan?.schemaVersion!==2 &&
+        (!policy || !activeDraft(parsed.plan)))
+      throw Error("INIT_NOT_DRAFT");
     return parsed;
   }};
-  return {...inventory({root,settings:files.settings,api},!files.installed),definitions};
+  return {...inventory({root,settings:files.settings,api},!files.installed && !drafts,archived),definitions,archived};
 }
 
-function checkCatalog(snapshot, {documents, legacy}) {
+function checkCatalog(snapshot, {documents, legacy}, drafts) {
   for (const [id,path,,format] of documents) {
     if (format===2 ? classifyPlan(snapshot,id,path)!=="legacy" || snapshot.state.legacy[id].scope!==legacy[id].scope
-      : classifyPlan(snapshot,id,path)!=="managed") return blocked("UNTRACKED_PLAN");
+      : drafts ? snapshot.state.legacy[id] : classifyPlan(snapshot,id,path)!=="managed") return blocked("UNTRACKED_PLAN");
   }
 }
 
@@ -83,6 +86,7 @@ function inspectFiles(root, files, recovering, final=false) {
 
 async function connect(ctx, files, binding, identity, check, project) {
   const {root,options,prepare} = ctx;
+  const drafts = options.importDrafts;
   const pending = binding?.intent;
   const external = !!options.registry;
   const raw = options.registry ?? localRegistry(root,project);
@@ -102,7 +106,7 @@ async function connect(ctx, files, binding, identity, check, project) {
       pending.id!=="init-"+pending.revision || !/^[a-f0-9]{64}$/.test(pending.revision)))
     return unavailable("INIT_INPUT_CHANGED");
   inspectFiles(root,files,!!pending);
-  const catalog = catalogAt(root,files,options.independent);
+  const catalog = catalogAt(root,files,options.independent,drafts);
   const review = catalog.inspection;
   if (review) {
     ctx.registry = {action:"independent",project,plans:review.plans,
@@ -113,8 +117,9 @@ async function connect(ctx, files, binding, identity, check, project) {
   if (snapshot.protocol!==3) return ctx.result(blocked("LEGACY_REGISTRY"));
   if (snapshot.version) {
     checkRegistryState(snapshot);
+    if (!!snapshot.state.draftsOnly !== !!drafts) return ctx.result(blocked("INCOMPATIBLE_REGISTRY"));
     if (snapshot.state.phase!=="active") return unavailable("FROZEN");
-    const denied = checkCatalog(snapshot,catalog);
+    const denied = checkCatalog(snapshot,catalog,drafts);
     if (denied) return ctx.result(denied);
   }
   if (prior) checkConnection(snapshot,prior,clone);
@@ -125,12 +130,12 @@ async function connect(ctx, files, binding, identity, check, project) {
       saved.scope!==snapshot.scope || saved.version!==pending.version+1)) return unavailable("INIT_OPERATION_CHANGED");
   if (!prior && !saved && snapshot.version && (!external || snapshot.state.clones.includes(clone)))
     return unavailable("REGISTRY_UNAVAILABLE");
-  if (!snapshot.version && catalog.documents.length && !review)
+  if (!snapshot.version && catalog.documents.length && !review && !drafts)
     return ctx.result({...blocked("INDEPENDENT_REQUIRED"),
       message:"Подключите общий источник или для черновиков без результатов выполните init --independent --dry-run."});
 
-  const action = review ? "independent" : prior ? "reuse" : saved ? pending.action : snapshot.version ? "attach" : "create";
-  const active = prior ?? {format:3, project, source, external, active:true, origin:worktree};
+  const action = drafts && !prior ? "import-drafts" : review ? "independent" : prior ? "reuse" : saved ? pending.action : snapshot.version ? "attach" : "create";
+  const active = prior ?? {format:3, project, source, external, active:true, origin:worktree, ...(drafts && {draftsOnly:true})};
   const digest = saved ? pending.snapshot : snapshot.digest;
   const revision = hash([action,worktree,active,files.report.revision,catalog,digest]);
   if (pending && (saved || digest===pending.snapshot) && revision!==pending.revision)
@@ -143,15 +148,22 @@ async function connect(ctx, files, binding, identity, check, project) {
     if (!options.dryRun && options.revision===undefined) return ctx.result(blocked("STALE_PREVIEW"));
   }
   const id = "init-"+revision;
+  const state = !prior && !saved && register(snapshot,project,clone,review ? review.plans.map(p=>p.id) : []);
+  if (state && drafts && !snapshot.version) {
+    state.draftsOnly = true;
+    state.legacy = catalog.legacy;
+    state.tracked = catalog.documents.filter(row=>row[3]===4).map(row=>row[0]);
+  }
   const operation = !prior && !saved ? {project,id,kind:"init",inputDigest:revision,
-    expectedVersion:snapshot.version,payload:{state:register(snapshot,project,clone,review ? review.plans.map(p=>p.id) : [])}} : null;
+    expectedVersion:snapshot.version,payload:{state}} : null;
   const intent = {id,revision,worktree,prior,action,scope:snapshot.scope,snapshot:digest,
     operation:operation ? hash(operation) : pending?.operation ?? null,
     version:saved ? pending.version : snapshot.version, files:files.report.revision, original:originalFiles(files)};
   const intended = {...active, active:false, intent};
   const proposed = {action,project,protocol:3};
   ctx.registry = {...ctx.registry,...proposed};
-  if (review && !options.dryRun && options.revision===undefined) {
+  if (drafts) ctx.registry.message = "Локальные черновики v4. Назначения и допуск к реализации недоступны.";
+  if ((review || drafts && !prior) && !options.dryRun && options.revision===undefined) {
     ctx.report = {...files.report,revision:""};
     return ctx.result(blocked("REVISION_REQUIRED"));
   }
@@ -167,9 +179,9 @@ async function connect(ctx, files, binding, identity, check, project) {
   function verify(final) {
     guard();
     if (!current && hasLocalSnapshot(identity)) throw Error("INIT_REGISTRY_TRACES");
-    if (review) checkIndependentSlots(identity,project,!!current);
+    if (review || drafts && !prior) checkIndependentSlots(identity,project,!!current);
     const planned = prepare(root,intent.original);
-    if (planned.report.revision!==intent.files || hash(catalogAt(root,planned,options.independent))!==hash(catalog))
+    if (planned.report.revision!==intent.files || hash(catalogAt(root,planned,options.independent,drafts))!==hash(catalog))
       throw Error("INIT_INPUT_CHANGED");
     return inspectFiles(root,files,!!pending || final,final);
   }
@@ -198,7 +210,7 @@ async function connect(ctx, files, binding, identity, check, project) {
       !prior && (!outcome || outcome.status!=="READY" || outcome.kind!=="init" ||
         outcome.inputDigest!==revision || outcome.scope!==latest.scope || outcome.version!==intent.version+1 ||
         hash(latest.operations[id]??null)!==hash(outcome)) ||
-      checkCatalog(latest,catalog)) return unavailable("INIT_OPERATION_CHANGED");
+      checkCatalog(latest,catalog,drafts)) return unavailable("INIT_OPERATION_CHANGED");
   verify(true);
   writeBinding(root,active,intended);
   current = active;
@@ -214,6 +226,9 @@ async function run(ctx,identity,check) {
   if (state.kind==="legacy") throw new InitError("LEGACY_REGISTRY");
   if (binding && binding.format!==3 || binding && !binding.active && !pending)
     return ctx.result(unknown("REGISTRY_UNAVAILABLE"));
+  if (options.importDrafts && (!identity || options.registry || options.independent || binding && !binding.draftsOnly) ||
+      binding?.draftsOnly && !options.importDrafts)
+    return ctx.result(blocked("IMPORT_DRAFTS_REQUIRED"));
   let files;
   try { files = prepare(root,pending?.original); }
   catch (error) {
@@ -224,7 +239,7 @@ async function run(ctx,identity,check) {
   if (files.report.conflicts.length)
     return ctx.result(pending || state.kind==="uncertain" && binding ? unknown("INIT_INPUT_CHANGED") : blocked("FILE_CONFLICT"));
   const sibling = binding?.active && binding.origin && binding.origin!==hash(identity) && !files.installed;
-  if (state.kind==="uncertain" && !pending && !sibling) {
+  if (state.kind==="uncertain" && !pending && !sibling && !(options.importDrafts && !binding && !files.installed)) {
     if (options.independent && !binding && identity && !options.registry) {
       const review=inspectIndependent(root,files.settings);
       if (review.status!=="READY") return ctx.result({...review,action:"independent"});
@@ -237,7 +252,7 @@ async function run(ctx,identity,check) {
   if (options.independent && (options.registry || !identity || binding && pending?.action!=="independent"))
     return ctx.result(blocked("INDEPENDENT_UNAVAILABLE"));
   if (!options.independent && pending?.action==="independent") return ctx.result(blocked("INDEPENDENT_REQUIRED"));
-  if (state.kind==="local-v2" && !options.independent || !identity) {
+  if (state.kind==="local-v2" && !options.independent && !options.importDrafts || !identity) {
     const reason = state.kind==="local-v2" ? "LOCAL_V2" : "GIT_REQUIRED";
     if (options.registry) return ctx.result(blocked(reason));
     return filesOnly(files,root,options,reason);
@@ -251,6 +266,7 @@ export async function initialize(directory, options, prepare) {
   if (registry!==undefined && (!registry || projectId===undefined) ||
       projectId!==undefined && (typeof projectId!=="string" || !projectId.trim() || /[\0\n\r]/.test(projectId)))
     throw Error("Укажите явный projectId для реестра");
+  if (options.importDrafts!==undefined && typeof options.importDrafts!=="boolean") throw Error("Проверьте importDrafts");
   if (independent!==undefined && typeof independent!=="boolean") throw Error("Проверьте independent");
   return withInitLock(directory,async (root,check)=>{
     const ctx = {root,options,prepare,registry:{action:"none"},

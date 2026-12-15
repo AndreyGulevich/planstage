@@ -10,6 +10,7 @@ export interface InitOptions {
   registry?: import("../core/registry.js").Registry;
   projectId?: string;
   independent?: boolean;
+  importDrafts?: boolean;
   dryRun?: boolean;
   revision?: string;
   type?: string;

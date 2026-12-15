@@ -126,7 +126,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
   function navigation(page) {
     actorHeader();
     document.documentElement.lang = en ? "en" : "ru";
-    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.13.0";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.13.1";
     document.querySelector("nav").innerHTML = [
       [3, t("Обзор", "Overview"), "layers"],
       [4, t("Планы", "Plans"), "file"],

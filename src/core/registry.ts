@@ -71,9 +71,9 @@ export function checkRegistryState(snapshot: Snapshot) {
     throw Error("REGISTRY_UNAVAILABLE");
 }
 
-export function checkConnection(snapshot: Snapshot, binding: { project: string; mode?: string }, clone: string) {
+export function checkConnection(snapshot: Snapshot, binding: { project: string; mode?: string; draftsOnly?: unknown }, clone: string) {
   checkRegistryState(snapshot);
-  if (binding.project !== snapshot.project || !snapshot.state.clones.includes(clone) ||
+  if (binding.draftsOnly !== snapshot.state.draftsOnly || binding.project !== snapshot.project || !snapshot.state.clones.includes(clone) ||
       snapshot.protocol !== 3 && binding.mode !== undefined && snapshot.state.mode !== binding.mode)
     throw Error("REGISTRY_UNAVAILABLE");
 }
@@ -127,6 +127,10 @@ export function reduce(current: Snapshot, op: Operation): Snapshot {
     kind:op.kind, inputDigest:op.inputDigest};
   if (!record(state) || Object.hasOwn(state,"mode") || state.project !== undefined && state.project !== project ||
       op.kind === "upgrade" || !validOutcome(outcome,op.id,true)) throw new Conflict("INVALID_OPERATION");
+  if (current.version && state.draftsOnly !== current.state.draftsOnly ||
+      state.draftsOnly && (state.draftsOnly !== true || state.phase !== "active" ||
+        state.assignments?.length !== 0 || !record(state.bases) || Object.keys(state.bases).length))
+    throw new Conflict("INCOMPATIBLE_REGISTRY");
   const {phase,open,assignments} = current.state;
   if (phase === "freeze" ||
       phase === "import" && (op.kind !== "transfer:activate" || state.phase !== "active" ||
