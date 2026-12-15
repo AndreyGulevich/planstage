@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { emptyProject, manifest } from "../helpers/packed.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type: "json" };
@@ -28,8 +28,8 @@ for (const [command, file, managed] of [
   }
   save(file,JSON.stringify({...old,version:"0.11.1"}));
   assert.ok(run([...command,"--dry-run"]).files.includes(file));
-  if (!old.id) {
-    save(file,JSON.stringify({...old,version:"0.12.0"}));
+  if (!old.id) for (const version of ["0.12.0","0.12.1","0.13.0","0.13.1","0.14.0"]) {
+    save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }
   for (const patch of [{ version: "0.1.1" }, { version: "0.1.0-alpha.25" }, { format: 2 },
@@ -77,9 +77,11 @@ test("Четыре адаптера сохраняют местные измен
     const meta=JSON.parse(readFileSync(join(cwd,manifestPath)));
     assert.equal(meta.format,format);
     for(const name of skills) assert.ok(readFileSync(join(cwd,directory,name,"SKILL.md"),"utf8").includes("name: "+name));
-    writeFileSync(join(cwd,manifestPath),JSON.stringify({...meta,version:"0.12.0"}));
+    const {["planstage-planning"]:planning,...hashes}=meta.hashes;
+    writeFileSync(join(cwd,manifestPath),JSON.stringify({...meta,version:"0.12.0",hashes}));
+    unlinkSync(join(cwd,directory,"planstage-planning/SKILL.md"));
     const preview=run([...args,"--dry-run"]);
-    assert.deepEqual(preview.files,[manifestPath]);
+    assert.deepEqual(preview.files,[join(directory,"planstage-planning/SKILL.md"),manifestPath]);
     run([...args,"--revision",preview.revision]);
     assert.deepEqual(JSON.parse(readFileSync(join(cwd,manifestPath))),meta);
     const file=join(cwd,directory,skills[0],"SKILL.md");
@@ -126,4 +128,62 @@ test("Обновление с пяти навыков не присваивае�
   run(args,2);
   writeFileSync(meta,JSON.stringify({...old,hashes:{...old.hashes,extra:"1".repeat(64)}}));
   run(args,2);
+});
+
+test("пять и шесть навыков обновляются до семи",()=>{
+  const {cwd,run}=emptyProject();
+  const {agents,skills}=run(["agent","list"]);
+  const names=["plan","implement","review","revise","complete","verify-change","planning"].map(key=>"planstage-"+key);
+  assert.deepEqual(skills,names);
+  assert.deepEqual(agents.find(a=>a.id==="codex").discoveryVersions,["0.177.4"]);
+  const codex=["agent","install","--agents","codex","--client-version","0.177.4"];
+  const preview=run([...codex,"--dry-run"]);
+  assert.equal(preview.files.filter(path=>path.endsWith("/SKILL.md")).length,7);
+  run([...codex,"--revision",preview.revision]);
+  run(["agent","install","--agents","codex","--client-version","0.174.0"],2);
+  run(["agent","install","--agents","claude","--client-version","0.177.4"],2);
+  const all=["--agents",agents.map(a=>a.id).join(",")];
+  const args=["agent","update",...all];
+  const read=path=>readFileSync(join(cwd,path),"utf8");
+  const save=(path,text)=>writeFileSync(join(cwd,path),text);
+  run(["agent","install",...all]);
+  const files=agents.map(({directory})=>{
+    const file=join(directory,".planstage.json");
+    const current=JSON.parse(read(file));
+    assert.equal(current.registryFormat,undefined);
+    assert.equal(Object.keys(current.hashes).length,7);
+    for(const name of names)
+      assert.equal(current.hashes[name],createHash("sha256").update(read(join(directory,name,"SKILL.md"))).digest("hex"));
+    return {directory,file,current};
+  });
+  for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],[manifest.version,7]]) {
+    for(const {file,current,directory} of files) {
+      const hashes=Object.fromEntries(names.slice(0,count).map(key=>[key,current.hashes[key]]));
+      const raw=JSON.stringify({...current,version,hashes});
+      for(const name of names.slice(count)) unlinkSync(join(cwd,directory,name,"SKILL.md"));
+      const incomplete={...hashes};
+      delete incomplete[names[count-1]];
+      save(file,JSON.stringify({...current,version,hashes:incomplete}));
+      run(args,2);
+      save(file,raw);
+    }
+    const before=files.map(({file})=>read(file));
+    const preview=run([...args,"--dry-run"]);
+    assert.deepEqual(files.map(({file})=>read(file)),before);
+    if(count<7) {
+      const occupied=join(files.at(-1).directory,"planstage-planning/SKILL.md");
+      assert.ok(preview.files.includes(occupied));
+      save(occupied,"Manual");
+      run([...args,"--revision",preview.revision],2);
+      assert.deepEqual(run(args,1).conflicts.map(c=>c.path),[occupied]);
+      assert.equal(read(occupied),"Manual");
+      unlinkSync(join(cwd,occupied));
+      assert.deepEqual(files.map(({file})=>read(file)),before);
+      for(const {directory} of files) for(const name of names.slice(count))
+        assert.ok(!existsSync(join(cwd,directory,name,"SKILL.md")));
+    }
+    run([...args,"--revision",preview.revision]);
+    for(const {file,current} of files) assert.deepEqual(JSON.parse(read(file)),current);
+    assert.deepEqual(run(args).files,[]);
+  }
 });

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ownBin = fileURLToPath(new URL("../../bin/planstage.mjs", import.meta.url));
@@ -16,12 +16,59 @@ function executable(path) {
 export function installedCheckCommand(root) {
   const local = "./node_modules/planstage/bin/planstage.mjs";
   if (executable(join(root, local)) === ownBin) return local;
+  if (pathCommand("planstage") === ownBin) return "planstage";
+}
+
+function pathCommand(name) {
   // Первая исполняемая команда определяет результат поиска. Чужую не пропускаем.
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (!isAbsolute(dir)) return;
-    const path = executable(join(dir, "planstage"));
-    if (path) return path === ownBin ? "planstage" : undefined;
+    const path = executable(join(dir, name));
+    if (path) return path;
   }
+}
+
+export function planningExecutable(root, command) {
+  if (typeof command !== "string") return;
+  if (command.startsWith("./") && command === installedCheckCommand(root)) return ownBin;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(command)) return;
+  const path = pathCommand(command);
+  if (path && (path === ownBin || relative(realpathSync(root), path).startsWith(".." + sep))) return path;
+}
+
+export function probePlanningCli(path, cwd) {
+  return new Promise((resolve, reject) => {
+    const { HOME, LANG, TMPDIR, USER } = process.env;
+    const PATH = [dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter);
+    const child = spawn(path, ["planning", "capabilities", "--json"], {
+      cwd, env: { HOME, LANG, TMPDIR, USER, PATH }, stdio: ["ignore", "pipe", "ignore"], shell: false,
+    });
+    const chunks = [];
+    let size = 0, failed = false;
+    function fail() {
+      if (failed) return;
+      failed = true;
+      clearTimeout(timer);
+      child.stdout.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      reject(Error("PLANNING_CLI_UNAVAILABLE"));
+    }
+    const timer = setTimeout(fail, 15000);
+    child.once("error", fail);
+    child.stdout.once("error", fail);
+    child.stdout.on("data", chunk => {
+      size += chunk.length;
+      if (size > 32768) return fail();
+      chunks.push(chunk);
+    });
+    child.once("close", code => {
+      clearTimeout(timer);
+      if (failed) return;
+      if (code !== 0) return fail();
+      try { resolve(JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(Buffer.concat(chunks)))); }
+      catch { fail(); }
+    });
+  });
 }
 
 export function trustedExecutable(executable, cwd) {

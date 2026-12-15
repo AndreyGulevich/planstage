@@ -14,6 +14,12 @@ const fields = (data, ...keys) => Object.keys(data).every((key) => keys.includes
 const subject = (data) => planId(data.plan) && (data.actor === undefined || validActor(data.actor));
 const confirm = (data) => fields(data, "requestId", "digest") && uuid(data.requestId) && digest(data.digest);
 const valid = new Map([
+  ["planningPreview", (data) =>
+    fields(data, "language", "constraints", "description", "materials") &&
+    ["ru", "en"].includes(data.language) && typeof data.description === "string" &&
+    data.constraints?.version === 1 && Array.isArray(data.materials)],
+  ["planningSend", ({acceptDesktopPermissions, ...input}) => acceptDesktopPermissions === true && confirm(input)],
+  ["planningReconcile", (data) => fields(data, "requestId") && uuid(data.requestId)],
   ["codexCapabilities", (data) => fields(data)],
   ["codexHistory", (data) => fields(data, "plan", "actor") && subject(data)],
   ["codexOpen", (data) => fields(data, "linkId") && uuid(data.linkId)],
@@ -63,12 +69,14 @@ async function limited(run) {
   }
 }
 
-export function codexRoutes(root, desktop) {
+export function codexRoutes(options) {
+  const {root, desktop, config, trusted} = options;
+  const configuration = () => JSON.stringify(resolveProject(root, config, trusted));
   async function withBinding(run, watchActor = false) {
     try {
       const binding = JSON.stringify(readBinding(root));
       const selection = watchActor && actorContext({root,check() {
-        if (settings !== JSON.stringify(resolveProject(root))) throw Error("INPUT_CHANGED");
+        if (settings !== configuration()) throw Error("INPUT_CHANGED");
       }});
       const current = () => {
         if (selection) selection.guardActor();
@@ -99,9 +107,9 @@ export function codexRoutes(root, desktop) {
       limited(async () => {
         if (closed) return unavailable();
         try {
-          const current = JSON.stringify(resolveProject(root));
+          const current = configuration();
           if (settings !== current) {
-            service = createPlanStage({ root, desktop }).codex;
+            service = createPlanStage(options);
             settings = current;
           }
           return await run(service);
@@ -123,6 +131,13 @@ export function codexRoutes(root, desktop) {
     async route(action, input, send) {
       if (!valid.has(action)) return send(404, {});
       if (!valid.get(action)(input)) return send(400, {});
+      if (action.startsWith("planning")) {
+        const run = ({planning}) => {
+          if (action === "planningPreview") return planning.preview(input);
+          return withBinding(() => action === "planningSend" ? planning.send(input) : planning.reconcile(input), true);
+        };
+        return send(200, await invoke(run));
+      }
       const handlers = {
         codexCapabilities: (api) => api.capabilities(),
         codexHistory: (api) => api.history(input.plan, input.actor),
@@ -133,8 +148,8 @@ export function codexRoutes(root, desktop) {
         codexDismiss: (api) => api.dismiss(input),
         codexReconcile: (api) => api.reconcile(input),
       };
-      if (action !== "codexRefresh") return send(200, await invoke(handlers[action]));
-      const value = await invoke((api) => refresh(api, input));
+      if (action !== "codexRefresh") return send(200, await invoke(({codex}) => handlers[action](codex)));
+      const value = await invoke(({codex}) => refresh(codex, input));
       return send(200, { status: "READY", value: Array.isArray(value) ? value : input.requestIds.map(unavailable) });
     },
   };

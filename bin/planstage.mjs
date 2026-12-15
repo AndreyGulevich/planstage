@@ -9,7 +9,8 @@ import { setupCommand } from "../dist/cli/setup.js";
 import { parseArgs } from "node:util";
 import { agentSkills, listAgents, createGithubProvider, createGitlabProvider, inspectChange, createPlanStage, version, resolveConfig, loadSchema, listSchemas, createSchema } from "../dist/index.js";
 
-export async function runCLI(argv, {provider: trustedProvider, verifySeries} = {}) {
+export async function runCLI(argv, options = {}) {
+const {provider: trustedProvider, verifySeries} = options;
 const args = [...argv];
 const json = args.includes("--json");
 if (json) args.splice(args.indexOf("--json"), 1);
@@ -22,6 +23,8 @@ const help = [
   "planstage ui",
   "planstage ui --codex",
   "planstage codex check REQUEST_ID --json",
+  "planstage planning capabilities --json",
+  "planstage planning preview|create|status|reconcile|cancel REQUEST_ID --json",
   ...planHelp,
   ...managedHelp,
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
@@ -77,9 +80,10 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
   process.once("SIGINT", ui.close);
   process.once("SIGTERM", ui.close);
   console.log("PlanStage · "+ui.url+"\nДля остановки нажмите Ctrl+C");
-} else if (command==="codex" || wizard || managed || planCommand(command)) {
+} else if (command==="planning" || command==="codex" || wizard || managed || planCommand(command)) {
   try {
-    const result = command==="codex" ? await (await import("../dist/cli/codex.mjs")).checkCodex(process.cwd(),args.slice(1),json) :
+    const result = command==="planning" ? await (await import("../dist/cli/planning.mjs")).runPlanning(process.cwd(),args.slice(1),json,options) :
+      command==="codex" ? await (await import("../dist/cli/codex.mjs")).checkCodex(process.cwd(),args.slice(1),json) :
       wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) :
       managed ? await runManaged(process.cwd(), command, args.slice(1), trustedProvider) :
       await runPlan(process.cwd(), command, args.slice(1), command === "verify-change" ? trustedProvider : undefined);

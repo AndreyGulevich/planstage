@@ -28,6 +28,11 @@ function remember(env, entry) {
   });
 }
 
+export function operationEntry(kind,input,actor,operationId) {
+  return {operationId,actor,kind,inputDigest:hash({kind,input:{...input,actor,operationId}}),
+    ...(planId(input.plan) && {plan:input.plan})};
+}
+
 export async function runOperation(base, kind, input, execute) {
   const {actor} = base.actor ? base : actorContext(base,input.actor);
   const operationId = input.operationId===undefined ? randomUUID() : input.operationId;
@@ -35,8 +40,7 @@ export async function runOperation(base, kind, input, execute) {
   const normalized = {...input,actor,operationId};
   const result = decision => ({...decision,actor,operationId});
   try {
-    const entry = {operationId,actor,kind,inputDigest:hash({kind,input:normalized}),
-      ...(planId(input.plan) && {plan:input.plan})};
+    const entry = operationEntry(kind,normalized,actor,operationId);
     if (!remember(base,entry)) return result(blocked("OPERATION_CONFLICT"));
   } catch {
     return result(unknown("OPERATION_UNAVAILABLE"));
@@ -48,14 +52,28 @@ export async function runOperation(base, kind, input, execute) {
   }
 }
 
-async function resolve(env, snapshot, entry) {
-  const {operationId:id,kind,inputDigest} = entry;
+export function operationIntent(env,id) {
+  const slot = operationSlot(gitIdentity(env.root),env.project,id);
+  const raw = loadSlot(slot);
+  return raw===null ? null : decode(slot,env.project,raw);
+}
+
+export async function operationFacts(env,snapshot,id) {
   const {state,operations} = snapshot;
   const saved = operations[id], imported = state.imported?.[id], open = state.open[id];
   const found = await env.registry.lookup(env.project,id);
+  env.guard();
   if (saved && hash(saved)!==hash(found) || found && !saved || open && (saved || imported) ||
-      saved && imported && hash(saved)!==hash(imported)) throw Error("INCONSISTENT_OPERATION");
-  const op = saved ?? imported ?? open;
+      saved && imported && hash(saved)!==hash(imported) ||
+      state.imported!==undefined && (!state.imported || typeof state.imported!=="object" ||
+        Array.isArray(state.imported) || Object.hasOwn(state.imported,id) && !imported) ||
+      Object.hasOwn(state.open,id) && !open) throw Error("INCONSISTENT_OPERATION");
+  return {op:saved ?? imported ?? open,open};
+}
+
+export async function resolveOperation(env, snapshot, entry) {
+  const {operationId:id,kind,inputDigest} = entry;
+  const {op,open} = await operationFacts(env,snapshot,id);
   if (!op) return {...entry,state:"pending"};
   if (op.operationId!==id || op.kind!==kind || op.inputDigest!==inputDigest ||
       op.actor!==undefined && op.actor!==entry.actor || op.status==="UNKNOWN" && op.applied!==false)
@@ -80,7 +98,7 @@ export async function operations(env) {
     }
     const snapshot = await env.registry.read(env.project);
     for (const [i,entry] of operations.entries()) {
-      try { operations[i] = await resolve(env,snapshot,entry); }
+      try { operations[i] = await resolveOperation(env,snapshot,entry); }
       catch { /* Сохраняем ID даже при недоступности отдельного результата. */ }
     }
     if ((await env.registry.read(env.project)).digest!==snapshot.digest) throw Error("STALE_SNAPSHOT");

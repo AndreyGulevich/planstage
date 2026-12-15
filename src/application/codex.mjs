@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { installedCheckCommand } from "../providers/codex-rpc.mjs";
 import { readBinding } from "../storage/git-registry.js";
 import { links, ownerAlive, persistResult, reserve, reserveOpening, resolveLink } from "../storage/codex-links.mjs";
+import { planningJournal } from "../storage/planning-journal.mjs";
 import { actorContext } from "./actor.mjs";
 import { access, historyAccess, sensitive } from "./codex-access.mjs";
-import { isPending, observation } from "./codex-observe.mjs";
+import { checkPlanningChatIdle, isPending, observation } from "./codex-observe.mjs";
+import { checkPlanningOwner } from "./planning-access.mjs";
 import { blocked, environment, hash, unknown } from "./enroll.mjs";
 
 // Все экземпляры сервиса в процессе должны отличать незавершённый вызов
@@ -157,6 +159,38 @@ export function codex(base, api) {
   }
   const enabled = (p, t) => (t.intent === "implement" ? p.canImplement : p.canDiscuss);
   const storeFor = (p) => links(root, p.profileHash, readBinding(root));
+  // Маркер нужен и после первого поручения. Отсутствие журнала planning
+  // не должно превращать исходный чат в обычную ссылку.
+  function planningOwner(link, { plan, actor }) {
+    if (!link?.planning) return;
+    const row = planningJournal(root).read().rows.find(r => r.groupId === link.groupId && r.linkId === link.linkId);
+    requireMatch(row?.phase === "linked" && row.threadId === link.threadId &&
+      row.attempt.planId === plan && row.actor === actor);
+    checkPlanningOwner(base, row);
+    return row;
+  }
+  async function idle(p, store, link, target) {
+    const row = planningOwner(link, target);
+    requireMatch(p.permissions === "desktop-current");
+    const checked = async result => {
+      try { return await result; }
+      finally { checkPlanningOwner(base, row); }
+    };
+    let previousTurnId;
+    const result = await checkPlanningChatIdle({
+      read: id => checked(readThread(id)),
+      queue: (...args) => checked(desktop.queue(...args)),
+      turns: async (...args) => {
+        const page = await checked(desktop.turns(...args));
+        previousTurnId = page.data[0]?.id;
+        return page;
+      },
+    }, link.threadId);
+    if (result.status !== "READY") return result;
+    await verify(p, store, target);
+    checkPlanningOwner(base, row);
+    return ready(previousTurnId);
+  }
   async function verify(p, store, target) {
     const current = await probe();
     requireMatch(
@@ -181,9 +215,16 @@ export function codex(base, api) {
     const copyOnly = !enabled(p, target);
     if (copyOnly && (target.intent !== "discuss" || target.linkId)) return blocked("CODEX_UNAVAILABLE");
     const store = !copyOnly && links(root, p.profileHash, a.binding);
+    const snapshot = !copyOnly && store.read();
+    const link = snapshot && resolveLink(snapshot, store.scope, target);
+    if (link?.planning) {
+      const state = await idle(p, store, link, target);
+      if (state.status !== "READY") return state;
+      await a.guard();
+    }
     const digest = copyOnly
       ? ready(hash({ target, requestId, text }))
-      : selection(store.read(), store.scope, target, requestId, a, canConfirmIntent(), p.permissions);
+      : selection(snapshot, store.scope, target, requestId, a, canConfirmIntent(), p.permissions);
     if (digest.status !== "READY") return digest;
     if (!copyOnly) remember(previews, requestId, { actorSource, target: structuredClone(target), scope: store.scope, digest: digest.value, permissions: p.permissions });
     return ready({ requestId, digest: digest.value, revision, text, claim, copyOnly, branch, head, target,
@@ -200,7 +241,8 @@ export function codex(base, api) {
   async function checkGroup(p, store, j, link) {
     const group = j.groups.find((g) => g.groupId === link?.groupId && g.scope === store.scope);
     if (!group) return blocked("NOT_FOUND");
-    const result = await historyAccess(base, api, group.plan, group.actor);
+    const owner = planningOwner(link, group);
+    const result = await historyAccess(base, api, group.plan, group.actor, owner?.actorSource);
     if (result.status !== "READY") return result;
     requireMatch(links(root, p.profileHash, result.value.binding).scope === store.scope);
     return ready({ group, guard: result.value.guard });
@@ -306,6 +348,14 @@ export function codex(base, api) {
     if (selected.status !== "READY") return selected;
     requireMatch(selected.value === digest);
     await verify(p, store, target);
+    const link = resolveLink(j, store.scope, target);
+    if (link?.planning) {
+      const state = await idle(p, store, link, target);
+      if (state.status !== "READY") {
+        previews.delete(requestId);
+        return state;
+      }
+    }
     await a.guard();
     let reserved;
     try {
@@ -357,6 +407,11 @@ export function codex(base, api) {
       await saveResult((row) => finish(Object.assign(row, details), phase, reason));
       return ready(view(r));
     }
+    async function stopped(result) {
+      const assigned = !!a.assignmentVersion;
+      await done("failed", assigned ? "ASSIGNED_NOT_SENT" : result.reasons[0]);
+      return assigned ? { ...result, reasons: ["ASSIGNED_NOT_SENT", ...result.reasons] } : result;
+    }
     try {
       const switchIntent = !p.permissions && intentNeedsConfirmation(link, target);
       if (switchIntent) {
@@ -367,6 +422,10 @@ export function codex(base, api) {
       }
       if (a.claim) {
         const input = claimInput(target, r);
+        if (link.planning) {
+          const state = await idle(p, store, link, target);
+          if (state.status !== "READY") return stopped(state);
+        }
         await a.guard();
         save((row) => (row.phase = "claiming"));
         // Передаём явное имя только при разовом выборе. Для сверки результата
@@ -400,26 +459,40 @@ export function codex(base, api) {
             Object.assign(l, { threadIntent: p.permissions ?? "mixed", updatedAt: now() });
         });
       }
-      await readThread(link.threadId);
-      await verify(p, store, target);
+      if (link.planning) {
+        const state = await idle(p, store, link, target);
+        if (state.status !== "READY") return stopped(state);
+      } else {
+        await readThread(link.threadId);
+        await verify(p, store, target);
+      }
       await a.guard();
       await desktop.open(link.threadId);
-      await readThread(link.threadId);
-      if (switchIntent) {
-        if ((await desktop.confirmIntent?.(link.threadId, target.intent)) !== true)
-          return done("failed", "CODEX_INTENT_UNCONFIRMED");
+      let previousTurnId;
+      if (!link.planning) {
+        await readThread(link.threadId);
+        if (switchIntent) {
+          if ((await desktop.confirmIntent?.(link.threadId, target.intent)) !== true)
+            return done("failed", "CODEX_INTENT_UNCONFIRMED");
+        }
+        const { data: turns, nextCursor } = await desktop.turns(link.threadId);
+        requireMatch(Array.isArray(turns) && turns.length <= 50 &&
+          (turns.length ? uuid(turns[0]?.id) : nextCursor === null));
+        previousTurnId = turns[0]?.id ?? null;
       }
-      const { data: turns, nextCursor } = await desktop.turns(link.threadId);
-      requireMatch(Array.isArray(turns) && turns.length <= 50 &&
-        (turns.length ? uuid(turns[0]?.id) : nextCursor === null));
-      const previousTurnId = turns[0]?.id ?? null;
       await verify(p, store, target);
       const final = await admission(target, requestId, r.actorSource);
       if (final.status !== "READY" || !matches(r, final.value))
         return done("failed", "ACCESS_CHANGED", { stale: true });
       // Пока внешний источник подтверждал ревью, Desktop мог сменить чат или профиль.
-      await readThread(link.threadId);
-      await verify(p, store, target);
+      if (link.planning) {
+        const state = await idle(p, store, link, target);
+        if (state.status !== "READY") return stopped(state);
+        previousTurnId = state.value;
+      } else {
+        await readThread(link.threadId);
+        await verify(p, store, target);
+      }
       await final.value.guard();
       save((row) => Object.assign(row, { phase: "sending", previousTurnId }));
       const { queueId } = await desktop.enqueue(link.threadId, r.clientUserMessageId, final.value.text);
@@ -430,6 +503,7 @@ export function codex(base, api) {
       if (r.phase === "sending") return done("unknown", "QUEUE_UNCERTAIN");
       if (r.phase === "claiming") return done("unknown", "CLAIM_UNCERTAIN");
       if (r.phase === "creating") return done("unknown", "POSSIBLE_EMPTY_CHAT");
+      if (link.planning) return stopped(unknown("CODEX_OBSERVATION"));
       return done("failed", a.assignmentVersion ? "ASSIGNED_NOT_SENT" : "NOT_SENT");
     }
   }
@@ -612,12 +686,13 @@ export function codex(base, api) {
         generation,
         links: j.links
           .filter((l) => l.groupId === groupId)
-          .map(({ linkId, role, stage, state, threadId }) => ({
+          .map(({ linkId, role, stage, state, threadId, planning }) => ({
             linkId,
             role,
             stage,
             state,
             canOpen: p.canOpen && !!threadId,
+            ...(planning && planningOwner(chat(j, linkId), { plan, actor }) && { planning: true }),
             requests: j.requests
               .filter((r) => r.linkId === linkId)
               .map((r) => ({ ...view(r), intent: r.intent, stage: r.stage, revision: r.revision })),

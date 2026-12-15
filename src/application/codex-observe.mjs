@@ -1,4 +1,5 @@
 import { isPending } from "../storage/codex-links.mjs";
+import { blocked, unknown } from "./enroll.mjs";
 export { isPending };
 
 function requireMatch(condition) {
@@ -19,6 +20,48 @@ async function* entries(load, deadline) {
     cursor = nextCursor;
   }
   throw Error("CODEX_LIMIT");
+}
+
+// Только для нового поручения в исходном чате. Во время planning create
+// и codex check вызывающий ход, напротив, ещё может выполняться.
+/** @param {Pick<import("./codex-types.js").Desktop,"read"|"queue"|"turns">} desktop
+ * @param {string} threadId
+ * @returns {Promise<import("./codex-types.js").Result<void>>} */
+export async function checkPlanningChatIdle(desktop, threadId) {
+  const deadline = performance.now() + 15000;
+  try {
+    const thread = await desktop.read(threadId);
+    requireMatch(thread.id === threadId);
+    if (thread.status.type === "active") return blocked("CODEX_BUSY");
+    requireMatch(thread.status.type === "idle");
+    const queue = new Set();
+    for await (const entry of entries(cursor => desktop.queue(threadId, cursor), deadline)) {
+      requireMatch(typeof entry.id === "string" && entry.id.trim() && !queue.has(entry.id) &&
+        typeof entry.clientUserMessageId === "string" && entry.clientUserMessageId.trim());
+      queue.add(entry.id);
+    }
+    if (queue.size) return blocked("CODEX_BUSY");
+    // turns отсортирован от новых к старым. У обсуждения может быть
+    // несколько ходов, поэтому исходный turnId не подходит.
+    const turns = async cursor => {
+      const page = await desktop.turns(threadId, cursor);
+      requireMatch(page.nextCursor === null || (typeof page.nextCursor === "string" &&
+        page.nextCursor.trim() && page.nextCursor !== cursor));
+      requireMatch(new Set(page.data.map(turn => turn.id)).size === page.data.length);
+      // Активный ход за более новым завершённым противоречит порядку
+      // истории. Из такой страницы нельзя заключать, что чат свободен.
+      requireMatch(page.data.slice(1).every(turn => ["completed", "failed", "interrupted"].includes(turn.status)));
+      return page;
+    };
+    for await (const turn of entries(turns, deadline)) {
+      requireMatch(typeof turn.id === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(turn.id));
+      if (turn.status === "inProgress" && turn.completedAt === null) return blocked("CODEX_BUSY");
+      requireMatch(turn.status === "completed" && Number.isSafeInteger(turn.completedAt) &&
+        turn.completedAt > 0 && performance.now() < deadline);
+      return { status: "READY", value: undefined };
+    }
+  } catch { /* Нет подтверждения, что обсуждение завершено. */ }
+  return unknown("CODEX_OBSERVATION");
 }
 
 async function history(adapter, threadId, request, evidence, deadline) {

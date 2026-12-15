@@ -40,6 +40,7 @@ const groupFields = {
   generation: positive, version: positive,
 };
 const linkFields = {
+  planning: optional(x => x === true),
   groupId: uuid, linkId: uuid, role: x => ["stage", "main"].includes(x), stage: optional(id),
   threadIntent: optional(x => ["discuss", "implement", "mixed", "desktop-current"].includes(x)),
   opening: optional(x => x && typeof x === "object" && !Array.isArray(x)),
@@ -86,6 +87,8 @@ function validate(journal) {
     }
     const group = groups.get(link.groupId);
     ensure(group && (link.role === "stage" ? group.mode === "split" && link.stage : !link.stage));
+    if (link.planning) ensure(group.mode === "single" && link.role === "main" &&
+      link.threadId && link.threadIntent === "desktop-current");
     if (link.state === "current") {
       ensure(group === latest.get(keyOf(group)));
       unique(JSON.stringify([link.groupId, link.stage]));
@@ -218,6 +221,24 @@ export function links(root, profileHash, binding = null) {
 
 function latestGroup(journal, scope, target) {
   return journal.groups.findLast(g => g.scope === scope && g.plan === target.plan && g.actor === target.actor);
+}
+
+// Стабильные идентификаторы уже сохранены в planning. При повторе после
+// сбоя распознаём исходную ссылку, не меняя ни её, ни историю поручений.
+export function attachPlanningChat(journal, scope, { plan, actor, threadId, groupId, linkId }) {
+  const group = journal.groups.find(g => g.groupId === groupId);
+  const link = journal.links.find(l => l.linkId === linkId);
+  if (group || link) {
+    if (group?.scope === scope && group.plan === plan && group.actor === actor && group.mode === "single" &&
+        link?.groupId === groupId && link.planning && link.role === "main" && link.state === "current" &&
+        link.threadId === threadId && link.threadIntent === "desktop-current") return;
+    conflict();
+  }
+  if (journal.groups.some(g => g.scope === scope && g.plan === plan) ||
+      journal.links.some(l => l.threadId?.toLowerCase() === threadId.toLowerCase())) conflict();
+  journal.groups.push({ groupId, scope, plan, actor, mode: "single", generation: 1, version: 1 });
+  journal.links.push({ groupId, linkId, threadId, role: "main", state: "current", planning: true,
+    threadIntent: "desktop-current", updatedAt: new Date().toISOString() });
 }
 
 // Резерв живёт в журнале, файловая блокировка не удерживается при вызове Desktop.

@@ -345,8 +345,8 @@ test("Установленный архив ведёт четыре плана E
   assert.equal(completed.length,4);
 });
 
-test("Установленный архив 0.14.0 содержит автономный конструктор и обе точки входа",()=>{
-  assert.equal(manifest.version,"0.14.0");
+test("Установленный архив 0.15.0 содержит автономный конструктор и обе точки входа",()=>{
+  assert.equal(manifest.version,"0.15.0");
   for(const path of ["skills/verify-change/SKILL.md","dist/application/verify-change.js","dist/application/verify-change.d.ts","ui/index.html","ui/app.js","ui/workspace.js","dist/application/workspace.mjs","dist/application/commit-series.js","dist/application/commit-series.d.ts","ui/style.css","dist/cli/ui.mjs","dist/cli/stages.mjs","dist/application/builder.mjs"])
     assert.ok(manifest.files.some(f=>f.path===path),path);
   const {run}=legacyProject("lightweight","local");
@@ -357,13 +357,18 @@ test("Установленный архив 0.14.0 содержит автоно
 test("Архив содержит интерфейс, модули и декларации Codex", () => {
   assert.ok(manifest.files.some(f => f.path === "ui/codex.js"), "ui/codex.js");
   const files = new Set(manifest.files.map(f => f.path));
+  for (const file of ["ui/planning.js","skills/planning/SKILL.md"]) assert.ok(files.has(file),file);
   for (const stem of [
+    "application/planning", "application/planning-input", "application/planning-access",
+    "application/planning-write", "application/planning-candidate", "application/planning-recovery",
+    "storage/planning-journal", "cli/planning",
     "application/codex", "application/codex-access", "application/codex-observe",
     "providers/codex-desktop", "providers/codex-rpc", "storage/codex-links", "cli/codex",
   ]) {
     for (const ext of ["mjs", "d.mts"]) assert.ok(files.has("dist/" + stem + "." + ext), stem + "." + ext);
   }
-  for (const ext of ["js", "d.ts"]) assert.ok(files.has("dist/application/codex-types." + ext));
+  for (const stem of ["codex-types","planning-types","draft-results"])
+    for (const ext of ["js", "d.ts"]) assert.ok(files.has("dist/application/" + stem + "." + ext),stem);
 });
 
 test("Установленный обычный UI работает без адаптера Codex", async t => {
@@ -385,6 +390,10 @@ test("Установленный обычный UI работает без ад�
   const session = await (await post("session", { key: hash.slice(1) })).json();
   assert.ok(session.token);
   assert.equal(session.codex, undefined);
+  const script=await fetch(origin+"/planning.js");
+  assert.equal(script.status,200);
+  assert.match(script.headers.get("content-type"),/^text\/javascript/);
+  assert.equal(await script.text(),readFileSync(join(bin,"../../ui/planning.js"),"utf8"));
   assert.equal((await post("overview", {}, session.token)).status, 200);
   const actors = async () => (await post("actorOptions", {}, session.token)).json();
   const selected = await actors();

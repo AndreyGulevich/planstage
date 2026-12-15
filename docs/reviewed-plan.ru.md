@@ -37,7 +37,7 @@ workflow:
   requireFinalAcceptance: true
 ```
 
-В переносимых схемах PlanStage 0.14.0 обычный `create` запишет в заголовок `schemaVersion: 4` и `strategy: { delivery: mr, target: main }`. Можно указать `--composition '{"strategy":{"delivery":"mr","target":"main"}}'` явно. Флаг `--base` выбирает исходную ссылку независимо от способа поставки.
+В переносимых схемах PlanStage 0.15.0 обычный `create` запишет в заголовок `schemaVersion: 4` и `strategy: { delivery: mr, target: main }`. Можно указать `--composition '{"strategy":{"delivery":"mr","target":"main"}}'` явно. Флаг `--base` выбирает исходную ссылку независимо от способа поставки.
 
 **Четыре процесса в одном проекте.** Оставьте GitLab и MR базовым вариантом и добавьте [блок planDelivery](plan-delivery.ru.md#включите-выбор-в-проекте) для трёх дополнительных вариантов. Сохранённая стратегия каждого плана должна соответствовать правилам проекта и доверенным ограничениям. Для старого каталога сначала выполните [перенос](migration.md#catalog-migration).
 

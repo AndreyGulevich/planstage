@@ -7,6 +7,7 @@ import type { StrategyInput } from "../core/strategy.js";
 import type { StageFiles } from "../core/diagnostics.js";
 import type { Composition } from "../core/composition.js";
 import type { Data } from "../schemas/registry.js";
+import type { PlanningOptions } from "./planning-types.js";
 
 export type ActorOptions = {actor?:string; evidence?:DeliveryOptions|string};
 type Query = ActorOptions & {plan:string};
@@ -22,7 +23,7 @@ export interface ManagedAssignment {
   plan:string;stage:string;actor:string;assignmentVersion:number;files:string[];localRevision:string;
   basis:number;stale:boolean;branch:string;head:string;target:{ref:string;sha:string};
 }
-type CheckWarning = {kind:CheckKind;reason:string};
+export type CheckWarning = {kind:CheckKind;reason:string};
 export type ManagedResult = Decision & Partial<Omit<Outcome,"status"|"reasons">> & {
   warnings?:CheckWarning[];
   owner?:number; ownership?:Composition["ownership"]; composition?:Composition;
@@ -36,9 +37,11 @@ type Preset={key:string;composition:Data};
 export interface Builder {
   catalog(): Promise<{presets:(Preset & {label:string;warnings:CheckWarning[]})[];schemas:string[];enterpriseSchemas:string[];types:string[];actors:string[];
     deliveryKinds:string[];scopes:string[];scope:string;schema:string;protocol:number;target:string;base:string;delivery:string;
-    registry:{state:string;action:string};defaults:Data;required:Data;maxParallel?:number}>;
+    registry:{state:string;action:string};defaults:Data;required:Data;maxParallel?:number;planning:PlanningOptions}>;
   sections(input:{schema:string;type:string}):import("../schemas/registry.js").Section[];
-  preview(input:Draft):Promise<ManagedResult & {text?:string;canCreate?:boolean;files?:Data[];restrictions?:string[]}>;
+  preview(input:Draft):Promise<ManagedResult & {
+    localRevision?:string;composition?:Composition;text?:string;canCreate?:boolean;files?:Data[];restrictions?:string[];
+  }>;
   create(input:Draft & Confirmation):Promise<ManagedResult>;
   previewPreset(input:Preset & {actor?:string}):Promise<ManagedResult & {preset?:Preset}>;
   savePreset(input:Preset & Confirmation & {actor?:string}):Promise<ManagedResult>;

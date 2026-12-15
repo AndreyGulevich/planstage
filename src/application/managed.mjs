@@ -1,5 +1,6 @@
 import {operations,runOperation} from "./operations.mjs";
 import {actorContext,actorEnvironment} from "./actor.mjs";
+import {planning} from "./planning.mjs";
 import {codex} from "./codex.mjs";
 import {workspace} from "./workspace.mjs";
 import {creationRestriction} from "./document.js";
@@ -426,7 +427,7 @@ export function connectApi(base) {
     transition:(key,action,o)=>mutation("transition",key,{...o,action},()=>api.transition(key,action,o)),
     complete:(key,o)=>mutation("complete",key,o,()=>api.complete(key,o)),
   };
-  return {...connected,codex:codex(base,connected),workspace:workspace(base,connected,(guards,selected)=>({
+  return {...connected,planning:planning(base,connected),codex:codex(base,connected),workspace:workspace(base,connected,(guards,selected)=>({
     available:service(base,guards,selected).available,
     legacy:plan=>selection(plan,{},true,guards),
   }))};

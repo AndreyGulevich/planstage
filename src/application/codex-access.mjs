@@ -45,6 +45,7 @@ async function scope(base,api,{plan:id,actor},history=false,actorSource="explici
   if (!history && ["completed","cancelled"].includes(plan.status)) return blocked("PLAN_CLOSED");
   const env=binding && actorEnvironment(environment(base),selected);
   const snap=env && await env.registry.read(env.project);
+  selected.guardActor();
   if (snap) {
     const kind=classifyPlan(snap,id,doc.path);
     if (snap.state.phase!=="active" || (plan.schemaVersion===2 ?
@@ -67,9 +68,9 @@ async function scope(base,api,{plan:id,actor},history=false,actorSource="explici
 }
 
 /** @returns {Promise<import("./codex-types.js").Result<Scope>>} */
-export async function historyAccess(base,api,plan,actor) {
+export async function historyAccess(base,api,plan,actor,actorSource="explicit") {
   try {
-    const result=await scope(base,api,{plan,actor},true);
+    const result=await scope(base,api,{plan,actor},true,actorSource);
     if (result.status!=="READY") return result;
     const {guard,binding}=result.value;
     await guard();

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {appendFileSync,readFileSync,existsSync} from "node:fs";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
+import {planningFixture} from "../helpers/planning.mjs";
+import {ready} from "../helpers/managed.mjs";
 import {legacyProject} from "../helpers/packed.mjs";
 import {createPlanStage,initProject} from "../../dist/index.js";
 
@@ -71,4 +73,33 @@ test("single-owner account change during create leaves no plan",async()=>{
   const changed=await api(42,{currentUser:async()=>({id:id++})}).create(input);
   assert.notEqual(changed.status,"READY");
   assert.equal(existsSync(join(root,preview.path)),false);
+});
+
+test("single-owner проверяет GitLab и при повторе записи через planning", async()=>{
+  const {root}=await fixture();
+  let id=42;
+  const provider={type:"gitlab",project,currentUser:async()=>({id})};
+  const {api,brief,desktop,candidate}=await planningFixture({root,provider});
+  const {planning}=api;
+  const {requestId,digest}=ready(await planning.preview(brief)).value;
+  ready(await planning.send({requestId,digest,acceptDesktopPermissions:true}));
+  desktop.match();
+  const schema="enterprise";
+  const sections=Object.fromEntries(api.builder.sections({schema,type:"feature"})
+    .filter(x=>x.id!=="passport").map(({id})=>[id,candidate.sections[id]??"Описание"]));
+  sections.checks="| CHECK-01 | Время | FR-01 | US-01 | ST-01 | Запланировано |\n\n- [ ] CHECK-01: Время\n- Статус — Запланировано";
+  sections.details="CHECK-01. Протокол ожидается.";
+  const data={constraints:brief.constraints,candidate:{...input,sections,
+    composition:{schema,strategy:{delivery:"mr",target:"next"}}}};
+  const view=ready(await planning.previewCandidate(requestId,data)).value;
+  assert.equal(view.canCreate,true,JSON.stringify(view.restrictions));
+  assert.deepEqual(view.composition.ownership,{mode:"single",owner:42});
+  const create=()=>planning.create(requestId,{...data,digest:view.digest});
+  const created=ready(await create()).value;
+  id=7;
+  assert.equal((await create()).status,"UNKNOWN");
+  assert.equal((await planning.reconcileCreation(requestId)).status,"UNKNOWN");
+  id=42;
+  assert.deepEqual(ready(await create()).value,created);
+  assert.equal(api.list().length,1);
 });

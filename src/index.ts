@@ -88,7 +88,9 @@ export type WriteOptions = ActorOptions & OperationOptions & { revision: string;
   { section: string; entity?: never; id?: never } | { entity: string; id?: string; section?: never }
 ) & ({ input: unknown; file?: never } | { file: string; input?: never });
 
+export { startUI } from "./cli/ui.mjs";
 export type * from "./application/codex-types.js";
+export type { Brief, Candidate, CandidateInput, CandidateView, CreatedPlan, Constraints, Material, Planning, PlanningCliCapabilities, FormPreview, PlanningView } from "./application/planning-types.js";
 export interface PlanStageOptions {
   desktop?: import("./application/codex-types.js").Desktop;
   root: string;
@@ -118,7 +120,8 @@ export function createPlanStage(options: PlanStageOptions) {
   const settings=resolveProject(storage.root,options.config,options.trusted).config;
   type Raw=typeof api;
   return connectApi({root:storage.root,storage,api,settings,provider:options.provider,verifyChecks:options.hooks?.verifyChecks,
-    desktop:options.desktop,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"create"|"write"|"migrate"|"complete"|"transition"|"next"|"verifiedNext"|"eligibility"|"context"|"verifiedContext"> & {
+    desktop:options.desktop,adapter:options.registry,trusted:structuredClone(options.trusted??{}),
+    overrides:structuredClone(options.config),check:storage.checkRules}) as unknown as Omit<Raw,"create"|"write"|"migrate"|"complete"|"transition"|"next"|"verifiedNext"|"eligibility"|"context"|"verifiedContext"> & {
       create(input:CreateOptions):ReturnType<Raw["create"]> | Promise<ManagedResult>;
       write(key:string,input:WriteOptions):ReturnType<Raw["write"]> | Promise<ManagedResult>;
       migrate(key:string,input:MigrationOptions & OperationOptions):
@@ -130,6 +133,7 @@ export function createPlanStage(options: PlanStageOptions) {
         Promise<Awaited<ReturnType<Raw["complete"]>> | ManagedResult>;
       workspace: ReturnType<typeof import("./application/workspace.mjs").workspace>;
       codex: import("./application/codex-types.js").Codex;
+      planning: import("./application/planning-types.js").Planning;
       managed: ManagedApi;
       builder: import("./application/managed-api.js").Builder;
       next(key:string,options?:ActorOptions):Promise<Selection>;

@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { environment, installedCheckCommand, rpc, trustedExecutable } from "./codex-rpc.mjs";
+import {
+  environment, installedCheckCommand, planningExecutable, probePlanningCli, rpc, trustedExecutable,
+} from "./codex-rpc.mjs";
 
 const exec = promisify(execFile);
 async function run(path, args, cwd, signal) {
@@ -20,6 +22,13 @@ async function run(path, args, cwd, signal) {
   return stdout.trim();
 }
 const app = "/Applications/ChatGPT.app";
+// Начальные ограничения thread/start не гарантируют права после открытия в Desktop.
+export function systemMatrix() {
+  return [
+    { cli: "0.177.4", desktop: "26.1209.41427", permissions: "desktop-current",
+      canOpen: true, canDiscuss: true, canImplement: true, canPlan: false },
+  ];
+}
 const system = {
   executable: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
   async inspect(signal) {
@@ -45,10 +54,7 @@ const system = {
   async open(url, signal) {
     await run("/usr/bin/open", [url], undefined, signal);
   },
-  // Начальные ограничения thread/start не гарантируют права после открытия в Desktop.
-  matrix: [
-    { cli: "0.177.4", desktop: "26.1209.41427", permissions: "desktop-current", canOpen: true, canDiscuss: true, canImplement: true },
-  ],
+  matrix: systemMatrix(),
 };
 
 function check(ok, code = "CODEX_PROTOCOL") {
@@ -137,6 +143,19 @@ function permissions(result, root, write) {
   );
 }
 
+// Проверяем доступность нашей установки в этой копии. Точный снимок и политику
+// сверяет planningAccess перед просмотром и каждым последующим действием.
+async function planningAvailable(root) {
+  try {
+    const path = planningExecutable(root, installedCheckCommand(root));
+    if (!path) return false;
+    const reply = await probePlanningCli(path, root);
+    return reply?.status === "READY" && reply.value?.protocol === 1 && reply.value.registryFormat === 3;
+  } catch {
+    return false;
+  }
+}
+
 /** @returns {import("../application/codex-types.js").Desktop} */
 export function desktop(root, installation = system) {
   root = realpathSync(root);
@@ -182,10 +201,12 @@ export function desktop(root, installation = system) {
       const reasons = canImplement && canDiscuss ? [] : ["CODEX_UNQUALIFIED"];
       active = { path, profileHash, canOpen, canDiscuss, canImplement };
       return { profileHash, canOpen, canDiscuss, canImplement, reasons,
+        canPlan: entry.canPlan === true && canImplement && canDiscuss &&
+          entry.permissions === "desktop-current" && await planningAvailable(root),
         ...(entry.permissions && { permissions: entry.permissions }) };
     } catch (error) {
       const reason = /^CODEX_[A-Z_]+$/.test(error.message) ? error.message : "CODEX_UNAVAILABLE";
-      return { profileHash: "", canOpen: false, canDiscuss: false, canImplement: false, reasons: [reason] };
+      return { profileHash: "", canOpen: false, canDiscuss: false, canImplement: false, canPlan: false, reasons: [reason] };
     }
   }
   async function connected(fn) {
@@ -265,6 +286,7 @@ export function desktop(root, installation = system) {
     });
   }
   return {
+    get planningCommand() { return installedCheckCommand(root); },
     get checkCommand() { return installedCheckCommand(root); },
     probe,
     create,

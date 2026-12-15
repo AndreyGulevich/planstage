@@ -49,8 +49,9 @@ async function api(action, input = {}) {
     body: JSON.stringify(input),
   });
   const result = await response.json();
+  if (!response.ok && action === "planningText") throw Object.assign(Error(), { code: result.code });
   if (!response.ok) throw Error(result.message || "Сессия недоступна. Запустите planstage ui заново.");
-  if (!action.startsWith("codex") && result.status && result.status !== "READY" && action !== "migration") {
+  if (!action.startsWith("codex") && !action.startsWith("planning") && result.status && result.status !== "READY" && action !== "migration") {
     const errors = result.diagnostics
       ?.map((d) => [d.entityId, d.message].filter(Boolean).join(" · "))
       .join("\n");
@@ -797,6 +798,7 @@ main.addEventListener("input", (e) => {
   }
 });
 const screens = workspace({ main, api, esc, button, title, icon, navigate, dialog, dlg });
+window.addEventListener("focus", () => screens.resume());
 let route = 0;
 async function navigate(next, id = "", refresh = false) {
   const turn = ++route;

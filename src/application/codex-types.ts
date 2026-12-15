@@ -60,6 +60,7 @@ export type Capabilities = {
   canOpen: boolean;
   canDiscuss: boolean;
   canImplement: boolean;
+  canPlan?: boolean;
   reasons: string[];
 };
 type Page<T> = { data: T[]; nextCursor: string | null };
@@ -76,6 +77,8 @@ type Item =
 export interface Desktop {
   /** Имя доверенной команды в PATH или путь к CLI этой установки. Поддерживает codex check REQUEST_ID --json с теми же адаптерами. */
   checkCommand?: string;
+  /** Доверенная команда в PATH либо локальный CLI этой установки с поддержкой planning. */
+  planningCommand?: string;
   probe(): Promise<Capabilities>;
   create(name: string, intent: Intent): Promise<Thread>;
   read(threadId: string): Promise<Thread>;
@@ -99,6 +102,7 @@ export type ChatGroup = {
     stage?: string;
     state: "current" | "history";
     canOpen: boolean;
+    planning?: true;
     requests: (View & { intent: Intent; stage?: string; revision: string })[];
   }[];
 };

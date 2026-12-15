@@ -126,3 +126,47 @@ test("установленный Desktop выбирает собственный
   process.env.PATH = cwd + ":" + process.env.PATH;
   assert.equal(adapter.checkCommand, undefined);
 });
+
+test("планирование включено только для испытанной пары", async (t) => {
+  const { desktop } = await import(join(temp, "node_modules/planstage/dist/providers/codex-desktop.mjs"));
+  const { project } = await import("../helpers/packed.mjs");
+  const { cwd } = project("strict", "local");
+  const previous = process.env.PATH;
+  t.after(() => { process.env.PATH = previous; });
+  process.env.PATH = join(temp, "node_modules/.bin") + ":" + previous;
+
+  async function check(fault, expected, options = {}) {
+    const fake = server(temp, options.cwd ?? cwd, fault);
+    Object.assign(fake.installation.matrix[0], {
+      canPlan: true, permissions: "desktop-current", ...options.entry,
+    });
+    if (fault === "missing") fake.installation.executable += ".missing";
+    const adapter = desktop(fake.root, fake.installation);
+    try {
+      const cap = await adapter.probe();
+      assert.equal(cap.canPlan, expected, fault);
+      if (fault === "cwd") {
+        await assert.rejects(adapter.create("Planning", "implement"), /CODEX_CWD/);
+        assert.equal(fake.calls().some(x => x.method === "thread/queue/add"), false);
+      }
+    } finally { adapter.close(); }
+  }
+  await check("qualified", true);
+  await check("disabled", false, {entry:{canPlan:false}});
+  await check("permissions", false, {entry:{permissions:undefined}});
+  await check("version", false);
+  await check("other-cli", false, {entry:{cli:"1.0.1"}});
+  await check("missing", false);
+  await check("profile", false);
+  await check("cwd", true);
+  await check("unbound", false, {cwd:emptyProject().cwd});
+  process.env.PATH = cwd;
+  await check("no-planstage", false);
+});
+
+test("в поставляемой матрице Desktop планирование отключено", async () => {
+  const { systemMatrix } = await import(join(temp, "node_modules/planstage/dist/providers/codex-desktop.mjs"));
+  const matrix = systemMatrix();
+  assert.ok(matrix.some(({ cli, desktop }) => cli === "0.177.4" && desktop === "26.1209.41427"));
+  for (const entry of matrix) assert.equal(entry.canPlan, false, entry.desktop);
+});

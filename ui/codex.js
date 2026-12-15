@@ -42,6 +42,7 @@ const labels = {
     "Нет подтверждения от Desktop. Обновите состояние.",
     "No confirmation from Desktop. Refresh the state.",
   ],
+  CODEX_BUSY: ["Дождитесь завершения обсуждения и освобождения очереди.", "Wait for the discussion and queue to finish."],
   CODEX_INTENT_UNCONFIRMED: [
     "Права текущего чата не подтверждены. Выберите новый чат.",
     "Current chat permissions unverified. Choose a new chat.",
@@ -81,14 +82,14 @@ const pending = (request) =>
 const last = (link) => link?.requests.at(-1);
 const result = (action, reason) => ({ action, labelKey: action, reason });
 
-export function actionFor({ status, compatible, request, owner, actor, eligible, stale, reason }) {
+export function actionFor({ status, compatible, request, planning, owner, actor, eligible, stale, reason }) {
   if (closed(status)) return result("history");
   if (pending(request)) return result("open");
   if (compatible === false) return result("setup");
   if (status === "verifying") return result("discuss");
   if (status === "blocked" || stale || eligible === false || (owner && actor && owner !== actor))
     return result("why", reason || (owner && owner !== actor ? "OCCUPIED" : "INPUT_CHANGED"));
-  return result(request ? "continue" : "start");
+  return result(request || planning ? "continue" : "start");
 }
 
 const escape = (value) =>
@@ -199,6 +200,7 @@ export function createCodexPanel({
       eligible: plan.invalid || missing ? false : eligible,
       compatible: capabilities && (plan.waiting ? capabilities.canDiscuss : capabilities.canImplement),
       request,
+      planning: link?.planning,
     });
     const key = [plan.id, stage].join("/");
     return `<div class="cx-actions">${details.length ? "<small>" + details.join(" / ") + "</small>" : ""}${button("row", name(model.action), key, "cx-main")}<button type="button" aria-label="${t("Меню Codex", "Codex menu")}" data-action="cx-menu" data-key="${escape(key)}">⋯</button></div>`;
@@ -265,13 +267,14 @@ export function createCodexPanel({
   }
   const linkFor = (s, stage) => s.links.find((l) => l.stage === (s.mode === "single" ? undefined : stage));
   function choice(s, stage) {
-    const r = last(linkFor(s, stage));
+    const link = linkFor(s, stage);
     const step = s.card.stages.find((a) => a.id === stage);
     const denial = s.report.denied.find((a) => a.plan === s.card.id && (!a.stage || a.stage === stage));
     return actionFor({
       status: s.status,
       actor: s.actor,
-      request: r,
+      request: last(link),
+      planning: link?.planning,
       owner: step?.owner,
       stale: step?.stale,
       compatible: capabilities.canImplement,
@@ -305,13 +308,15 @@ export function createCodexPanel({
       status: s.status,
       compatible: capabilities.canImplement || capabilities.canDiscuss,
       request: last(first),
+      planning: first?.planning,
       eligible: !s.unverified && !!s.available.length,
     });
     const menu = button("options", t("Меню Codex", "Codex menu"));
     const stages = s.card.stages.map((step) => {
       const c = choice(s, step.id);
       const label =
-        s.mode === "single" && c.action === "continue" && last(linkFor(s, step.id))?.stage !== step.id
+        s.mode === "single" && c.action === "continue" && last(linkFor(s, step.id)) &&
+          last(linkFor(s, step.id)).stage !== step.id
           ? t("Следующий этап в этом чате", "Next stage in this chat")
           : name(c.action);
       return (

@@ -1,15 +1,16 @@
 import { bundledSkill } from "../storage/setup.mjs";
 import { yaml } from "../schemas/registry.js";
 
-export const previousSkills = ["plan", "implement", "review", "revise", "complete"].map((key) => "planstage-" + key);
-export const skills = [...previousSkills, "planstage-verify-change"];
+export const originalSkills = ["plan", "implement", "review", "revise", "complete"].map((key) => "planstage-" + key);
+export const reviewedSkills = [...originalSkills, "planstage-verify-change"];
+export const skills = [...reviewedSkills, "planstage-planning"];
 
 // Проверка обнаружения файлов не подтверждает запуск модели или работу других версий.
 function adapter(id: string, directory: string, discoveryVersions: string[] = []) {
   return { id, directory, format: 1, discoveryVersions };
 }
 export const adapters = [
-  adapter("codex", ".agents/skills", ["0.174.0"]),
+  adapter("codex", ".agents/skills", ["0.177.4"]),
   adapter("claude", ".claude/skills"),
   adapter("cursor", ".cursor/skills"),
   adapter("copilot", ".github/skills"),

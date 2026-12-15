@@ -6,7 +6,7 @@ import { readManifest } from "../application/update.js";
 import { revision } from "../markdown/entities.mjs";
 import { read } from "../storage/transactions.mjs";
 import { apply, missing } from "../storage/setup.mjs";
-import { adapters, selectAgents, previousSkills, skills, templates } from "./adapters.js";
+import { adapters, selectAgents, originalSkills, reviewedSkills, skills, templates } from "./adapters.js";
 
 export interface AgentOptions {
   agents?: string[];
@@ -52,7 +52,9 @@ export function agentSkills(root: string, action: "install" | "update", options:
     if (raw === null && action === "update") throw Error("Сначала выполните planstage agent install --agents " + id);
     const installed = raw === null ? undefined : readManifest(raw, manifest, id);
     const hashes = installed?.hashes ?? {};
-    const expected = installed?.version === version || installed?.version === "0.12.1" || installed?.version === "0.12.0" ? skills : previousSkills;
+    const expected = installed?.version === version ? skills
+      : installed && ["0.12.0", "0.12.1", "0.13.0", "0.13.1", "0.14.0"].includes(installed.version) ? reviewedSkills
+      : originalSkills;
     if (installed && (Object.keys(hashes).length !== expected.length || expected.some((s) => !Object.hasOwn(hashes, s))))
       throw Error("Проверьте список навыков в " + manifest);
     const next: Record<string, string> = {};

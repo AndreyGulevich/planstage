@@ -758,3 +758,22 @@ test("Просмотр Codex с другим или отсутствующим �
     p.dispose();
   }
 });
+
+test("главная ссылка planning без поручений продолжает чат",async()=>{
+  const link={linkId:"existing",role:"main",state:"current",canOpen:true,planning:true,requests:[]};
+  const p=createCodexPanel({
+    translate:ru=>ru,
+    api:async action=>action==="codexCapabilities"
+      ? ready({canOpen:true,canImplement:true,canDiscuss:true})
+      : ready([{mode:"single",generation:1,links:[link]}]),
+  });
+  let html,stages;
+  const card={...model.card,stages:[{id:"ST-01",status:"Pending"}]};
+  const report={...model.report,available:[{plan:"A",stage:"ST-01"}]};
+  await p.render({...model,card,report},(body,rows)=>{html=body;stages=rows;});
+  assert.match(html,/Продолжить в Codex/);
+  assert.match(html,/Главный чат/);
+  assert.match(stages[0],/Продолжить в Codex/);
+  assert.match(p.row(card,"ST-01",true,"alice"),/Продолжить в Codex/);
+  p.dispose();
+});

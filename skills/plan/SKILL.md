@@ -1,9 +1,11 @@
 ---
 name: planstage-plan
-description: Use when a feature needs a new PlanStage plan or an existing proposal might already cover it.
+description: Use when a feature needs a new PlanStage plan or an existing proposal might already cover it. For a bound Desktop planning request use planstage-planning.
 ---
 
 # Plan one change
+
+In a dedicated Desktop chat with a bound planning request, follow `planstage-planning`. Reuse only the search, analysis and composition guidance here. Skip setup, creation, publication and recovery instructions below.
 
 Work from the project root. Follow its planning rules. Use the project's installed PlanStage executable in place of `planstage` if needed.
 

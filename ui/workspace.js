@@ -1,3 +1,5 @@
+import { planningForm } from "./planning.js";
+
 const messages = {
   INPUT_CHANGED: ["Условия допуска изменились. Повторите проверку.", "Eligibility changed. Check again."],
   LOCAL_V2: ["Локальные планы v2 без реестра", "Local v2 plans without a registry"],
@@ -86,7 +88,9 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
                 code,
         );
   const retry = () => button("reload", t("Обновить", "Refresh"));
-  const create = () => button("page", t("Создать план", "New plan"), 0, "primary", "plus");
+  const create = () =>
+    button("page", t("Создать план", "New plan"), 0, "", "edit") +
+    button("add-plan", t("Добавить план", "Add plan"), "", "primary", "plus");
   const empty = () => '<p class="ws-empty">' + t("Нет результатов", "No results") + "</p>";
   const groups = () => [
     ["active", t("В работе", "In progress"), "layers"],
@@ -126,7 +130,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
   function navigation(page) {
     actorHeader();
     document.documentElement.lang = en ? "en" : "ru";
-    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.14.0";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.15.0";
     document.querySelector("nav").innerHTML = [
       [3, t("Обзор", "Overview"), "layers"],
       [4, t("Планы", "Plans"), "file"],
@@ -579,6 +583,10 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       results();
     }
   });
+  let planning, returning = false;
+  function refreshPlans() {
+    if (!selected && [3, 4].includes(current)) return show(current, "", true);
+  }
   async function action(op, key) {
     if (codex && op.startsWith("cx-")) {
       const selection =
@@ -595,6 +603,24 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       return true;
     }
     switch (op) {
+      case "add-plan":
+        planning?.dispose();
+        planning = planningForm({
+          api, t, dialog: dlg, desktop: !!codex,
+          onActor(next) {
+            if (identity?.source !== next.source || actor !== (next.actor ?? "")) {
+              identity = next;
+              actor = next.actor ?? "";
+              report = intent = origin = null;
+              codex?.setActor(actor);
+              actorHeader();
+            }
+          },
+          onSent() { returning = true; },
+          onCreated: refreshPlans,
+        });
+        await planning.open();
+        break;
       case "executor":
         chooseActor();
         break;
@@ -681,11 +707,15 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       });
       codex.probe();
     },
+    resume() {
+      if (returning && (!dlg.open || dlg.className === "planning")) return refreshPlans();
+    },
     navigation,
     showActor,
     show,
     action,
     leave() {
+      planning?.dispose();
       codex?.dispose();
       intent = null;
       serial++;

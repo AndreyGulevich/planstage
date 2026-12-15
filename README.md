@@ -34,7 +34,11 @@ Overview, Plans and My work support English and Russian. The builder, catalog an
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-**Optional Codex Desktop pilot in 0.14.0.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
+**Optional Codex Desktop pilot in 0.15.0.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
+
+**Planning in a separate chat.** The system adapter keeps `canPlan: false`. In a live trial, the bundled CLI could not confirm that the planning chat was idle. In **Add plan**, you can copy a prompt without a creation command or use the manual builder. Installing the package leaves Desktop, project skills and Superpowers unchanged.
+
+A compatible adapter needs an active format 3 registry, a named branch with HEAD, the same worktree and CLI, the `planstage-planning` skill and Superpowers. Review the materials and approve the design and the exact plan separately. An independent reviewer checks the preview before creation. A request lasts 24 hours. After a lost response use `planstage planning status REQUEST_ID --json`, then `planning reconcile REQUEST_ID --json` with the original client setup. Use `planning cancel REQUEST_ID --json` before writing starts. Continuing in that chat requires a separate decision. Back up the worktree journals first. After the first planning link, versions 0.13.0 through 0.14.0 cannot read the entire Codex journal.
 
 **Even discussions can run with full access to files outside the project and to the network.** Desktop applies its current permissions when it processes the message. PlanStage cannot verify or change them. Review the executor, assignment and full text, then explicitly accept these permissions for each send or continuation. If the installation is incompatible, you can still copy an authorized discussion preview. Restart without `--codex` to disable the integration. Stop pending tasks in Desktop itself. See `docs/codex-desktop.ru.md` in the matching source checkout for recovery instructions.
 
@@ -91,10 +95,10 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-To install PlanStage 0.14.0 from npm, run these commands from your Git project root.
+Use the [local 0.15.0 archive](#install-from-an-archive) for this candidate. Once your npm registry provides the exact release, you can install it from your Git project root.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.14.0
+npm install --ignore-scripts --save-dev --save-exact planstage@0.15.0
 npx --offline planstage --version
 ```
 
@@ -115,18 +119,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.14.0.tgz"
+ARCHIVE="$PWD/planstage-0.15.0.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.14.0.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.15.0.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.14.0.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.15.0.tgz
 ./node_modules/.bin/planstage --version
 ```
 
@@ -293,6 +297,7 @@ If a later link update changed the closed plan, use `receipt ID --revision SHA25
 For a local installation, preview optional agent skills with `npx --offline planstage agent install --agents codex --dry-run --json`.
 Review the listed paths and resolve any conflicts. Replace SHA256 with the latest preview’s `revision` and run
 `npx --offline planstage agent install --agents codex --revision SHA256 --json`.
+The bundled Codex CLI 0.177.4 listed all seven skills via `skills/list`. Only six were checked on 0.174.0. Discovery alone does not establish model behavior or enable Desktop planning.
 
 GitHub and GitLab checks require trusted provider settings. The repository includes CI examples and read-only prototypes for MCP, schema catalogs and OpenSpec comparisons.
 

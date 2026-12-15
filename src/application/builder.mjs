@@ -1,20 +1,110 @@
 import { creationOwner } from "./owner.mjs";
+import { readdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { runOperation } from "./operations.mjs";
 import { actorContext, actorEnvironment } from "./actor.mjs";
 import { installation, refusal } from "./installation.js";
 import { creationRestriction } from "./document.js";
-import { strategyKeys } from "../core/strategy.js";
+import { deliveryKind, deliveryKinds, mergeKinds, strategyKeys } from "../core/strategy.js";
+import { compose } from "../config/composition.js";
+import { resolveProject } from "../config/resolve.js";
+import { safe, stat } from "../config/roots.mjs";
 import { normalizePaths } from "../core/admission.js";
 import { captureChanges, lockedAsync } from "../storage/managed-files.js";
 import { position } from "../storage/transactions.mjs";
 import { readBinding } from "../storage/git-registry.js";
 import { checkCreateHead, externalRefusal, environment, hash, mutate, success, blocked, unknown } from "./enroll.mjs";
-import { listSchemas, validId, record } from "../schemas/registry.js";
+import { listSchemas, validId, record, ProfileError } from "../schemas/registry.js";
 import { resolveType } from "../schemas/types.js";
 import { loadSchema } from "../schemas/registry.js";
 import { profileFiles } from "../storage/profiles.mjs";
 import { activeDraft } from "./enroll.mjs";
 import { writeManaged } from "./managed-write.mjs";
+
+const builtinTypes = ["feature", "bugfix", "migration", "refactoring", "research"];
+const executionModes = ["sequential", "parallel"];
+
+function ifAllowed(resolve) {
+  try { return resolve(); }
+  catch (error) {
+    if (!(error instanceof ProfileError)) throw error;
+  }
+}
+
+function planningProfile(base, schema, files, localTypes, target) {
+  const { config, profile } = resolveProject(base.root, base.overrides, base.trusted, files, schema, 4);
+  const settings = config.composition ?? {};
+  const required = {
+    ...(settings.required?.review && { review: settings.required.review }),
+    ...(settings.required?.acceptance && { acceptance: settings.required.acceptance }),
+  };
+  const types = (settings.allowed?.types ?? [...builtinTypes, ...localTypes]).filter(type => {
+    if (profile.family === "enterprise" && type !== "feature") return false;
+    try {
+      resolveType(profile, type, files);
+      return true;
+    } catch { return false; }
+  });
+  const modes = settings.allowed?.execution ?? executionModes;
+  const selectors = { schemaVersion: 4, schema, ...required, type: types[0],
+    execution: { mode: modes[0], maxParallel: 1 } };
+  const resolve = fields => ifAllowed(() => compose(config, base.trusted, fields));
+  const epic = target === "planstage-catalog" || target.startsWith("planstage-catalog/")
+    ? "planstage-catalog-other" : "planstage-catalog";
+  const configured = settings.defaults ?? {};
+  let firstStrategy;
+  const epicMergeByKind = {};
+  const allowedDeliveries = [];
+  for (const kind of deliveryKinds) {
+    const [scope, delivery] = kind.split("-");
+    const choices = scope === "epic" ? mergeKinds : [undefined];
+    for (const epicMerge of choices) {
+      const input = { delivery, target, ...(epicMerge && { epic, epicMerge }) };
+      const strategy = resolve({ ...selectors, strategy: input })?.strategy;
+      if (!strategy || deliveryKind(strategy) !== kind) continue;
+      firstStrategy ??= strategy;
+      if (!allowedDeliveries.includes(kind)) allowedDeliveries.push(kind);
+      if (epicMerge) (epicMergeByKind[kind] ??= []).push(epicMerge);
+    }
+  }
+  const defaults = {};
+  const strategy = resolve(selectors)?.strategy;
+  if (strategy) defaults.strategy = strategy;
+  const defaultType = configured.type ?? "feature";
+  if (types.includes(defaultType)) defaults.type = defaultType;
+  const mode = configured.execution?.mode ?? "sequential";
+  const resolved = resolve({
+    ...selectors, strategy: strategy ?? firstStrategy ?? {},
+    ...(modes.includes(mode) && { execution: {} }),
+  });
+  defaults.execution = modes.includes(mode) ? resolved?.execution ?? {} : {};
+  defaults.review = resolved?.review ?? { plan: "optional", stage: "optional", independent: false, ...configured.review, ...required.review };
+  defaults.acceptance = resolved?.acceptance ?? { automated: "optional", manual: "optional", ...configured.acceptance, ...required.acceptance };
+  return {
+    issueSection: profile.family === "enterprise" ? "passport" : "goal",
+    types, executionModes: modes, maxParallel: settings.maxParallel,
+    deliveryKinds: allowedDeliveries, epicMergeByKind, defaults, required,
+  };
+}
+
+function planningTypes(files, root) {
+  try {
+    const folder = safe(root, dirname(dirname(files.type("feature"))));
+    return (stat(folder)?.isDirectory() ? readdirSync(folder) : [])
+      .filter(id => validId(id) && !builtinTypes.includes(id));
+  } catch { return []; }
+}
+
+function planningCatalog(base, schemas, target) {
+  const files = profileFiles(base.root);
+  const typeNames = planningTypes(files, base.root);
+  const profiles = {};
+  for (const schema of schemas) {
+    const profile = ifAllowed(() => planningProfile(base, schema, files, typeNames, target));
+    if (profile) profiles[schema] = profile;
+  }
+  return { target, profiles };
+}
 
 const names = [
   ["team-feature", "Командная разработка", "feature", "standard", "pr", true],
@@ -176,6 +266,7 @@ async function prepare(base, env, snap, input, lock, preview, selected) {
     return success({
       id,
       path,
+      localRevision,
       text,
       warnings,
       digest,
@@ -240,6 +331,23 @@ async function save(base, input, preview, selected) {
     },
   );
 }
+async function createDraft(base,input,selected,guards) {
+  if (!input.digest || input.dryRun) return blocked("PREVIEW_REQUIRED");
+  const env = {...actorEnvironment(environment(base),selected),generateOperationId:input.operationId===undefined};
+  return runOperation(env,"builderCreate",input,command =>
+    writeManaged(env,"builderCreate",command,(snap,lock) =>
+      prepare(base,env,snap,command,lock,false,selected),guards));
+}
+
+/**
+ * @param {ReturnType<typeof actorContext>} selected
+ * @param {import("./planning-types.js").PlanningWriteGuards} guards
+ * @returns {Promise<import("./managed-api.js").ManagedResult>}
+ */
+export async function createPlanningDraft(base,input,selected,guards) {
+  return createDraft(base,input,selected,guards);
+}
+
 export function builder(base) {
   const { root, settings, storage } = base;
   const connection = () => (readBinding(root) ? environment(base) : null);
@@ -299,6 +407,7 @@ export function builder(base) {
           return false;
         }
       });
+      const target = settings.git.target.replace(/^refs\/heads\//, "");
       return structuredClone({
         presets: presets(snap, settings)
           .filter(p => schemas.includes(p.composition.schema ?? settings.schema))
@@ -307,18 +416,13 @@ export function builder(base) {
         enterpriseSchemas,
         deliveryKinds: settings.planDelivery?.allowed ?? ["direct-" + (settings.workflow?.delivery ?? "mr")],
         schemas,
-        types: settings.composition?.allowed?.types ?? [
-          "feature",
-          "bugfix",
-          "migration",
-          "refactoring",
-          "research",
-        ],
+        types: settings.composition?.allowed?.types ?? builtinTypes,
         scopes: [...storage.owners.keys()],
         base: storage.base,
         scope: storage.scope,
         defaults: settings.composition?.defaults ?? {},
-        target: settings.git.target.replace(/^refs\/heads\//, ""),
+        target,
+        planning: planningCatalog(base, schemas, target),
         delivery: settings.workflow?.delivery ?? "mr",
         schema: settings.schema,
         protocol: snap?.protocol ?? 0,
@@ -338,14 +442,7 @@ export function builder(base) {
         prepare(base, env, env && (await env.registry.read(env.project)), input, lock, true, selected),
       );
     }),
-    create: safe((input, selected) => {
-      if (!input.digest || input.dryRun) return blocked("PREVIEW_REQUIRED");
-      const env = actorEnvironment(environment(base),selected);
-      return runOperation(env, "builderCreate", input, command =>
-        writeManaged(env, "builderCreate", command, (snap, lock) =>
-          prepare(base, env, snap, command, lock, false, selected),
-        ));
-    }),
+    create: safe((input, selected) => createDraft(base,input,selected)),
     previewPreset: safe((input, selected) => save(base, input, true, selected)),
     savePreset: safe((input, selected) => runOperation(actorEnvironment(environment(base),selected),
       "savePreset", input, command => save(base, command, false, selected))),

@@ -21,6 +21,22 @@ const draft = await api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:tru
   writeFileSync(join(cwd, "client.mjs"), client);
   execFileSync(process.execPath, ["client.mjs"], { cwd });
   writeFileSync(join(cwd, "client.mts"), client + `
+import {startUI,type Planning,type CandidateInput,type Brief} from "planstage";
+const planning:Planning=api.planning;
+const planFromChat=async (brief:Brief,input:CandidateInput)=>{
+  const consent=await planning.preview(brief);
+  if(consent.status!=="READY") return;
+  const {requestId,digest}=consent.value;
+  // @ts-expect-error Desktop permissions must be accepted explicitly
+  await planning.send({requestId,digest});
+  await planning.send({requestId,digest,acceptDesktopPermissions:true});
+  const result=await planning.previewCandidate(requestId,input);
+  if(result.status==="READY" && result.value.state==="candidate" && result.value.canCreate){
+    // @ts-expect-error writing requires a candidate digest
+    await planning.create(requestId,input);
+    return planning.create(requestId,{...input,digest:result.value.digest});
+  }
+};
 import type { PlanGraph, CatalogEvidence, PlanStrategy, DeliveryOptions, EpicResult } from "planstage";
 import {migrateDelivery,verifyDeliveryBoundary,type CatalogPlan,type MigrationReport} from "planstage";
 const direct: PlanStrategy={delivery:"mr",target:"next"};
@@ -100,6 +116,8 @@ api.validate("timer", {mode:"stage"});
 
 import assert from "node:assert/strict";
 import { ready } from "../helpers/managed.mjs";
+import { installed } from "../helpers/scenario.mjs";
+import { planningFixture } from "../helpers/planning.mjs";
 import { sections } from "../helpers/sections.mjs";
 
 test("Верхний уровень API сохраняет операцию, исполнителя и редакцию", async () => {
@@ -133,4 +151,108 @@ test("Верхний уровень API сохраняет операцию, и�
     assert.deepEqual(out.reasons,[operationId==="move" ? "MANAGED_ONLY" : "ACTIVE_ASSIGNMENTS"]);
   }
   assert.equal(api.locate(plan).revision,changed.localRevision);
+});
+
+async function installedPlanning(schema="strict") {
+  const {createPlanStage}=await installed();
+  const f=await planningFixture({external:true});
+  const restart=()=>createPlanStage({root:f.root,...f.options});
+  const api=restart(), {planning}=api;
+  await api.workspace.selectActor("alice");
+  f.respond(ready(await planning.cliCapabilities()));
+  const {requestId,digest}=ready(await planning.preview(f.brief)).value;
+  ready(await planning.send({requestId,digest,acceptDesktopPermissions:true}));
+  f.desktop.match();
+  const data=Object.fromEntries(api.builder.sections({schema,type:"feature"})
+    .filter(x=>x.id!=="passport").map(({id})=>[id,f.candidate.sections[id]??"Описание"]));
+  if (schema==="enterprise") {
+    data.checks="| CHECK-01 | Время | FR-01 | US-01 | ST-01 | Запланировано |\n\n- [ ] CHECK-01: Время\n- Статус — Запланировано";
+    data.details="CHECK-01. Протокол ожидается.";
+  }
+  const candidate={...f.candidate,sections:data,composition:{schema,strategy:{delivery:"commit",target:"main"}}};
+  const input={constraints:f.brief.constraints,candidate};
+  const preview=async(patch={})=>ready(await planning.previewCandidate(requestId,
+    {...input,candidate:{...candidate,sections:{...data,...patch}}})).value;
+  const create=async()=>{
+    const view=await preview();
+    assert.equal(view.canCreate,true,JSON.stringify(view));
+    return planning.create(requestId,{...input,digest:view.digest});
+  };
+  return {...f,api,restart,requestId,preview,create};
+}
+
+for (const schema of ["strict","enterprise"])
+test("Установленный пакет сохраняет связь с задачей в "+schema,async()=>{
+  const f=await installedPlanning(schema);
+  if(schema==="strict") {
+    const complete=sections(1,f.git("rev-parse","HEAD"));
+    for(const [key,reason] of [["stages","STAGE_RESULT"],["checks","CHECK_RESULT"]]) {
+      const view=await f.preview({[key]:complete[key]});
+      assert.equal(view.canCreate,false);
+      assert.ok(view.restrictions.includes(reason));
+      assert.ok(!("digest" in view));
+    }
+    assert.deepEqual(ready(await f.api.managed.operations()).operations,[]);
+  }
+  const {id:plan,revision,linked}=ready(await f.create()).value;
+  assert.equal(linked,true);
+  const api=f.restart();
+  const saved=api.locate(plan);
+  assert.equal(saved.revision,revision);
+  const parsed=api.resolveDocument(saved.text).parsed.plan;
+  assert.equal(parsed.schema,schema);
+  if(schema==="enterprise") assert.ok(parsed.sections.passport.split("\n").includes("- **Связано:** TEST-1"));
+  else assert.equal(parsed.sections.goal,"Связь — TEST-1\n\nПауза");
+  if(schema==="strict") {
+    ready(await api.managed.publishBasis({plan,revision}));
+    const target={plan,stage:"ST-01",intent:"implement",mode:"single"};
+    assert.deepEqual((await api.codex.preview(target)).reasons,["CODEX_BUSY"]);
+    assert.deepEqual(ready(await api.managed.assignments({})).assignments,[]);
+    Object.assign(f.desktop.history[0],{status:"completed",completedAt:Date.now()});
+    const {requestId,digest}=ready(await api.codex.preview(target)).value;
+    f.desktop.read=async id=>({id,cwd:f.root,status:{type:"active"}});
+    assert.equal((await api.codex.send({requestId,digest,acceptDesktopPermissions:true})).status,"BLOCKED");
+    assert.deepEqual(ready(await api.managed.assignments({})).assignments,[]);
+    assert.deepEqual(f.desktop.calls,["create","open","enqueue"]);
+  }
+});
+
+test("Установленный пакет восстанавливает запись после смены выбора при закрытии",async()=>{
+  const f=await installedPlanning();
+  const apply=f.registry.apply.bind(f.registry);
+  let closed;
+  f.registry.apply=async op=>{
+    const outcome=await apply(op);
+    if(op.kind==="builderCreate") {
+      closed=op;
+      await f.api.workspace.selectActor("bob");
+    }
+    return outcome;
+  };
+  assert.equal((await f.create()).status,"UNKNOWN");
+  assert.ok(closed);
+  const snapshot=await f.registry.read("repo");
+  assert.equal(snapshot.operations[closed.id].applied,true);
+  assert.notEqual((await f.restart().planning.reconcileCreation(f.requestId)).status,"READY");
+  await f.api.workspace.selectActor("alice");
+  const api=f.restart();
+  assert.equal(ready(await api.planning.reconcileCreation(f.requestId)).value.linked,true);
+  assert.deepEqual(await f.registry.read("repo"),snapshot);
+  assert.equal(api.list().length,1);
+});
+
+test("Установленный пакет исключает позднюю регистрацию после сверки",async()=>{
+  const f=await installedPlanning();
+  const apply=f.registry.apply.bind(f.registry);
+  let delayed;
+  f.registry.apply=async op=>{delayed=op; throw Error("timeout");};
+  assert.equal((await f.create()).status,"UNKNOWN");
+  assert.equal(delayed.kind,"open");
+  f.registry.apply=apply;
+  const api=f.restart();
+  const out=ready(await api.planning.reconcileCreation(f.requestId)).value;
+  assert.equal(out.reason,"NOT_APPLIED");
+  assert.deepEqual((await apply(delayed)).reasons,["VERSION_CONFLICT"]);
+  assert.deepEqual(api.list(),[]);
+  assert.deepEqual((await f.registry.read("repo")).state.open,{});
 });

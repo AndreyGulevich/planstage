@@ -5,7 +5,7 @@ import { marker } from "../markdown/render.js";
 import { blocked, conflict, hash, opId, pending, success, unknown } from "./enroll.mjs";
 import { checkOwner } from "./owner.mjs";
 import { recheck } from "./check-evidence.js";
-import { checkInputs, finish, inputState, registered, replay } from "./recover.mjs";
+import { checkInputs, finish, inputState, planningRefusal, registered, replay } from "./recover.mjs";
 export { recover } from "./recover.mjs";
 
 // При восстановлении документ может состоять из частей двух редакций.
@@ -35,7 +35,7 @@ function inputs(env,ready,evidence,kind) {
   return {...context,digest:inputState(env,context)};
 }
 
-async function start(env, lock, kind, input, prepare) {
+async function start(env, lock, kind, input, prepare, guards) {
   const {project,registry} = env;
   const {operationId:id,actor,assignmentVersion,revision:sourceRevision,dryRun} = input;
   const inputDigest = hash({kind,input});
@@ -43,6 +43,13 @@ async function start(env, lock, kind, input, prepare) {
     const snapshot = await registry.read(project);
     const {state,version,scope} = snapshot;
     const saved = !dryRun && (snapshot.operations[id] ?? state.imported?.[id]);
+    if (saved && (guards || saved.operationId!==id)) return unknown("WRITE_UNCERTAIN");
+    // Новое ручное создание со свежим UUID не зависит от журнала planning.
+    // Явный ID может принадлежать попытке ещё до регистрации в реестре.
+    if (!dryRun && !guards && (saved || kind==="builderCreate" && !env.generateOperationId)) {
+      const denied=planningRefusal(lock,id);
+      if (denied) return denied;
+    }
     if (saved?.ownership) {
       const current=await checkOwner(env,saved.ownership);
       if (current.status!=="READY") return current;
@@ -84,6 +91,7 @@ async function start(env, lock, kind, input, prepare) {
     const changed = change.files.some(f => f.before !== f.after);
     if (dryRun)
       return success({...result,operationId:id,scope,version,assignmentVersion,localRevision,changed});
+    if (!changed && guards) return unknown("WRITE_UNCERTAIN");
     if (!changed) {
       const receipt={...result,assignmentVersion,localRevision,changed,plan,stage,actor,worktree:op.worktree,applied:false};
       const out=await registry.apply({project,id,kind,inputDigest,expectedVersion:version,payload:{state,result:receipt}},env.guard);
@@ -95,10 +103,24 @@ async function start(env, lock, kind, input, prepare) {
     state.open[id] = op;
     // У одной команды собственные ID регистрации и закрытия. Даже при
     // совпадении входа две копии не смогут разделить одну регистрацию.
-    const out = await registry.apply({project,id:"open:"+hash(id),kind:"open",
-      inputDigest:hash(op),expectedVersion:version,payload:{state}},env.guard);
+    const registration = {id:"open:"+hash(id),expectedVersion:version};
+    const writing = guards && {...guards.attempt,registration};
+    const guardClosing = guards && (()=>guards.guardClosing(writing));
+    if (guards) await guards.guardWriting(guards.attempt,"beforeRegister");
+    const out = await registry.apply({project,...registration,kind:"open",
+      inputDigest:hash(op),payload:{state}},()=>{
+      env.guard();
+      guards?.beforeApply(writing);
+    });
+    if (guards) env.guard();
     if (conflict(out)) continue;
     if (out.status !== "READY") return out;
+    if (guards) {
+      const snap = await registry.read(project);
+      env.guard();
+      const opened = snap.state.open[id];
+      if (!opened || hash(opened)!==hash(op)) return unknown("RESERVATION_CHANGED");
+    }
     // Во время условной записи источники могли измениться. Снять резерв
     // можно лишь при неизменных исходных файлах и отсутствии журнала.
     if (op.checks || op.ownership) {
@@ -113,19 +135,21 @@ async function start(env, lock, kind, input, prepare) {
           if (journalText(lock)!==null) throw Error("JOURNAL_CHANGED");
           env.guard();
         },tx.before);
-        return finish(env,op,untouched,false,current);
+        return finish(env,op,untouched,false,current,guardClosing);
       }
     }
+    if (guards) await guards.guardWriting(writing,"beforeCommit");
     tx.commit();
-    return finish(env,op,tx,true);
+    return finish(env,op,tx,true,undefined,guardClosing);
   }
   return unknown("BUSY");
 }
 
-export async function writeManaged(env,kind,input,prepare) {
+/** @param {import("./planning-types.js").PlanningWriteGuards} [guards] */
+export async function writeManaged(env,kind,input,prepare,guards=undefined) {
   if (!input.dryRun && !opId(input.operationId)) return blocked("OPERATION_ID");
   try {
-    return await lockedAsync(env.root,lock => start(env,lock,kind,input,prepare));
+    return await lockedAsync(env.root,lock => start(env,lock,kind,input,prepare,guards));
   } catch (error) {
     return error.code === "WORKTREE_BUSY" ? blocked("WORKTREE_BUSY") : unknown("WRITE_UNCERTAIN");
   }

@@ -171,10 +171,14 @@ export async function lockedAsync(root, work) {
 
 export function getWorktreeId(lock) {
   lock.check();
-  const root = stat(lock.root);
-  const dir = stat(dirname(lock.journal));
+  return worktreeId(lock.root, dirname(lock.journal));
+}
+
+export function worktreeId(directory, gitDir) {
+  const root = stat(directory);
+  const dir = stat(gitDir);
   return createHash("sha256").update(JSON.stringify([
-    lock.root, root.dev, root.ino, dirname(lock.journal), dir.dev, dir.ino,
+    directory, root.dev, root.ino, gitDir, dir.dev, dir.ino,
   ])).digest("hex");
 }
 

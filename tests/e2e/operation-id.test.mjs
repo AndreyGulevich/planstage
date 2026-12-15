@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { recover } from "../../dist/application/managed-write.mjs";
+import { edit, fixture } from "../helpers/managed-write.mjs";
 import { coordination } from "../helpers/coordination.mjs";
 import { draft, ready } from "../helpers/managed.mjs";
 import { sections } from "../helpers/sections.mjs";
@@ -174,3 +177,43 @@ test("Обрыв или повреждение одного намерения �
   unlinkSync(join(root,".git","planstage-"+slot+".registered"));
   await partial();
 });
+
+test("новое ручное создание не требует чтения повреждённого журнала planning", async () => {
+  const {root,api}=await coordination();
+  writeFileSync(join(root,".git/planstage-planning.registered"),"damaged",{mode:0o600});
+  const preview=ready(await api.builder.preview(input));
+  const result=ready(await api.builder.create({...input,digest:preview.digest}));
+  assert.equal(result.id,preview.id);
+  assert.equal(api.locate(result.id).text,preview.text);
+});
+
+for (const trace of ["none","directory","marker"]) {
+  test("восстановление UUID без привязки проверяет следы planning · "+trace,async()=>{
+    const {root,registry,write,env,journal,read}=await fixture("local");
+    const command={...edit,operationId:randomUUID()};
+    const apply=registry.apply.bind(registry);
+    registry.apply=async op=>{
+      const result=await apply(op);
+      if (op.kind==="write") throw Error("lost");
+      return result;
+    };
+    assert.equal((await write(command)).status,"UNKNOWN");
+    const saved=await read(), before=readFileSync(journal,"utf8");
+    const dir=join(root,".git","planstage-planning");
+    if (trace==="directory") mkdirSync(dir,{mode:0o700});
+    if (trace==="marker") writeFileSync(dir+".registered","x".repeat(64),{mode:0o600});
+    const result=await recover(env,{operationId:command.operationId});
+    if (trace==="none") {
+      assert.deepEqual(result,saved.operations[command.operationId]);
+      assert.deepEqual(await write(command),result);
+      assert.equal(existsSync(journal),false);
+      assert.equal(existsSync(dir),false);
+      assert.equal(existsSync(dir+".registered"),false);
+    } else {
+      assert.equal(result.status,"UNKNOWN");
+      assert.equal((await write(command)).status,"UNKNOWN");
+      assert.equal(readFileSync(journal,"utf8"),before);
+    }
+    assert.deepEqual(await read(),saved);
+  });
+}
