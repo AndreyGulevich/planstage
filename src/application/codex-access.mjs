@@ -1,8 +1,10 @@
+import { actorContext, actorEnvironment } from "./actor.mjs";
+import { installation, refusal } from "./installation.js";
 import { gitIdentity, readBinding } from "../storage/git-registry.js";
 import { position } from "../storage/transactions.mjs";
 import { verifiedCatalog } from "../storage/catalog.js";
-import { validActor } from "./authority.js";
-import { environment, classifyPlan, hash, permission, unknown, blocked } from "./enroll.mjs";
+import { actorId as validActor } from "../core/composition.js";
+import { environment, classifyPlan, hash, unknown, blocked } from "./enroll.mjs";
 import { assignment, inspect, ownedStage } from "./assignments.mjs";
 
 const uuid = value => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
@@ -29,35 +31,39 @@ function gitState(root) {
   return {...position(root),identity:gitIdentity(root),binding:readBinding(root)};
 }
 
-async function scope(base,api,{plan:id,actor},history=false) {
+async function scope(base,api,{plan:id,actor},history=false,actorSource="explicit") {
   if (!validActor(actor) || typeof id!=="string" || !/^PLAN-\d{8}-[A-Z0-9-]+$/.test(id))
     return blocked("INVALID_TARGET");
+  const state=installation(base.root,base.adapter);
+  const denied=refusal(state);
+  if (denied) return denied;
+  const selected=actorContext(base,actorSource==="explicit"?actor:undefined);
+  if (selected.actor!==actor || selected.actorSource!==actorSource) return blocked("ACTOR_CHANGED");
   const git=gitState(base.root), {binding}=git;
+  if (hash(binding)!==hash(state.binding??null)) return unknown("INPUT_CHANGED");
   const {doc,plan}=readPlan(base,api,id);
   if (!history && ["completed","cancelled"].includes(plan.status)) return blocked("PLAN_CLOSED");
-  const env=binding && environment(base);
+  const env=binding && actorEnvironment(environment(base),selected);
   const snap=env && await env.registry.read(env.project);
   if (snap) {
     const kind=classifyPlan(snap,id,doc.path);
     if (snap.state.phase!=="active" || (plan.schemaVersion===2 ?
       kind!=="legacy" || snap.state.legacy[id].scope!==doc.scope :
-      kind!=="managed" || !snap.state.tracked.includes(id) || (plan.schemaVersion===4 && snap.protocol!==2)))
+      kind!=="managed" || !snap.state.tracked.includes(id)))
       return unknown("PLAN_UNAVAILABLE");
-  } else if (plan.schemaVersion!==2) return unknown("NOT_ENROLLED");
+  } else if (plan.schemaVersion!==2) return unknown("INIT_REQUIRED");
   const guards=[];
   async function guard() {
     if (env && (await env.registry.read(env.project)).digest!==snap.digest) throw Error("STALE_SNAPSHOT");
+    selected.guardActor();
     env?.guard();
     for (const check of guards) check();
     const current=readPlan(base,api,id).doc;
-    if (current.revision!==doc.revision || current.path!==doc.path || hash(gitState(base.root))!==hash(git))
+    if (installation(base.root,base.adapter).kind!==state.kind ||
+        current.revision!==doc.revision || current.path!==doc.path || hash(gitState(base.root))!==hash(git))
       throw Error("INPUT_CHANGED");
   }
   return ready({git,binding,doc,plan,env,snap,guards,guard});
-}
-
-async function discussion({env,doc},actor) {
-  return env ? permission(env,{actor,plan:doc.id},"executor","discuss",doc.revision) : ready(null);
 }
 
 /** @returns {Promise<import("./codex-types.js").Result<Scope>>} */
@@ -65,8 +71,6 @@ export async function historyAccess(base,api,plan,actor) {
   try {
     const result=await scope(base,api,{plan,actor},true);
     if (result.status!=="READY") return result;
-    const allowed=await discussion(result.value,actor);
-    if (allowed.status!=="READY") return failure(allowed);
     const {guard,binding}=result.value;
     await guard();
     return ready({guard,binding});
@@ -91,10 +95,6 @@ async function implementation(base,api,{doc,plan,env,snap,guards},{actor,stage})
     }
     proof=proofs.get(stage);
   } else {
-    if (env) {
-      const allowed=await permission(env,input,"executor","write",doc.revision);
-      if (allowed.status!=="READY") return failure(allowed);
-    }
     const selection=await base.api.verifiedNext(doc.id,undefined,guards);
     if (selection.partial) return failure(selection);
     choice=proof=await api.eligibility(doc.id,stage);
@@ -103,7 +103,7 @@ async function implementation(base,api,{doc,plan,env,snap,guards},{actor,stage})
   if (choice.status!=="READY") return failure(choice);
   if (proof?.status!=="READY" || proof.revision!==doc.revision) return unknown("STALE_CONTEXT");
   if (!owner) {
-    const context=await api.verifiedContext(doc.id,stage,{actor,revision:doc.revision,eligibilityDigest:choice.eligibilityDigest});
+    const context=await api.verifiedContext(doc.id,stage,{actor:env?.actorSource==="explicit"?actor:undefined,revision:doc.revision,eligibilityDigest:choice.eligibilityDigest});
     if (context.status!=="READY") return failure(context);
     if (context.step?.id!==stage || context.revision!==doc.revision || context.eligibilityDigest!==choice.eligibilityDigest)
       return unknown("STALE_CONTEXT");
@@ -147,31 +147,29 @@ function prompt({plan,actor,stage,intent},revision,requestId,data,managed,checkC
  * @typedef {{guard:()=>Promise<void>, binding:ReturnType<typeof readBinding>}} Scope
  * @typedef {Scope & {revision:string, head:string, branch:string, claim:boolean, assignmentVersion?:number,
  *   history?:Array<{stage:string,version:number,to:string}>,
- *   basis?:string, registryVersion?:number, eligibilityDigest:string, contentDigest:string, text:string}} Admission
+ *   basis?:string, registryVersion?:number, claimDigest?:string, eligibilityDigest:string, contentDigest:string, text:string}} Admission
  */
 
 /**
  * @param {import("./codex-types.js").Target} target
  * @param {string} requestId
  * @param {string} [checkCommand]
+ * @param {string} [actorSource]
  * @returns {Promise<import("./codex-types.js").Result<Admission>>}
  */
-export async function access(base,api,target,requestId,checkCommand="planstage") {
+export async function access(base,api,target,requestId,checkCommand="planstage",actorSource="explicit") {
   try {
     target=structuredClone(target);
-    const {intent,mode,stage,actor,linkId,newChat}=target;
+    const {intent,mode,stage,linkId,newChat}=target;
     if (!uuid(requestId) || !["single","split"].includes(mode) || !["discuss","implement"].includes(intent) ||
         (intent==="implement" ? typeof stage!=="string" || !/^ST-\d+(?:\.\d+)?$/.test(stage) : stage!==undefined) ||
         (linkId!==undefined && (!uuid(linkId) || newChat)) || (newChat!==undefined && typeof newChat!=="boolean") ||
         Object.keys(target).some(k=>!["plan","actor","mode","intent","stage","linkId","newChat"].includes(k)))
       return blocked("INVALID_TARGET");
     if (sensitive({target,requestId})) return blocked("SENSITIVE_CONTEXT");
-    const result=await scope(base,api,target);
+    const result=await scope(base,api,target,false,actorSource);
     if (result.status!=="READY") return result;
-    const {doc,plan,git,binding,env,snap,guard}=result.value;
-    // Для реализации тоже нужны доступ к переписке, check и восстановление.
-    const chat=await discussion(result.value,actor);
-    if (chat.status!=="READY") return failure(chat);
+    const {doc,plan,git,binding,snap,guard}=result.value;
     let details;
     if (intent==="discuss") {
       details={claim:false,data:{goal:plan.sections.goal,stages:plan.stages.map(({id,title})=>({id,title}))}};
@@ -182,23 +180,15 @@ export async function access(base,api,target,requestId,checkCommand="planstage")
     }
     const {claim,assignmentVersion,basis,evidence,choice,data}=details;
     const {revision}=doc, {branch,head}=git;
-    async function guardEffect() {
-      if ((await discussion(result.value,actor)).status!=="READY") throw Error("ACCESS_CHANGED");
-      if (intent==="implement" && env) {
-        const allowed=await permission(env,target,"executor",claim?"claim":"write",revision);
-        if (allowed.status!=="READY") throw Error("ACCESS_CHANGED");
-      }
-      await guard();
-    }
     if (sensitive({revision,data})) return blocked("SENSITIVE_CONTEXT");
     const text=prompt(target,revision,requestId,data,plan.schemaVersion!==2,checkCommand);
     if (Buffer.byteLength(text)>32768) return blocked("CONTEXT_TOO_LARGE");
-    const contentDigest=hash({text,mode,intent,git,basis,evidence,path:doc.path,settings:base.settings,
+    const contentDigest=hash({text,mode,intent,actorSource,git,basis,evidence,path:doc.path,settings:base.settings,
       trusted:base.trusted,configRevision:base.storage.configRevision});
     const eligibilityDigest=hash({contentDigest,choice,claim,assignmentVersion,registry:snap?.digest});
     await guard();
     return ready({revision,branch,head,claim,assignmentVersion,basis,registryVersion:snap?.version,
       history:snap?.state.history?.filter(entry=>entry.plan===plan.id && entry.to).map(({stage,version,to})=>({stage,version,to})),
-      eligibilityDigest,contentDigest,text,guard:guardEffect,binding});
+      claimDigest:claim?choice:undefined,eligibilityDigest,contentDigest,text,guard,binding});
   } catch { return unknown("ACCESS_UNAVAILABLE"); }
 }

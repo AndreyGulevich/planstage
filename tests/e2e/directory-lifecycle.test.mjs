@@ -58,7 +58,10 @@ test("Проверенное завершение, занятый путь и и
   const part=join(file.slice(0,-3),"acceptance.md");
   const saved=readFileSync(part,"utf8");
   writeFileSync(part,saved+"\nManual");
-  await assert.rejects(api.complete(id,apply));
+  const refused=await api.complete(id,apply);
+  assert.equal(refused.status,"UNKNOWN");
+  assert.deepEqual(refused.reasons,["REGISTRY_UNAVAILABLE"]);
+  assert.equal(readFileSync(part,"utf8"),saved+"\nManual");
   assert.equal(existsSync(dest),false);
   writeFileSync(part,saved);
   await api.complete(id,apply);

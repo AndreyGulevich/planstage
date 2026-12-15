@@ -7,9 +7,6 @@ import example from "../../examples/builder/input.json" with { type: "json" };
 test("Пример из руководства создаёт один план v4 даже при повторе запроса", async () => {
   const { run, api, m } = setup();
   await connect(m);
-  const upgrade = ["upgrade-registry", "--actor", example.actor];
-  const { digest } = run([...upgrade, "--dry-run"]);
-  run([...upgrade, "--digest", digest, "--operation-id", "upgrade"]);
   const preview = run(["builder", "preview"], 0, JSON.stringify(example));
   assert.equal(preview.status, "READY");
   assert.equal(preview.canCreate, true);
@@ -28,9 +25,6 @@ test("CLI каталога, подключения и подтверждения
   assert.deepEqual(run(["catalog"]), JSON.parse(JSON.stringify(await api.builder.catalog())));
   assert.match(run(["create", "--interactive"], 2).errors[0].message, /TTY/);
   await connect(m);
-  const cmd = ["upgrade-registry", "--actor", "alice"];
-  const { digest } = run([...cmd, "--dry-run"]);
-  run([...cmd, "--digest", digest, "--operation-id", "upgrade"]);
   const data = { actor: "alice", name: "Clock", slug: "clock", issue: "TEST-1", sections: sections(1) };
   const preview = run(["builder", "preview"], 0, JSON.stringify(data));
   assert.equal(preview.digest, (await api.builder.preview(data)).digest);
@@ -58,15 +52,26 @@ test("опись обнаруживает манифест навыков 0.6.1 
   );
 });
 
-test("Опись не пропускает план без ID после перехода на протокол 2",async()=>{
+test("Опись не пропускает план без ID в реестре формата 3",async()=>{
   const {m,api,root,run}=setup();
   await connect(m);
-  const cmd=["upgrade-registry","--actor","alice"];
-  run([...cmd,"--digest",run([...cmd,"--dry-run"]).digest,"--operation-id","upgrade"]);
   const data={actor:"alice",name:"Clock",slug:"clock",issue:"TEST-1",sections:sections(1)};
   const {digest}=await api.builder.preview(data);
   const {id,path}=await api.builder.create({...data,digest,operationId:"create"});
   writeFileSync(join(root,path),api.locate(id).text.replace(id,""));
   const report=run(["migration-report"],1);
   assert.ok(report.issues.some(i=>i.path===path && i.code==="MISSING_ID"));
+});
+
+test("Действия каталога и описи учитывают локальный v2 и клон без привязки",async()=>{
+  const {root,run,create} = setup();
+  const {markProject} = await import("../helpers/coordination.mjs");
+  const local = run(create);
+  assert.equal(run(["catalog"]).registry.state,"local-v2");
+  assert.match(run(["migration-report"]).issues.find(i=>i.path===local.path).action,/локальную работу с v2/);
+  markProject(root);
+  const registry = run(["catalog"]).registry;
+  assert.equal(registry.state,"needs-init");
+  assert.match(registry.action,/общий источник/);
+  assert.equal(run(["migration-report"],1).issues.find(i=>i.code==="INIT_REQUIRED").action,registry.action);
 });

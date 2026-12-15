@@ -2,7 +2,7 @@
 
 [English](plan-delivery.md) · [Примеры с двумя этапами](../examples/delivery/README.md) · [Приёмка и восстановление](acceptance.md)
 
-До [подключения реестра](coordination.md) каждый план в PlanStage 0.12.1 содержит `schemaVersion: 2` и `strategy`. В новом проекте выполните `init`. Если остались настройки или планы старого формата, сначала [перенесите каталог](migration.md#catalog-migration). Ниже показано, как сочетать четыре процесса в одном проекте.
+В новом Git-проекте PlanStage 0.13.0 команда [init](coordination.md) подключает реестр формата 3. Все примеры ниже создают v4. Для прежней локальной установки v2 сохранён [отдельный порядок](migration.md#catalog-migration).
 
 После сборки запустите из корня репозитория один из двух примеров. Каждый создаёт временный Git-проект и имитирует ответы GitLab.
 
@@ -18,7 +18,7 @@
 | Несколько исполнителей, нужен CI и ревью каждой части | Отдельный MR в epic/team на каждый этап | Ещё один одобренный MR из epic/team в main. Требуется доступ к GitLab |
 | Одна серия правок с общей проверкой | По коммиту в epic/solo | Git подтверждает включение всей истории в main. Для squash выбирайте mr |
 
-[Схема плана](schemas.ru.md) определяет разделы документа. Примеры ниже используют v2 и общую схему проекта. В [управляемых планах v3](schemas.ru.md#два-плана-в-одном-проекте) выбирайте схему и стратегию отдельно для каждого плана. При создании задайте стратегию через `--preset` или `--composition '{"strategy":{"delivery":"mr","target":"main"}}'`. Флаги `--delivery`, `--target`, `--epic` и `--epic-merge` относятся к команде создания v2. В v3 им соответствуют поля `delivery`, `target`, `epic` и `epicMerge` внутри `strategy`.
+[Схему](schemas.ru.md) и стратегию выбирайте через `--preset` или `--composition`. В v4 укажите `delivery`, `target`, `epic` и `epicMerge` внутри `strategy`. Отдельные флаги `--delivery`, `--target`, `--epic`, `--epic-merge` доступны только в локальном v2.
 
 | Схема | Рекомендация |
 | --- | --- |
@@ -30,7 +30,7 @@
 
 ## Включите выбор в проекте
 
-Для [плана и этапов отдельными MR в main](reviewed-plan.ru.md) начните с `--provider gitlab`. Добавьте блок ниже, сохранив `git.base: origin/main`. Обычный `create` запишет ту же стратегию, что и `--delivery mr --target main`.
+Для [плана и этапов отдельными MR в main](reviewed-plan.ru.md) начните с `--provider gitlab`. Добавьте блок ниже, сохранив `git.base: origin/main`. Обычный `create` запишет ту же стратегию, что и `composition.strategy: {delivery: mr, target: main}`.
 
 Для локальных коммитов по умолчанию используйте следующую настройку.
 
@@ -42,7 +42,7 @@ planDelivery:
   epicMerge: [none, git, mr]
 ```
 
-Оба списка обязательны. Для всех эпиков с обязательным слиянием уберите `none`. Оставьте `[mr]`, если нужно обязательное ревью в GitLab. Без флага `--epic-merge` выбирается `none`, когда он разрешён, иначе единственный допустимый способ. При `[git, mr]` назовите один явно. Параметры без `--delivery` и условие слияния без эпика отклоняются.
+Оба списка обязательны. Для всех эпиков с обязательным слиянием уберите `none`. Оставьте `[mr]`, если нужно обязательное ревью в GitLab. Без `epicMerge` выбирается `none`, когда он разрешён, иначе единственный допустимый способ. При `[git, mr]` назовите один явно. Параметры без `delivery` и условие слияния без эпика отклоняются.
 
 По умолчанию `create` записывает прямой способ из `workflow.delivery` и короткое имя ветки из `git.target`. Например, для `mr` и `refs/heads/main` получится `strategy: { delivery: mr, target: main }`. Этот же способ можно выбрать явно. Без `planDelivery` доступен только способ по умолчанию. Явный список `planDelivery.allowed` ограничивает все варианты. Включите в него и способ по умолчанию, чтобы сохранить доступ к нему. При создании и чтении действуют унаследованные и доверенные ограничения. Перед их ужесточением проверьте все сохранённые стратегии.
 
@@ -54,12 +54,12 @@ planDelivery:
 | manual | manual | direct-manual | — |
 
 ```sh
-planstage create --name Copy --slug copy --issue DEMO-1 --delivery commit --target main
-planstage create --name Search --slug search --issue DEMO-2 --delivery mr --epic epic/team --epic-merge mr
-planstage create --name Timer --slug timer --issue DEMO-3 --delivery commit --epic epic/solo --epic-merge git
+planstage create --name Copy --slug copy --issue DEMO-1 --composition '{"strategy":{"delivery":"commit","target":"main"}}'
+planstage create --name Search --slug search --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","epic":"epic/team","epicMerge":"mr"}}'
+planstage create --name Timer --slug timer --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","epic":"epic/solo","epicMerge":"git"}}'
 ```
 
-Для просмотра добавьте `--dry-run`. `--base` разрешает исходную ссылку при создании. `--target` задаёт конечную ветку, она должна совпадать с `git.target`. `--epic` выбирает промежуточную цель этапов. Передавайте короткие имена. PlanStage не создаёт ветки и MR. Сохраните планы коммитом, создайте от него ветки эпиков и организуйте поставку средствами Git и GitLab.
+Для просмотра добавьте `--dry-run`. `--base` разрешает исходную ссылку при создании. `target` задаёт конечную ветку, она должна совпадать с `git.target`. `epic` выбирает промежуточную цель этапов. Передавайте короткие имена. PlanStage не создаёт ветки и MR. Сохраните планы коммитом, создайте от него ветки эпиков и организуйте поставку средствами Git и GitLab.
 
 Те же три плана через библиотеку в новом проекте с такой же конфигурацией. Замените адрес на доверенный адрес проекта из origin. Для локальной работы опустите provider.
 
@@ -68,14 +68,14 @@ import { createPlanStage, createGitlabProvider } from "planstage";
 
 const provider = createGitlabProvider({ project: "https://git.example.test/team/project" });
 const api = createPlanStage({ root: process.cwd(), provider });
-api.create({ name:"Copy", slug:"copy", issue:"DEMO-1", delivery:"commit", target:"main" });
-api.create({ name:"Search", slug:"search", issue:"DEMO-2", delivery:"mr", epic:"epic/team", epicMerge:"mr" });
-api.create({ name:"Timer", slug:"timer", issue:"DEMO-3", delivery:"commit", epic:"epic/solo", epicMerge:"git" });
+await api.create({ name:"Copy", slug:"copy", issue:"DEMO-1", composition:{ strategy:{ delivery:"commit", target:"main" } } });
+await api.create({ name:"Search", slug:"search", issue:"DEMO-2", composition:{ strategy:{ delivery:"mr", epic:"epic/team", epicMerge:"mr" } } });
+await api.create({ name:"Timer", slug:"timer", issue:"DEMO-3", composition:{ strategy:{ delivery:"commit", epic:"epic/solo", epicMerge:"git" } } });
 ```
 
 ## Что записать в план и доказательства
 
-Документ v2 хранит `strategy` в заголовке. Для каждой строки ниже нужен собственный план. Вставьте полный SHA вместо SHA1 и SHA2, фактический номер MR вместо !7. В checks каждого плана добавьте `| CHECK-01 | ST-01 Подпись верна | Passed |` после успешного прогона.
+Документ v4 хранит `strategy` в заголовке. Для каждой строки ниже нужен собственный план. Вставьте полный SHA вместо SHA1 и SHA2, фактический номер MR вместо !7. В checks каждого плана добавьте `| CHECK-01 | ST-01 Подпись верна | Passed |` после успешного прогона.
 
 | План | Строка stages | Аргументы после author для proofFor | Прогресс |
 | --- | --- | --- | --- |
@@ -104,37 +104,42 @@ function proofFor(api, id, log, author, sha, stageMR, epicRequest) {
 
 Для каждого MR нужны одобрение и успешный конвейер самого MR на исходном SHA. PlanStage проверяет `source: merge_request_event` и `ref: refs/merge-requests/<iid>/head`, где `<iid>` — номер MR. Успешный запуск `push` на том же SHA не подходит.
 
-Для коммитов с итоговым ревью выберите `--epic-merge mr` и передайте `sha2, undefined, epicRequest`. При `none` можно завершить работу в эпике без его интеграции. При `git` нужны обе локальные ветки и полная история. Обновите их самостоятельно. Подходят fast-forward и обычное слияние. При сочетании Git и GitLab вершины эпика должны совпасть. Для этапов и финала через MR достаточно удалённых веток. Сохраните ветку эпика до закрытия, отключите автоматическое удаление после слияния.
+Для коммитов с итоговым ревью выберите `epicMerge: mr` и передайте `sha2, undefined, epicRequest`. При `none` можно завершить работу в эпике без его интеграции. При `git` нужны обе локальные ветки и полная история. Обновите их самостоятельно. Подходят fast-forward и обычное слияние. При сочетании Git и GitLab вершины эпика должны совпасть. Для этапов и финала через MR достаточно удалённых веток. Сохраните ветку эпика до закрытия, отключите автоматическое удаление после слияния.
 
 ## Продолжение и завершение
 
+Заполните черновик, согласуйте план и опубликуйте редакцию через `planstage publish-basis "$ID" --revision "$REV" --json`. После назначения меняйте только свою строку через [write](coordination.md#назначение-результат-и-передача). Пройдите `In progress` и `Review`, зарегистрируйте результат с доказательствами для будущего текста, затем освободите назначение, обновите CHECK и опубликуйте новую редакцию со свежими доказательствами.
+
 Для первого этапа без зависимостей файл доказательств не нужен. Подставьте полный ID плана.
-После `next` перенесите поля `stage`, `revision` и `eligibilityDigest` в ST, REV и DIGEST.
+После `next` перенесите поля `next`, `revision` и `eligibilityDigest` в ST, REV и DIGEST.
 Для GitLab настройте glab и добавьте `--project "$PROJECT"` с доверенным HTTPS-адресом
-к обеим командам. Начинайте работу только при коде 0 и `READY` в обоих ответах.
+к трём командам. Начинайте работу только при коде 0 и `READY` во всех трёх ответах.
 
 ```sh
 planstage next "$ID" --verified --json
 planstage context "$ID" "$ST" --revision "$REV" --eligibility-digest "$DIGEST" --json
+planstage claim "$ID" --stage "$ST" --revision "$REV" --json
 ```
 
 Для всего каталога используйте `planstage next --verified --file all.json` с `{"byPlan":{"PLAN-20261213-COPY":{"records":[]}}}`, подставив реальные ID и наборы. Для одного ID и context передавайте только его объект доказательств. При обращении к GitLab укажите `--project` и доверенный HTTPS-адрес, настройте glab. Без этого флага CLI не запрашивает GitLab. Для локального сценария уберите флаг вместе со значением.
 
-Для этапа с зависимостями передайте один и тот же файл доказательств в обе команды.
+Для этапа с зависимостями передайте один и тот же файл доказательств во все три команды.
 
 ```sh
 planstage next "$ID" --verified --file proof.json --project "$PROJECT" --json
 planstage context "$ID" "$ST" --revision "$REV" --eligibility-digest "$DIGEST" --file proof.json --project "$PROJECT" --json
+planstage claim "$ID" --stage "$ST" --revision "$REV" --file proof.json --project "$PROJECT" --json
 ```
 
 После завершения всех этапов получите свежую REV из `planstage read "$ID" checks --json`.
 Обновите proof.json для этой редакции.
 
 ```sh
+planstage publish-basis "$ID" --revision "$REV" --file proof.json --project "$PROJECT" --json
 planstage delivery "$ID" --file proof.json --project "$PROJECT" --json
 planstage acceptance "$ID" --file proof.json --project "$PROJECT" --json
 planstage complete "$ID" --file proof.json --reason OK --revision "$REV" --project "$PROJECT" --dry-run --json
-planstage complete "$ID" --file proof.json --reason OK --revision "$REV" --project "$PROJECT" --preview-digest "$PREVIEW" --json
+planstage complete "$ID" --file proof.json --reason OK --revision "$REV" --project "$PROJECT" --digest "$PREVIEW" --json
 planstage receipt "$ID" --json
 ```
 
@@ -166,10 +171,10 @@ planDelivery:
 ```
 
 ```sh
-planstage create --name Search --slug search --issue DEMO-1 --delivery mr --target next
-planstage create --name Cards --slug cards --issue DEMO-2 --delivery mr --target next --epic epic/cards --epic-merge mr
-planstage create --name Labels --slug labels --issue DEMO-3 --delivery commit --target next
-planstage create --name Index --slug index --issue DEMO-4 --delivery commit --target next --epic epic/index --epic-merge git
+planstage create --name Search --slug search --issue DEMO-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}'
+planstage create --name Cards --slug cards --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","target":"next","epic":"epic/cards","epicMerge":"mr"}}'
+planstage create --name Labels --slug labels --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","target":"next"}}'
+planstage create --name Index --slug index --issue DEMO-4 --composition '{"strategy":{"delivery":"commit","target":"next","epic":"epic/index","epicMerge":"git"}}'
 ```
 
 Каждый этап наследует стратегию. Для Merged укажите номер MR и SHA слияния, для Committed — полный SHA обычного коммита. Проверьте согласование и порядок зависимостей до начала этапа. Каталог читается локально. Начинайте только после READY от доверенной проверки readiness. UNKNOWN останавливает работу. Сохраните эпик до подтверждения его текущей вершины по истории Git или слитому итоговому MR. При squash используйте MR. Значение `none` запрещено.

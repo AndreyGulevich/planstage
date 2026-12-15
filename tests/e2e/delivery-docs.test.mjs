@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, resolve, join, dirname } from "node:path";
-import { emptyProject, manifest, project, temp } from "../helpers/packed.mjs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { resolve, join, dirname } from "node:path";
+import { emptyProject, manifest, project, legacyProject, temp } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { sections } from "../helpers/sections.mjs";
+
+const argsOf=line=>line.slice(10).replaceAll("'","").split(" ");
 
 for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("Примеры create из "+guide,async()=>{
   const text=readFileSync(guide,"utf8");
@@ -23,14 +25,15 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
     {delivery:"commit",target:"main",epic:"epic/solo",epicMerge:"git"}
   ];
   assert.equal(commands.length,3);
-  assert.match(run(["create","--help"]).help,/--epic-merge/);
+  assert.match(run(["create","--help"]).help,/--composition/);
   for (const [i,line] of commands.entries()) {
-    const args=line.slice(10).split(" ");
-    assert.deepEqual(run([...args,"--dry-run"]).strategy,expected[i]);
+    const args=argsOf(line);
+    const preview=run([...args,"--dry-run"]);
+    assert.equal(preview.status,"READY");
     const plan=run(args);
-    assert.deepEqual(plan.strategy,expected[i]);
+    assert.equal(plan.localRevision,preview.localRevision);
     assert.deepEqual(api.model(plan.id).plan.strategy,expected[i]);
-    assert.equal(api.model(plan.id).plan.schemaVersion,2);
+    assert.equal(api.model(plan.id).plan.schemaVersion,4);
   }
   assert.equal(readFileSync(path,"utf8"),config);
   assert.equal(api.list().length,3);
@@ -38,7 +41,7 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
 
 test("Доверенная проверка замечает новый, удалённый или переопределённый план",async()=>{
   const {checkStrategies}=await import("../../examples/delivery/check-strategy.mjs");
-  const {cwd,run,create}=project("lightweight");
+  const {cwd,run,create}=legacyProject("lightweight");
   const config=join(cwd,".planstage/config.yaml");
   writeFileSync(config,readFileSync(config,"utf8")+"planDelivery:\n  allowed: [direct-commit, epic-commit]\n  epicMerge: [git, none]\n");
   const {id,path,strategy}=run([...create,"--delivery","commit","--epic","epic/solo","--epic-merge","git"]);
@@ -51,7 +54,7 @@ test("Доверенная проверка замечает новый, уда�
   assert.throws(()=>checkStrategies(cwd,approved));
 });
 
-test("Команды руководства сочетают MR в main с тремя стратегиями v2", async () => {
+test("Команды руководства сочетают MR в main с тремя стратегиями v4", async () => {
   const guide = readFileSync("docs/reviewed-plan.ru.md","utf8");
   const {cwd,git,run} = project("standard","gitlab");
   git("update-ref","refs/remotes/origin/main","main");
@@ -65,14 +68,17 @@ test("Команды руководства сочетают MR в main с тр�
   assert.ok(existsSync(join(cwd,dirname(path),"README.md")));
   assert.ok(guide.includes('git add -- "$PLAN_PATH" '+dirname(path)+'/README.md'));
   const {plan} = api.model(id);
-  assert.equal(plan.schemaVersion,2);
+  assert.equal(plan.schemaVersion,4);
   assert.deepEqual(plan.strategy,{delivery:"mr",target:"main"});
-  assert.deepEqual(api.create({name:"Direct",slug:"direct",issue:"DEMO-5",delivery:"mr",target:"main",dryRun:true}).strategy,plan.strategy);
+  const direct=await api.create({name:"Direct",slug:"direct",issue:"DEMO-5",composition:{strategy:plan.strategy},dryRun:true});
+  assert.equal(direct.status,"READY");
   for (const command of options.split("## enterprise")[0].match(/^planstage create .*$/gm))
-    assert.ok(run(command.slice(10).split(" ")).strategy);
+    assert.equal(run(argsOf(command)).status,"READY");
   assert.equal(api.list().length,4);
   assert.equal(readFileSync(file,"utf8"),config);
-  assert.throws(()=>api.create({name:"Bad",slug:"bad",issue:"DEMO",delivery:"mr",target:"other"}));
+  const invalid=await api.create({name:"Bad",slug:"bad",issue:"DEMO",composition:{strategy:{delivery:"mr",target:"other"}}});
+  assert.notEqual(invalid.status,"READY");
+  assert.equal(api.list().length,4);
 });
 
 test("Ссылки из обоих README установленного архива ведут к доступным файлам и разделам", async () => {
@@ -133,8 +139,15 @@ test("Установка по README переносится вместе с vend
   assert.ok(existsSync(join(copy, ".agents/skills/.planstage.json")));
 });
 
-async function pendingPlan() {
-  const { cwd, run, create } = project();
+async function pendingPlan(local=false) {
+  if (!local) {
+    const {cwd,run,create}=project();
+    const {limits,evidence,traceability,...standard}=sections(2);
+    const {id,localRevision}=run([...create,"--sections",JSON.stringify(standard)]);
+    run(["publish-basis",id,"--revision",localRevision]);
+    return {cwd,id,run};
+  }
+  const { cwd, run, create } = legacyProject();
   const { id, path, strategy } = run(create);
   const api = (await installed()).createPlanStage({ root: cwd });
   const { goal, scope, stages, checks, architecture, risks, requirements } = sections(2);
@@ -143,15 +156,14 @@ async function pendingPlan() {
   return { cwd, id, run };
 }
 
-test("Настройки из руководства допускают обновление реестра и создание v4", async () => {
+test("Настройки из руководства допускают подключение реестра и создание v4", async () => {
   const guide = readFileSync("docs/coordination.md", "utf8");
-  const { cwd, git, run } = project("standard", "local");
+  const { cwd, run } = project("standard", "local");
   const config = join(cwd, ".planstage/config.yaml");
   const composition = guide.match(/```yaml\n(composition:[\s\S]*?)```/)[1];
   writeFileSync(config, readFileSync(config, "utf8") + composition);
 
   const draft = {
-    actor: "alice",
     name: "Clock",
     slug: "clock",
     issue: "TASK-1",
@@ -160,32 +172,14 @@ test("Настройки из руководства допускают обно
     stageFiles: JSON.parse(guide.match(/--stage-files '([^']+)'/)[1]),
   };
   const previewDraft = () => run(["builder", "preview"], 0, JSON.stringify(draft));
-  const before = previewDraft();
-  assert.equal(before.status, "READY");
-  assert.equal(before.canCreate, false);
-  assert.deepEqual(before.restrictions, ["ENROLL_REQUIRED"]);
-
-  const enroll = ["enroll", "--project", "clock", "--actor", "alice", "--mode", "declared"];
-  run([...enroll, "--digest", run([...enroll, "--dry-run"]).digest, "--operation-id", "enroll-1"]);
-  const upgrade = ["upgrade-registry", "--actor", "alice"];
-  const { status, digest, previousDigest } = run([...upgrade, "--dry-run"]);
-  assert.equal(status, "READY");
-  assert.notEqual(digest, previousDigest);
-  run([...upgrade, "--digest", digest, "--operation-id", "upgrade-1"]);
-
-  const gitCommon = git("rev-parse", "--path-format=absolute", "--git-common-dir");
-  const backup = readdirSync(gitCommon, { recursive: true })
-    .find(path => basename(path) === "snapshot.json." + previousDigest + ".backup");
-  assert.ok(backup);
-  const oldSnapshot = JSON.parse(readFileSync(join(gitCommon, backup), "utf8"));
-  assert.equal(oldSnapshot.digest, previousDigest);
-  assert.equal(oldSnapshot.protocol, 1);
+  assert.equal(run(["catalog"]).protocol,3);
+  assert.deepEqual(run(["operations"]).operations,[]);
 
   const preview = previewDraft();
   assert.equal(preview.status, "READY");
   assert.equal(preview.canCreate, true);
   const { id } = run(["builder", "create"], 0,
-    JSON.stringify({ ...draft, digest: preview.digest, operationId: "create-clock" }));
+    JSON.stringify({ ...draft, digest: preview.digest }));
   const api = (await installed()).createPlanStage({ root: cwd });
   assert.equal(api.locate(id).schemaVersion, 4);
 });
@@ -205,14 +199,15 @@ for (const guide of ["docs/plan-delivery.md", "docs/plan-delivery.ru.md"]) {
       return run(args.slice(1).filter(arg => arg !== "--json"));
     }
     const next = command("next");
-    assert.equal(next.stage, "ST-01");
-    Object.assign(values, { ST: next.stage, REV: next.revision, DIGEST: next.eligibilityDigest });
+    assert.equal(next.next, "ST-01");
+    Object.assign(values, { ST: next.next, REV: next.revision, DIGEST: next.eligibilityDigest });
     assert.equal(command("context").status, "READY");
+    assert.equal(command("claim").assignmentVersion,1);
   });
 }
 
 test("Примеры coordinate используют цель, заданную init", async () => {
-  const { cwd, id, run } = await pendingPlan();
+  const { cwd, id, run } = await pendingPlan(true);
   const commands = readFileSync("docs/coordination.md", "utf8").replace(/\\\n\s*/g, " ")
     .match(/^planstage coordinate .+? --json/gm);
   const [alice, bob] = commands.map(line =>
@@ -232,7 +227,7 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
   const settings=parse(readFileSync(file,"utf8"));
   const lines=text.match(/^planstage create .*$/gm);
   assert.equal(lines.length,4);
-  const commands=lines.map(line=>line.slice(10).split(" "));
+  const commands=lines.map(argsOf);
   run([...commands[0],"--dry-run"]);
   for(const command of commands.slice(1)) run([...command,"--dry-run"],2);
   const expanded=parse(text.match(/```yaml\n([\s\S]*?)```/)[1]);
@@ -240,7 +235,8 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
   writeFileSync(file,config);
   const api=(await installed()).createPlanStage({root:cwd});
   for(const [index,args] of commands.entries()){
-    const {id,strategy}=run(args);
+    const {id}=run(args);
+    const strategy=api.model(id).plan.strategy;
     const card=api.status(id);
     assert.deepEqual(card.strategy,strategy);
     assert.equal(card.deliveryPolicy.kind,["direct-mr","epic-mr","direct-commit","epic-commit"][index]);

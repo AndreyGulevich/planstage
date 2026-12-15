@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { legacy,mapping } from "../helpers/legacy-delivery.mjs";
+import {legacyManifest,legacy,mapping } from "../helpers/legacy-delivery.mjs";
 import { migrateDelivery,revision,createPlanStage } from "../../dist/index.js";
 import { firstApproval } from "../../dist/validation/snapshot.mjs";
 import { roots } from "../../dist/config/roots.mjs";
@@ -45,6 +45,7 @@ test("История доступна по схеме снимка и не пр�
 
 test("Перенесённый blocked допускает только штатное возобновление перед первым согласованием",t=>{
   const {root,write,save,read,files:[path]}=legacy(t);
+  legacyManifest({write,read});
   write(path,read(path).replace("Статус:** active","Статус:** blocked"));
   save();
   const map=mapping(migrateDelivery(root,{inventory:true}));

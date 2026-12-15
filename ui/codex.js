@@ -434,9 +434,9 @@ export function createCodexPanel({
     );
   }
   function identity(s) {
-    return s.report.mode === "verified"
-      ? t("ID из доверенного источника", "ID from trusted provider")
-      : t("Личность заявлена", "Self-declared identity");
+    return s.report.source === "worktree"
+      ? t("Автоматический ID рабочей копии", "Automatic worktree ID")
+      : t("Выбранный ID", "Selected ID");
   }
   function history(s) {
     modal(
@@ -485,10 +485,11 @@ export function createCodexPanel({
     </section>`;
   }
   async function review(s, intent, { stage, mode, replace }) {
+    preview = undefined;
     const version = ++dialogVersion;
     if (intent === "discuss") stage = undefined;
     s.selection = { mode, stage };
-    const target = { plan: s.card.id, actor: s.actor, mode, intent, stage };
+    const target = { plan: s.card.id, mode, intent, stage };
     if (replace) target.newChat = true;
     else if (mode === s.mode && (stage || capabilities.canDiscuss)) target.linkId = linkFor(s, stage)?.linkId;
     modal(s, t("Проверка допуска…", "Checking access…"));
@@ -497,7 +498,9 @@ export function createCodexPanel({
     if (unresolved(s.card.id, s.actor)) return failure(s, { reasons: ["QUEUE_UNCERTAIN"] });
     const response = await call("Preview", target);
     if (active !== s || version !== dialogVersion) return;
-    if (!response.value) return failure(s, response);
+    if (response.status !== "READY" || !response.value) return failure(s, response);
+    if (response.value.target?.actor !== s.actor)
+      return failure(s, { reasons: ["ACTOR_CHANGED"] });
     if (s.unverified && !response.value.copyOnly) return failure(s, { reasons: ["HISTORY_UNAVAILABLE"] });
     const p = (preview = response.value);
     const change = !p.copyOnly && (replace || (mode !== s.mode && s.groups.length));

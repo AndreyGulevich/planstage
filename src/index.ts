@@ -1,9 +1,9 @@
 export type { VerificationReport } from "./application/verify-change.js";
+export { resolveActor, type Actor } from "./application/actor.mjs";
 export { migrationReport } from "./application/builder.mjs";
 import { connectApi } from "./application/managed.mjs";
-import type { ManagedApi, ActorOptions, Selection } from "./application/managed-api.js";
+import type { ManagedApi, ManagedResult, ActorOptions, Selection } from "./application/managed-api.js";
 export type * from "./application/managed-api.js";
-export type { Authority, AuthorityRequest, Attestation, Role } from "./application/authority.js";
 export type { Registry, Snapshot, Operation, Outcome, StoredOutcome, Mutation, Decision, Query } from "./core/registry.js";
 export { protocol, emptySnapshot, reduce, transition as applyOperation } from "./core/registry.js";
 export { localRegistry } from "./storage/git-registry.js";
@@ -12,7 +12,7 @@ export { compose } from "./config/composition.js";
 import { assertNoDeliveryMigration } from "./storage/transactions.mjs";
 export * from "./application/migrate-delivery.js";
 export { listAgents, agentSkills, type AgentOptions } from "./agents/install.js";
-export { initProject, updateProject } from "./application/update.js";
+export { initProject, updateProject, type InitResult } from "./application/update.js";
 export type { InitOptions } from "./application/init.js";
 export type { ContractRule, ContractProof } from "./core/contracts.js";
 export type { Assignment, Warning as CoordinationWarning } from "./core/conflicts.js";
@@ -48,9 +48,10 @@ export type { AcceptanceReport } from "./application/acceptance.js";
 export type { PlanInput, StrategyInput, PlanStrategy, Composition, StageFiles };
 export { readSelector };
 export type { EpicMerge } from "./core/strategy.js";
-export type { CatalogEvidence, DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
+export type { CheckRequest, CheckKind, CheckFact, CatalogEvidence, DeliveryRecord, DeliveryOptions, DeliveryReport } from "./core/delivery.js";
 export { resolveConfig, renderPlan };
-export { loadSchema, createSchema, listSchemas, ProfileError, type Profile, type Language } from "./schemas/registry.js";
+export { createSchema } from "./application/installation.js";
+export { loadSchema, listSchemas, ProfileError, type Profile, type Language } from "./schemas/registry.js";
 export { PlanFormatError, type Diagnostic, type DiagnosticCode, type FormatOptions } from "./core/diagnostics.js";
 
 /** Compatibility with adapters written for the private preview. */
@@ -69,12 +70,20 @@ export type CatalogPlan = Omit<ReturnType<typeof import("./storage/catalog.js").
   planDelivery?: import("./core/strategy.js").DeliveryLimits;
   diagnostics?: {message:string}[];
 };
-export interface CreateOptions extends StrategyInput {
+type OperationOptions = {actor?:string;operationId?:string};
+type LocalContext = Omit<ReturnType<typeof import("./application/context.mjs").relatedStage>,"id"|"revision"|"path"|"step"> &
+  {id:string;revision:string;path:string;step:{
+    id:string;title:string;deps:string[];added:number;deleted:number;total:number;mr:string;status:string;
+    checks?:string[];fact?:number[];screens:string[];mockups:string[];available:boolean;blocked:string[];
+  }};
+type ManagedContext = ManagedResult & {revision?:string;step?:Plan["stages"][number];goal?:string;
+  eligibilityDigest?:string;links?:Plan["links"];checks?:Plan["checks"];requirements?:Plan["requirements"]};
+export interface CreateOptions extends StrategyInput, OperationOptions {
   name: string; slug: string; issue: string; base?: string; scope?: string; dryRun?: boolean;
   passport?: {owner?:string;participants?:string;reviewDate?:string};
-  schemaVersion?: 3 | 4; composition?: Data; stageFiles?: StageFiles; sections?: Record<string, string>;
+  schemaVersion?: 4; composition?: Data; stageFiles?: StageFiles; sections?: Record<string, string>;
 }
-export type WriteOptions = { revision: string; dryRun?: boolean } & (
+export type WriteOptions = ActorOptions & OperationOptions & { revision: string; dryRun?: boolean; stage?:string; assignmentVersion?:number } & (
   { section: string; entity?: never; id?: never } | { entity: string; id?: string; section?: never }
 ) & ({ input: unknown; file?: never } | { file: string; input?: never });
 
@@ -86,8 +95,8 @@ export interface PlanStageOptions {
   trusted?: Data;
   provider?: unknown;
   registry?: import("./core/registry.js").Registry;
-  authority?: import("./application/authority.js").Authority;
   hooks?: {
+    verifyChecks?: import("./application/check-evidence.js").VerifyChecks;
     verifySeries?: import("./application/commit-series.js").SeriesVerifier;
     closure?: (input: {id:string; scope:string; sourceRevision:string; resultRevision:string}) => string | undefined;
     unstarted?: (input: {id:string; path:string; strategy:PlanStrategy; planning:string}) => boolean;
@@ -102,27 +111,39 @@ export const parsePlan = (source: string, config: FormatOptions = {}) => parse(s
 export type PlanStage = ReturnType<typeof createPlanStage>;
 
 export function createPlanStage(options: PlanStageOptions) {
+  for (const key of ["authority","mode"]) if (key in options) throw Error("Параметр "+key+" удалён");
   let storage!: {root:string; checkRules:()=>void};
   const api=createRawPlanStage(options,value=>{storage=value as typeof storage;});
   const settings=resolveProject(storage.root,options.config,options.trusted).config;
   type Raw=typeof api;
-  return connectApi({root:storage.root,storage,api,settings,provider:options.provider,
-    desktop:options.desktop,authority:options.authority,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"next"|"verifiedNext"|"eligibility"|"verifiedContext"> & {
+  return connectApi({root:storage.root,storage,api,settings,provider:options.provider,verifyChecks:options.hooks?.verifyChecks,
+    desktop:options.desktop,adapter:options.registry,trusted:structuredClone(options.trusted??{}),check:storage.checkRules}) as unknown as Omit<Raw,"create"|"write"|"migrate"|"complete"|"transition"|"next"|"verifiedNext"|"eligibility"|"context"|"verifiedContext"> & {
+      create(input:CreateOptions):ReturnType<Raw["create"]> | Promise<ManagedResult>;
+      write(key:string,input:WriteOptions):ReturnType<Raw["write"]> | Promise<ManagedResult>;
+      migrate(key:string,input:MigrationOptions & OperationOptions):
+        (Omit<ReturnType<Raw["migrate"]>,"revision"|"backup"> & {revision:string;backup:string}) | Promise<ManagedResult>;
+      transition(key:string,action:Exclude<import("./core/lifecycle.js").Action,"complete">,
+        input:import("./core/lifecycle.js").Options & OperationOptions & ActorOptions):
+        (Omit<ReturnType<Raw["transition"]>,"revision"> & {revision:string}) | Promise<ManagedResult>;
+      complete(key:string,input:import("./application/complete.js").CompleteOptions & OperationOptions):
+        Promise<Awaited<ReturnType<Raw["complete"]>> | ManagedResult>;
       workspace: ReturnType<typeof import("./application/workspace.mjs").workspace>;
       codex: import("./application/codex-types.js").Codex;
       managed: ManagedApi;
       builder: import("./application/managed-api.js").Builder;
       next(key:string,options?:ActorOptions):Promise<Selection>;
-      verifiedNext(key?:string,evidence?:Parameters<Raw["verifiedNext"]>[1],options?:ActorOptions):ReturnType<Raw["verifiedNext"]>;
+      verifiedNext(key?:string,evidence?:Parameters<Raw["verifiedNext"]>[1],options?:ActorOptions):Promise<Awaited<ReturnType<Raw["verifiedNext"]>> & Pick<Selection,"actor"|"message">>;
       eligibility(key:string,stage:string,evidence?:Parameters<Raw["eligibility"]>[2],options?:ActorOptions):ReturnType<Raw["eligibility"]>;
-      verifiedContext(key:string,stage:string,options:Parameters<Raw["verifiedContext"]>[2] & ActorOptions):ReturnType<Raw["verifiedContext"]>;
+      context(key:string,stage:string,options?:Parameters<Raw["context"]>[2] & ActorOptions & {eligibilityDigest?:string}):
+        LocalContext | Promise<LocalContext | ManagedContext>;
+      verifiedContext(key:string,stage:string,options:Parameters<Raw["verifiedContext"]>[2] & ActorOptions):Promise<Awaited<ReturnType<Raw["verifiedContext"]>> | ManagedContext>;
     };
 }
 
 function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: PlanStageOptions, onStorage?: (storage: unknown) => void) {
   assertNoDeliveryMigration(root);
   const { config: settings, profile, configRevision, portable } = resolveProject(root, config, trusted);
-  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure","verifySeries"].includes(name) || typeof fn !== "function"))
+  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure","verifySeries","verifyChecks"].includes(name) || typeof fn !== "function"))
     throw Error("Проверьте hooks");
   const check = () => checkStrategyRules(root,profile,configRevision);
   const language = (settings.project as Data)?.language as Language | undefined;

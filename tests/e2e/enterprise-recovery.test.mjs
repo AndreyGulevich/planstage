@@ -71,7 +71,7 @@ test("После прерывания на каждом файле возмож�
 import {initProject,updateProject} from "../../dist/index.js";
 import {temporaryPath} from "../../dist/storage/transactions.mjs";
 
-for (const mode of ["resume","restore","setup"]) test("Прерывание до rename — "+mode,t=>{
+for (const mode of ["resume","restore","setup"]) test("Прерывание до rename — "+mode,async t=>{
   const {root,git,write}=legacy(t);
   const run=o=>migrateDelivery(root,o);
   const map=mapping(run({inventory:true}));
@@ -86,8 +86,8 @@ for (const mode of ["resume","restore","setup"]) test("Прерывание до
   const tmp=temporaryPath(file.path,token,0);
   write(tmp,file.after);
   if(mode==="setup") {
-    for(const setup of [initProject,updateProject])
-      assert.throws(()=>setup(root,{dryRun:true}),/resume/);
+    await assert.rejects(()=>initProject(root,{dryRun:true}),/resume/);
+    assert.throws(()=>updateProject(root,{dryRun:true}),/resume/);
     return;
   }
   if(mode==="resume") {

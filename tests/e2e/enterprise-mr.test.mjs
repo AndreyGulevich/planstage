@@ -2,15 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { project } from "../helpers/packed.mjs";
+import { legacyProject } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
+import { markProject } from "../helpers/coordination.mjs";
 import { fill } from "../helpers/enterprise-plan.mjs";
 
 test("Описание первого согласования перенесённого черновика не содержит пустой ссылки",async()=>{
-  const {cwd:root,git,run,create}=project("enterprise");
+  const {cwd:root,git,run,create}=legacyProject("enterprise");
   git("remote","add","origin","https://gitlab.example.test/group/repo");
   const {id,path,revision}=run(create);
   const old=readFileSync(join(root,path),"utf8");
+  markProject(root);
   git("add",".");
   git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Transition");
   const base=git("rev-parse","HEAD");
@@ -26,12 +28,15 @@ test("Описание первого согласования перенесё�
   assert.match(result.description,/MR плана — Ожидается после открытия/);
   assert.doesNotMatch(result.description,/undefined/);
   assert.ok(createPlanStage({root}).mr(id,options).errors.length);
+  const output={type:"plan",out:"mr/plan.md"};
+  assert.equal(api.mr(id,{...output,dryRun:true}).path,output.out);
+  assert.throws(()=>api.mr(id,output),/INIT_REQUIRED/);
   entry.firstApproval=false;
   assert.ok(api.mr(id,options).errors.length);
 });
 
 test("Ошибка заголовка v2 остаётся обязательной даже при такой же ошибке в базе",async()=>{
-  const {cwd:root,git,run,create}=project("enterprise");
+  const {cwd:root,git,run,create}=legacyProject("enterprise");
   const {path}=run(create);
   const old=readFileSync(join(root,path),"utf8");
   const replace=target=>writeFileSync(join(root,path),old.replace("target: next","target: "+target));

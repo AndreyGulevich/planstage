@@ -17,7 +17,7 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
 to `traceability` using real IDs from the plan.
 
-Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion` 2, 3 or 4. All three store `strategy`. Managed plans (v3 and v4) also expose `composition` in the API. Writing v4 requires [registry protocol 2](migration.md#registry-protocol-2). [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
+Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion` 2, 3 or 4. All three store `strategy`. Managed plans (v3 and v4) also expose `composition` in the API. Writing v4 requires [registry format 3](migration.md#registry-format-3). [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
 
 For [enterprise and its descendants](plan-delivery.md#enterprise), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
 
@@ -167,12 +167,12 @@ requires a separate migration because its directories and document format differ
 
 ## Two plans in one project
 
-In v3 the schema defines the base sections, the type adds required sections and the strategy sets how stages ship. These plans can share a catalog.
+In v4 the schema defines the base sections, the type adds required sections and the strategy sets how stages ship. These plans can share a catalog.
 
 | Plan | Schema and type | Delivery | Execution |
 | --- | --- | --- | --- |
 | Search | `strict` + `feature` | MR into `main` | Up to two independent stages at once, humans and agents |
-| Total | `standard` + `bugfix` | Commit on `main` | One stage at a time, one active agent |
+| Total | `standard` + `bugfix` | Commit on `main` | One stage at a time, one executor |
 
 Start in a new Git project with an initial commit on `main` and the CLI installed. Creating the drafts runs locally. Verifying the MR later requires a GitLab provider.
 
@@ -187,7 +187,6 @@ planDelivery:
   allowed: [direct-commit, direct-mr]
   epicMerge: [none]
 composition:
-  projectId: shop
   actors: {alice: human, bot: agent}
   allowed:
     schemas: [standard, strict]
@@ -200,27 +199,23 @@ composition:
       schema: strict
       type: feature
       execution: {mode: parallel, maxParallel: 2}
-      actors: {mode: mixed}
       strategy: {delivery: mr, target: main}
 ```
 
-Review the first response and replace `<digest>` with its `digest` value. Use `declared` in a trusted local environment. It accepts a name without verifying identity.
+Confirm protocol 3 with `planstage catalog --json`.
 
 ```sh
-planstage enroll --project shop --mode declared --actor alice --dry-run --json
-planstage enroll --project shop --mode declared --actor alice --operation-id join-1 --digest '<digest>' --json
-
 planstage create --name Search --slug search --issue SHOP-1 --base main \
-  --actor alice --operation-id search-1 --preset team --json
+  --preset team --json
 planstage create --name Total --slug total --issue SHOP-2 --base main \
-  --actor alice --operation-id total-1 --schema standard --type bugfix \
-  --composition '{"actors":{"mode":"agent"},"strategy":{"delivery":"commit","target":"main"}}' --json
+  --schema standard --type bugfix \
+  --composition '{"actors":{"count":"single"},"strategy":{"delivery":"commit","target":"main"}}' --json
 planstage list --json
 ```
 
 Compare `schema`, `type`, `strategy` and `composition.execution` in the `list` output. Open the files named by `path`. Search includes traceability. Total includes reproduction, root cause and regression sections.
 
-Both plans are drafts. Before the first assignment, fill the required sections and specify paths for parallel stages. At creation you can supply `--sections` and `--stage-files '{"ST-01":["src/search.ts"],"ST-02":["tests/search.ts"]}'`. For an existing plan preview and apply `migrate-composition` to change stage paths. Then [publish the basis and assign a stage](coordination.md#управляемые-планы-v3).
+Both plans are drafts. Before the first assignment, fill the required sections and specify paths for parallel stages. At creation you can supply `--sections` and `--stage-files '{"ST-01":["src/search.ts"],"ST-02":["tests/search.ts"]}'`. For an existing plan preview and apply `migrate-composition` to change stage paths. Then [publish the basis and assign a stage](coordination.md#управляемые-планы-v4).
 
 ### How settings resolve
 
@@ -240,4 +235,4 @@ If the project requires plan approval or merge, portable v4 schemas are preview-
 
 To require independent stage review and manual acceptance for one plan, use `--composition '{"review":{"stage":"required","independent":true},"acceptance":{"manual":"required"}}'`. The corresponding check returns `UNKNOWN` without [trusted attestations](coordination.md#доверие-и-восстановление).
 
-When enrolling an existing project, stop writes from older clients and check [the inventory for every status](migration.md#before-enrollment) with `list --status`. The enrollment preview reports only the count. Registered v2 plans keep their eligibility rules until migration. Once enrolled, writes require the full plan ID, `--actor` and, on apply, `--operation-id`. Restoring old Markdown after migration cannot restore a registry exemption.
+For an existing project, check [installation state](migration.md#installation-checks) first. Existing local v2 plans stay local. Keep using the original client with an older registry.

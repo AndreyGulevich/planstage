@@ -91,13 +91,13 @@ export function createGithubProvider({
         known(id(reviewer) && id(app) && name?.trim());
         const reviews = await get(path + "/reviews", { per_page: "100" });
         known(Array.isArray(reviews) && reviews.length < 100);
-        let approved = false;
+        let reviewId: number | undefined;
         for (const review of reviews) {
           known(id(review.user?.id) && id(review.id) && typeof review.state === "string");
           if (review.user.id !== reviewer || ["COMMENTED", "PENDING"].includes(review.state)) continue;
-          approved = review.state === "APPROVED" && review.commit_id === head;
+          reviewId = review.state === "APPROVED" && review.commit_id === head ? review.id : undefined;
         }
-        check(approved && reviewer !== pr.user.id, "Нет актуального одобрения GitHub");
+        check(reviewId && reviewer !== pr.user.id, "Нет актуального одобрения GitHub");
         const runs = await get("/commits/" + head + "/check-runs", { filter: "latest", per_page: "100" });
         known(Array.isArray(runs.check_runs) && runs.total_count === runs.check_runs.length);
         const matches = runs.check_runs.filter((r: any) => r.name === name && r.app?.id === app);
@@ -113,7 +113,7 @@ export function createGithubProvider({
         same(link.head.sha, head);
         same(link.base.sha, pr.base.sha);
         check(run.status === "completed" && run.conclusion === "success", "Проверка GitHub не завершена успешно");
-        proof = { approver: reviewer, run: run.id };
+        proof = { approver: reviewer, reviewId, approvalHead: head, run: run.id, runHead: head };
       }
       if (merged || verify) {
         const ancestor = merged ?? base;

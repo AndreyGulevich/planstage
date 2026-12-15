@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-Before [enrollment](coordination.md), every plan in PlanStage 0.12.1 has `schemaVersion: 2` and a saved `strategy`. Set up new projects with `init`. For an older configuration or catalog, [migrate the catalog](migration.md#catalog-migration) first. The examples below combine four workflows in a portable project. After building from source, run `node examples/delivery/run.mjs` from the repository root. It creates a temporary Git repository, uses simulated GitLab responses and produces three receipts.
+In a new Git project [init](coordination.md) connects a format 3 registry. These PlanStage 0.13.0 examples create v4 plans. For older local v2 installations see [catalog migration](migration.md#catalog-migration). Run `node examples/delivery/run.mjs` after building to see three receipts in a temporary Git repository with simulated GitLab responses.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ Before [enrollment](coordination.md), every plan in PlanStage 0.12.1 has `schema
 | Several developers need review and CI per stage | One MR into epic/team | Also verify the final MR into main. Requires GitLab access |
 | One series of changes needs a single review | One commit on epic/solo | Git verifies ancestry in main. Select mr for squash |
 
-The examples below use v2 and the [project schema](schemas.md). For [managed v3 plans](schemas.md#two-plans-in-one-project), select the schema and strategy per plan. Set the strategy with `--preset` or `--composition '{"strategy":{"delivery":"mr","target":"main"}}'`. The v2 creation flags `--delivery`, `--target`, `--epic` and `--epic-merge` correspond to the fields `delivery`, `target`, `epic` and `epicMerge` inside `strategy` in v3.
+Select a [schema](schemas.md) and strategy through `--preset` or `--composition`. Set `delivery`, `target`, `epic` and `epicMerge` inside `strategy`. The top-level flags `--delivery`, `--target`, `--epic` and `--epic-merge` are specific to local v2.
 
  Lightweight covers goal, scope, stages and checks. Standard adds architecture, risks and requirements. Strict also requires traceability, evidence and limits. All three support these delivery options. Inherited rules such as requireStageMerge and requireSuccessfulCI exclude commits. See [enterprise](#enterprise) for mandatory explicit selection.
 
@@ -20,7 +20,7 @@ The examples below use v2 and the [project schema](schemas.md). For [managed v3 
 Run [the standalone example](../examples/delivery/reviewed-plan.mjs) with `node examples/delivery/reviewed-plan.mjs` after building. It uses real local Git branches and simulated GitLab approvals and CI. See the [Russian walkthrough](reviewed-plan.ru.md) for all commands.
 
 1. Initialize a new project with `--schema standard --provider gitlab --branch main`. Keep `git.base: origin/main`, `git.target: refs/heads/main`, `provider.type: gitlab` and `workflow.delivery: mr`. Add the block below if you need more delivery options.
-2. Fetch main, branch from origin/main and run `planstage create --name Labels --slug labels --issue DEMO-4 --base origin/main`. This saves the same direct strategy as `--delivery mr --target main`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
+2. Fetch main, branch from origin/main and run `planstage create --name Labels --slug labels --issue DEMO-4 --base origin/main`. This saves the same direct strategy as `composition.strategy: {delivery: mr, target: main}`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
 3. Run `planstage change check` on !10 before merging and again with `--merged` afterwards. Verify the source, the approved document and its presence on main in trusted CI. Require READY. Portable schemas do not bind this MR to `next --verified`. Enabling `requirePlanApproval` or `requirePlanMerge` there leaves approval unknown.
 4. Branch ST-01 from the updated main. Merge !11 into main after review and CI. Record !11 as Merged and verify CHECK-01 against its integration SHA. Require `next --verified` to allow ST-02. Repeat for !12 from fresh main.
 5. Refresh the target SHA for both MRs and regenerate evidence for the final document. Only !11 and !12 belong in `mergeRequests`. Use [acceptance and complete](#resume-and-close) without `epicRequest`. For protected main, submit the receipt and document move in a separate administrative MR !13.
@@ -37,7 +37,7 @@ planDelivery:
   epicMerge: [none, git, mr]
 ```
 
-Both lists are required. Remove `none` to require integration for every epic. Set `epicMerge: [mr]` to require GitLab review. When omitted, `--epic-merge` defaults to none if allowed, otherwise the only allowed method. With `[git, mr]` specify one explicitly. New options require `--delivery` and only epics take `--epic-merge`.
+Both lists are required. Remove `none` to require integration for every epic. Set `epicMerge: [mr]` to require GitLab review. When omitted, `epicMerge` defaults to none if allowed, otherwise the only allowed method. With `[git, mr]` specify one explicitly. New options require `delivery` and only epics take `epicMerge`.
 
 By default, `create` saves the direct mode from `workflow.delivery` and the short branch from `git.target`. For example, `mr` and `refs/heads/main` produce `strategy: { delivery: mr, target: main }`. The same mode can be selected explicitly. Without `planDelivery` only the default is available. An explicit `planDelivery.allowed` restricts every mode, including the default. List the default there to keep using it. Inherited and trusted limits apply when creating and reading plans. Before tightening them, check all saved strategies.
 
@@ -49,12 +49,12 @@ By default, `create` saves the direct mode from `workflow.delivery` and the shor
 | manual | manual | direct-manual | — |
 
 ```sh
-planstage create --name Copy --slug copy --issue DEMO-1 --delivery commit --target main
-planstage create --name Search --slug search --issue DEMO-2 --delivery mr --epic epic/team --epic-merge mr
-planstage create --name Timer --slug timer --issue DEMO-3 --delivery commit --epic epic/solo --epic-merge git
+planstage create --name Copy --slug copy --issue DEMO-1 --composition '{"strategy":{"delivery":"commit","target":"main"}}'
+planstage create --name Search --slug search --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","epic":"epic/team","epicMerge":"mr"}}'
+planstage create --name Timer --slug timer --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","epic":"epic/solo","epicMerge":"git"}}'
 ```
 
-Use `--dry-run` to preview. `--base` resolves the starting Git reference during creation. `--target` names the final branch and must agree with `git.target`. `--epic` selects an intermediate branch for the stages. Use short names. Commit the plans, branch from that commit and manage commits, branches and MRs through Git and GitLab.
+Use `--dry-run` to preview. `--base` resolves the starting Git reference during creation. `target` names the final branch and must agree with `git.target`. `epic` selects an intermediate branch for the stages. Use short names. Commit the plans, branch from that commit and manage commits, branches and MRs through Git and GitLab.
 
 Equivalent API calls in a fresh project with the same settings follow. Replace the example URL with the trusted project matching origin. Omit provider for local use.
 
@@ -63,14 +63,14 @@ import { createPlanStage, createGitlabProvider } from "planstage";
 
 const provider = createGitlabProvider({ project: "https://git.example.test/team/project" });
 const api = createPlanStage({ root: process.cwd(), provider });
-api.create({ name:"Copy", slug:"copy", issue:"DEMO-1", delivery:"commit", target:"main" });
-api.create({ name:"Search", slug:"search", issue:"DEMO-2", delivery:"mr", epic:"epic/team", epicMerge:"mr" });
-api.create({ name:"Timer", slug:"timer", issue:"DEMO-3", delivery:"commit", epic:"epic/solo", epicMerge:"git" });
+await api.create({ name:"Copy", slug:"copy", issue:"DEMO-1", composition:{ strategy:{ delivery:"commit", target:"main" } } });
+await api.create({ name:"Search", slug:"search", issue:"DEMO-2", composition:{ strategy:{ delivery:"mr", epic:"epic/team", epicMerge:"mr" } } });
+await api.create({ name:"Timer", slug:"timer", issue:"DEMO-3", composition:{ strategy:{ delivery:"commit", epic:"epic/solo", epicMerge:"git" } } });
 ```
 
 ## Document and evidence
 
-A v2 document stores its strategy in the YAML header. Use one of these rows per plan. Replace SHA1 and SHA2 with full commit IDs and !7 with the actual MR number. After the check passes, add `| CHECK-01 | ST-01 Verify label | Passed |` in checks.
+A v4 document stores its strategy in the YAML header. Use one of these rows per plan. Replace SHA1 and SHA2 with full commit IDs and !7 with the actual MR number. After the check passes, add `| CHECK-01 | ST-01 Verify label | Passed |` in checks.
 
 | Plan | Stage row | Arguments after author in proofFor | Progress |
 | --- | --- | --- | --- |
@@ -99,36 +99,41 @@ Both MR objects use `{ number, target, base, head, merged }`. For Search, stageM
 
 Each MR needs approval and a successful MR pipeline on the source SHA. PlanStage checks `source: merge_request_event` and `ref: refs/merge-requests/<iid>/head`, where `<iid>` is the MR number. A successful `push` pipeline on the same SHA does not qualify.
 
-For commits followed by a final MR, choose `--epic-merge mr` and pass `sha2, undefined, epicRequest`. With none, you can close on the epic. With git, update both local branches and use a complete history. Fast-forward and regular merges work. Mixed Git and GitLab checks require matching epic tips. MR stages with MR integration only need the remote branches. Keep the epic until you have a receipt. Disable automatic source branch deletion.
+For commits followed by a final MR, choose `epicMerge: mr` and pass `sha2, undefined, epicRequest`. With none, you can close on the epic. With git, update both local branches and use a complete history. Fast-forward and regular merges work. Mixed Git and GitLab checks require matching epic tips. MR stages with MR integration only need the remote branches. Keep the epic until you have a receipt. Disable automatic source branch deletion.
 
 ## Resume and close
 
+Fill in the draft and publish the approved revision with `planstage publish-basis "$ID" --revision "$REV" --json`. After claiming, use [write](coordination.md#назначение-результат-и-передача) with the latest assignment version. Move through `In progress` and `Review`, record delivery with evidence for the resulting text, release the assignment, update CHECK and republish the new revision with fresh evidence.
+
 For the first stage without dependencies, omit the evidence file. Use the full plan ID.
-Set ST, REV and DIGEST from the `stage`, `revision` and `eligibilityDigest` returned by `next`.
-For GitLab configure glab and add `--project "$PROJECT"` with the trusted HTTPS URL to both commands. Require exit code 0 and `READY` from both before starting.
+Set ST, REV and DIGEST from the `next`, `revision` and `eligibilityDigest` returned by `next`.
+For GitLab configure glab and add `--project "$PROJECT"` with the trusted HTTPS URL to all three commands. Require exit code 0 and `READY` from all three before starting.
 
 ```sh
 planstage next "$ID" --verified --json
 planstage context "$ID" "$ST" --revision "$REV" --eligibility-digest "$DIGEST" --json
+planstage claim "$ID" --stage "$ST" --revision "$REV" --json
 ```
 
 For catalog selection use `planstage next --verified --file all.json` with `{"byPlan":{"PLAN-20261213-COPY":{"records":[]}}}`, substituting actual IDs and complete evidence objects. For one ID and context pass just that plan's object. For GitLab supply a trusted HTTPS project URL and configure glab. Omit `--project` and its value for local workflows. The CLI only contacts GitLab on explicit request.
 
-For a stage with prerequisites, pass the same evidence file to both commands.
+For a stage with prerequisites, pass the same evidence file to all three commands.
 
 ```sh
 planstage next "$ID" --verified --file proof.json --project "$PROJECT" --json
 planstage context "$ID" "$ST" --revision "$REV" --eligibility-digest "$DIGEST" --file proof.json --project "$PROJECT" --json
+planstage claim "$ID" --stage "$ST" --revision "$REV" --file proof.json --project "$PROJECT" --json
 ```
 
 After all stages are complete, refresh REV from `planstage read "$ID" checks --json`.
 Regenerate proof.json for that revision.
 
 ```sh
+planstage publish-basis "$ID" --revision "$REV" --file proof.json --project "$PROJECT" --json
 planstage delivery "$ID" --file proof.json --project "$PROJECT" --json
 planstage acceptance "$ID" --file proof.json --project "$PROJECT" --json
 planstage complete "$ID" --file proof.json --reason OK --revision "$REV" --project "$PROJECT" --dry-run --json
-planstage complete "$ID" --file proof.json --reason OK --revision "$REV" --project "$PROJECT" --preview-digest "$PREVIEW" --json
+planstage complete "$ID" --file proof.json --reason OK --revision "$REV" --project "$PROJECT" --digest "$PREVIEW" --json
 planstage receipt "$ID" --json
 ```
 
@@ -160,10 +165,10 @@ planDelivery:
 ```
 
 ```sh
-planstage create --name Search --slug search --issue DEMO-1 --delivery mr --target next
-planstage create --name Cards --slug cards --issue DEMO-2 --delivery mr --target next --epic epic/cards --epic-merge mr
-planstage create --name Labels --slug labels --issue DEMO-3 --delivery commit --target next
-planstage create --name Index --slug index --issue DEMO-4 --delivery commit --target next --epic epic/index --epic-merge git
+planstage create --name Search --slug search --issue DEMO-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}'
+planstage create --name Cards --slug cards --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","target":"next","epic":"epic/cards","epicMerge":"mr"}}'
+planstage create --name Labels --slug labels --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","target":"next"}}'
+planstage create --name Index --slug index --issue DEMO-4 --composition '{"strategy":{"delivery":"commit","target":"next","epic":"epic/index","epicMerge":"git"}}'
 ```
 
 Every stage inherits the strategy. For MR delivery record Merged, the MR number and integration SHA. For Committed record a full regular commit SHA. Check approval and dependency order before each stage. The catalog is local. Require READY from a trusted readiness check before work. UNKNOWN stops work. Keep the epic until acceptance confirms its current tip via Git ancestry or the merged integration MR. Use MR for squash. Never use `none`.

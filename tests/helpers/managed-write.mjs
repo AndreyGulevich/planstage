@@ -26,7 +26,7 @@ export function prepare(root,input) {
 export async function fixture(adapter) {
   const root = realpathSync(emptyProject().cwd);
   const registry = checkedRegistry(adapter === "local" ? localRegistry(root,"p") : new MemoryRegistry());
-  const env = {root,project:"p",binding:{mode:"declared"},registry,guard() {}};
+  const env = {root,project:"p",binding:{format:3},registry,guard() {}};
   for (const path of ["plan","index"]) writeFileSync(join(root,path),"old");
   const journal = join(root,".git","agent-plan-create.json");
   const read = () => registry.read("p");

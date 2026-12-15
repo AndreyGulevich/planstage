@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { installedCheckCommand } from "../providers/codex-rpc.mjs";
 import { readBinding } from "../storage/git-registry.js";
 import { links, ownerAlive, persistResult, reserve, reserveOpening, resolveLink } from "../storage/codex-links.mjs";
+import { actorContext } from "./actor.mjs";
 import { access, historyAccess, sensitive } from "./codex-access.mjs";
 import { isPending, observation } from "./codex-observe.mjs";
 import { blocked, environment, hash, unknown } from "./enroll.mjs";
@@ -42,8 +43,9 @@ function conditions({
 function targetOf({ plan, actor, mode }, { intent, stage }) {
   return { plan, actor, mode, intent, stage };
 }
-function claimInput({ plan, actor }, { stage, revision, claimOperationId, registryVersion }) {
-  return { plan, actor, stage, revision, operationId: claimOperationId, expectedRegistryVersion: registryVersion };
+function claimInput({ plan, actor }, { stage, revision, claimOperationId, registryVersion, claimDigest }) {
+  return { plan, actor, stage, revision, operationId: claimOperationId, expectedRegistryVersion: registryVersion,
+    ...(claimDigest && { eligibilityDigest:claimDigest }) };
 }
 function claimed(input, result) {
   return (
@@ -102,7 +104,8 @@ async function safe(action) {
   try {
     return await action();
   } catch (error) {
-    return error.message === "CONFLICT" ? blocked("CONFLICT") : unknown("CODEX_UNAVAILABLE");
+    if (["CONFLICT","ACTOR_REQUIRED","ACTOR_CHANGED"].includes(error.message)) return blocked(error.message);
+    return unknown(error.message === "ACTOR_SELECTION_INVALID" ? error.message : "CODEX_UNAVAILABLE");
   }
 }
 
@@ -118,10 +121,10 @@ export function codex(base, api) {
     if (command.startsWith("./") && command === installedCheckCommand(root)) return command;
     return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(command) ? command : undefined;
   }
-  async function admission(target, requestId) {
+  async function admission(target, requestId, actorSource) {
     const command = checkCommand();
     if (target.intent === "implement" && !command) return blocked("CODEX_CHECK_UNAVAILABLE");
-    const result = await access(base, api, target, requestId, command);
+    const result = await access(base, api, target, requestId, command, actorSource);
     if (target.intent === "implement" && result.status === "READY") {
       const guard = result.value.guard;
       result.value.guard = async () => {
@@ -164,12 +167,14 @@ export function codex(base, api) {
     return current;
   }
   async function preview(input) {
-    const target = structuredClone(input),
+    const selected = actorContext(base, input.actor);
+    const { actor, actorSource } = selected;
+    const target = { ...structuredClone(input), actor },
       requestId = randomUUID(),
       p = await probe();
     if (target.intent === "implement" && p.reasons.includes("CODEX_CHECK_UNAVAILABLE"))
       return blocked("CODEX_CHECK_UNAVAILABLE");
-    const result = await admission(target, requestId);
+    const result = await admission(target, requestId, actorSource);
     if (result.status !== "READY") return result;
     const a = result.value,
       { revision, text, claim, branch, head } = a;
@@ -180,7 +185,7 @@ export function codex(base, api) {
       ? ready(hash({ target, requestId, text }))
       : selection(store.read(), store.scope, target, requestId, a, canConfirmIntent(), p.permissions);
     if (digest.status !== "READY") return digest;
-    if (!copyOnly) remember(previews, requestId, { target: structuredClone(target), scope: store.scope, digest: digest.value, permissions: p.permissions });
+    if (!copyOnly) remember(previews, requestId, { actorSource, target: structuredClone(target), scope: store.scope, digest: digest.value, permissions: p.permissions });
     return ready({ requestId, digest: digest.value, revision, text, claim, copyOnly, branch, head, target,
       ...(!copyOnly && p.permissions && { permissions: p.permissions }) });
   }
@@ -192,7 +197,7 @@ export function codex(base, api) {
     return { outcome: result, external: env.binding.external };
   }
 
-  async function authorize(p, store, j, link) {
+  async function checkGroup(p, store, j, link) {
     const group = j.groups.find((g) => g.groupId === link?.groupId && g.scope === store.scope);
     if (!group) return blocked("NOT_FOUND");
     const result = await historyAccess(base, api, group.plan, group.actor);
@@ -213,12 +218,12 @@ export function codex(base, api) {
     const store = storeFor(p),
       j = store.read(),
       link = chat(j, id);
-    const allowed = await authorize(p, store, j, link);
+    const allowed = await checkGroup(p, store, j, link);
     if (allowed.status !== "READY") return allowed;
     if (!link.threadId) return blocked("NO_CHAT");
     await readThread(link.threadId);
     requireMatch((await verify(p, store)).canOpen);
-    const fresh = await authorize(p, store, j, link);
+    const fresh = await checkGroup(p, store, j, link);
     if (fresh.status !== "READY") return fresh;
     await allowed.value.guard();
     const latest = store.read(),
@@ -236,7 +241,8 @@ export function codex(base, api) {
     return ready({ opened: true });
   }
 
-  async function reconcile({ plan, actor, requestId }) {
+  async function reconcile({ plan, actor:explicit, requestId }) {
+    const { actor, guardActor } = actorContext(base, explicit);
     if (!uuid(requestId)) return blocked("INVALID_TARGET");
     const p = await probe();
     if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
@@ -247,6 +253,7 @@ export function codex(base, api) {
     const fresh = await historyAccess(base, api, plan, actor);
     if (fresh.status !== "READY") return fresh;
     await allowed.value.guard();
+    guardActor();
     const journal = store.read();
     const existing = record(journal, requestId);
     if (existing) {
@@ -273,16 +280,26 @@ export function codex(base, api) {
       const existing = record(snapshot, requestId);
       requireMatch(existing && existing.digest === digest);
       if (existing.permissions && acceptDesktopPermissions !== true) return blocked("CODEX_PERMISSIONS_REQUIRED");
-      const allowed = await authorize(p, store, snapshot, chat(snapshot, existing.linkId));
+      const allowed = await checkGroup(p, store, snapshot, chat(snapshot, existing.linkId));
       if (allowed.status !== "READY") return allowed;
       await allowed.value.guard();
+      if (existing.actorSource && existing.actorSource !== "explicit") {
+        const current = actorContext(base);
+        if (current.actor !== allowed.value.group.actor || current.actorSource !== existing.actorSource)
+          return unknown("ACTOR_CHANGED");
+      }
       return ready(view(existing));
     }
     if (record(j, requestId)) return replay(j);
     requireMatch(saved && saved.permissions === p.permissions && saved.digest === digest && saved.expires > Date.now());
-    const { target } = saved;
+    const { target, actorSource } = saved;
+    const selectedActor = actorContext(base, actorSource === "explicit" ? target.actor : undefined);
+    if (selectedActor.actor !== target.actor || selectedActor.actorSource !== actorSource) {
+      previews.delete(requestId);
+      return blocked("ACTOR_CHANGED");
+    }
     if (!enabled(p, target)) return blocked("CODEX_UNAVAILABLE");
-    const result = await admission(target, requestId);
+    const result = await admission(target, requestId, actorSource);
     if (result.status !== "READY") return result;
     const a = result.value;
     const selected = selection(j, store.scope, target, requestId, a, canConfirmIntent(), p.permissions);
@@ -294,7 +311,7 @@ export function codex(base, api) {
     try {
       requireMatch(previews.get(requestId) === saved && saved.expires > Date.now());
       reserved = store.change(j.version, (draft) => {
-        reserve(draft, store.scope, target, { requestId, digest, permissions: p.permissions, ...conditions(a) });
+        reserve(draft, store.scope, target, { requestId, digest, permissions: p.permissions, actorSource, claimDigest:a.claimDigest, ...conditions(a) });
       });
     } catch (error) {
       if (error.message === "CONFLICT") return replay(store.read());
@@ -306,7 +323,12 @@ export function codex(base, api) {
     // до первой успешной сверки в любом экземпляре этого процесса.
     const receipt = {};
     try {
-      return await dispatch(p, store, target, row, a, receipt);
+      const result = await dispatch(p, store, target, row, a, receipt);
+      // После отправки исход уже может быть записан. Не сбрасывать в UI
+      // резерв запроса до сверки от имени первоначального исполнителя.
+      try { selectedActor.guardActor(); }
+      catch { return unknown("ACTOR_CHANGED"); }
+      return result;
     } catch (error) {
       ended.set(row.clientUserMessageId, receipt);
       throw error;
@@ -347,11 +369,14 @@ export function codex(base, api) {
         const input = claimInput(target, r);
         await a.guard();
         save((row) => (row.phase = "claiming"));
-        let result = await api.managed.claim(input).catch(() => null);
+        // Передаём явное имя только при разовом выборе. Для сверки результата
+        // нужен уже нормализованный вход с определённым ID.
+        const claim = r.actorSource === "explicit" ? input : { ...input, actor:undefined };
+        let result = await api.managed.claim(claim).catch(() => null);
         if (result?.status === "BLOCKED") return done("failed", "CLAIM_BLOCKED");
         if (!claimed(input, result)) result = (await lookup(input)).outcome;
         if (!claimed(input, result)) return done("unknown", "CLAIM_UNCERTAIN");
-        const after = await admission(target, requestId);
+        const after = await admission(target, requestId, r.actorSource);
         if (after.status !== "READY" || !owns(r, result, after.value)) return done("failed", "CLAIM_CHANGED");
         a = after.value;
         await saveResult((row) => Object.assign(row, conditions(a), { phase: "reserved" }));
@@ -389,9 +414,12 @@ export function codex(base, api) {
         (turns.length ? uuid(turns[0]?.id) : nextCursor === null));
       const previousTurnId = turns[0]?.id ?? null;
       await verify(p, store, target);
-      const final = await admission(target, requestId);
+      const final = await admission(target, requestId, r.actorSource);
       if (final.status !== "READY" || !matches(r, final.value))
         return done("failed", "ACCESS_CHANGED", { stale: true });
+      // Пока внешний источник подтверждал ревью, Desktop мог сменить чат или профиль.
+      await readThread(link.threadId);
+      await verify(p, store, target);
       await final.value.guard();
       save((row) => Object.assign(row, { phase: "sending", previousTurnId }));
       const { queueId } = await desktop.enqueue(link.threadId, r.clientUserMessageId, final.value.text);
@@ -427,7 +455,7 @@ export function codex(base, api) {
       r = record(j, requestId);
     if (!r) return blocked("NOT_FOUND");
     const link = chat(j, r.linkId);
-    const allowed = await authorize(p, store, j, link);
+    const allowed = await checkGroup(p, store, j, link);
     if (allowed.status !== "READY") return allowed;
     const { group, guard } = allowed.value,
       target = targetOf(group, r);
@@ -461,14 +489,17 @@ export function codex(base, api) {
         link,
         includeExcerpt,
       ));
-    const result = await admission(target, requestId);
+    const result = await admission(target, requestId, r.actorSource);
     const stale = result.status !== "READY" || !matches(r, result.value);
+    if (check) await readThread(link.threadId);
     await verify(p, store, check ? target : undefined);
     if (check) {
       await guard();
       if (stale || !seen.turnId || seen.view.phase !== "accepted") return blocked("NOT_ACTIVE");
       await result.value.guard();
-      requireMatch(hash(record(store.read(), requestId)) === hash(r));
+      const latest = store.read();
+      requireMatch(hash(record(latest, requestId)) === hash(r) &&
+        link.state === "current" && hash(chat(latest, r.linkId)) === hash(link));
       return ready({ plan: group.plan, stage: r.stage, revision: r.revision, actor: group.actor });
     }
     const next = { ...r, ...receipt, stale };
@@ -494,7 +525,7 @@ export function codex(base, api) {
       } else finish(next, "failed", r.assignmentVersion ? "ASSIGNED_NOT_SENT" : "NOT_SENT");
     }
     // Устаревший допуск к этапу не отменяет проверку права читать и менять журнал.
-    const fresh = await authorize(p, store, j, link);
+    const fresh = await checkGroup(p, store, j, link);
     if (fresh.status !== "READY") return fresh;
     await guard();
     if (dismiss !== undefined && canDismiss) finish(next, "dismissed");
@@ -559,7 +590,8 @@ export function codex(base, api) {
     if (ids.size) await verify(p, store);
   }
 
-  async function history(plan, actor) {
+  async function history(plan, explicit) {
+    const { actor, guardActor } = actorContext(base, explicit);
     const p = await probe();
     if (!validHash(p.profileHash)) return blocked("CODEX_UNAVAILABLE");
     const allowed = await historyAccess(base, api, plan, actor);
@@ -572,6 +604,7 @@ export function codex(base, api) {
     const fresh = await historyAccess(base, api, plan, actor);
     if (fresh.status !== "READY") return fresh;
     await allowed.value.guard();
+    guardActor();
     const j = store.read();
     return ready(
       groups.map(({ mode, generation, groupId }) => ({

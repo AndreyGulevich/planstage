@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { createPlanStage } from "../index.js";
-import { uiAuthority } from "../application/authority.js";
 import { marker } from "../storage/git-files.mjs";
 import { resolveProject } from "../config/resolve.js";
 import { migrationReport } from "../application/builder.mjs";
@@ -20,12 +19,12 @@ const assets = new Map([
 const actions = new Set(["catalog", "sections", "preview", "create", "previewPreset", "savePreset"]);
 /**
  * @param {string} root
- * @param {Pick<import("../index.js").PlanStageOptions, "desktop" | "authority">} [options]
+ * @param {Pick<import("../index.js").PlanStageOptions, "desktop">} [options]
  */
 export async function startUI(root, options = {}) {
   const { desktop } = options;
-  const authority = uiAuthority(options.authority);
-  const codex = desktop && (await import("./codex.mjs")).codexRoutes(root, desktop, options.authority);
+  if ("authority" in options) throw Error("Параметр authority удалён");
+  const codex = desktop && (await import("./codex.mjs")).codexRoutes(root, desktop);
   let key = secret(),
     localChoice,
     token,
@@ -85,24 +84,15 @@ export async function startUI(root, options = {}) {
           selectActor: ["actor"],
         }[action];
         if (Object.keys(input).some((key) => !fields.includes(key))) return send(400, {});
-        const { workspace } = createPlanStage({ root, authority });
-        const checkActor = async () => {
-          if (action !== "work") return;
-          const { mode, actor } = await workspace.actorOptions();
-          if (mode === "unavailable" || (mode === "verified" && (!actor || actor !== input.actor)))
-            throw Error("WRONG_ACTOR");
-        };
-        await checkActor();
-        const result = await workspace[action](input[fields[0]]);
-        await checkActor();
-        if (action === "actorOptions" || action === "selectActor") {
-          if (result.mode === "local" && !marker(root)) {
-            const scope = JSON.stringify(resolveProject(root));
-            if (action === "selectActor") localChoice = { scope, actor: result.actor };
-            else if (localChoice?.scope === scope) result.actor = localChoice.actor;
-            else localChoice = undefined;
-          } else localChoice = undefined;
-        }
+        const { workspace } = createPlanStage({ root });
+        const local = !marker(root);
+        const scope = local && JSON.stringify(resolveProject(root));
+        if (!local || localChoice?.scope !== scope) localChoice = undefined;
+        const actor = action === "work" && input.actor === undefined ? localChoice?.actor : input[fields[0]];
+        const result = await workspace[action](actor);
+        if (local && action === "selectActor") localChoice = { scope, actor: result.actor };
+        if (localChoice && action === "actorOptions" && result.source === "local")
+          Object.assign(result,{actor:localChoice.actor,source:"explicit"});
         return send(200, result);
       }
       if (!actions.has(action)) return send(404, {});

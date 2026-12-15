@@ -18,7 +18,7 @@
 Первые три схемы переносимы. В `strict` укажите в `traceability` связи вида
 `FR-01 → ST-01 → CHECK-01` с существующими записями.
 
-Настройки проекта используют `version: 2`, определения схем — `version: 1`. В заголовке плана поле `schemaVersion` равно 2, 3 или 4. Все три формата сохраняют `strategy`. У управляемых планов v3 и v4 в API также доступно поле `composition`. Для записи v4 нужен [протокол реестра 2](migration.md#registry-protocol-2). Перед сменой схемы [перенесите старые настройки и планы](migration.md#catalog-migration).
+Настройки проекта используют `version: 2`, определения схем — `version: 1`. В заголовке плана поле `schemaVersion` равно 2, 3 или 4. Все три формата сохраняют `strategy`. У управляемых планов v3 и v4 в API также доступно поле `composition`. Для записи v4 нужен [формат реестра 3](migration.md#registry-format-3). Перед сменой схемы [перенесите старые настройки и планы](migration.md#catalog-migration).
 
 Для [enterprise и его наследников](plan-delivery.ru.md#enterprise) наследуйте фиксированную структуру через `sections: {}`. Потомок может добавить обязательные правила workflow и сузить `planDelivery`. Разрешения проекта, родителей и доверенного источника пересекаются. Исключите `workflow.delivery` и `schemaVersion` из конфигурации.
 
@@ -168,12 +168,12 @@ planstage check --all
 
 ## Два плана в одном проекте
 
-В v3 схема задаёт базовые разделы, тип добавляет обязательные разделы, а стратегия определяет способ поставки. Например, в одном каталоге можно вести такие планы.
+В v4 схема задаёт базовые разделы, тип добавляет обязательные разделы, а стратегия определяет способ поставки. Например, в одном каталоге можно вести такие планы.
 
 | План | Схема и тип | Поставка | Выполнение |
 | --- | --- | --- | --- |
 | Search | `strict` + `feature` | MR в `main` | До двух независимых этапов одновременно, люди и агенты |
-| Total | `standard` + `bugfix` | Коммит в `main` | По одному этапу, один активный агент |
+| Total | `standard` + `bugfix` | Коммит в `main` | По одному этапу, один исполнитель |
 
 Для примера нужен новый Git-проект с первым коммитом в `main` и установленным CLI. Создание черновиков не обращается к GitLab. Для подтверждения MR позже понадобится провайдер GitLab.
 
@@ -188,7 +188,6 @@ planDelivery:
   allowed: [direct-commit, direct-mr]
   epicMerge: [none]
 composition:
-  projectId: shop
   actors: {alice: human, bot: agent}
   allowed:
     schemas: [standard, strict]
@@ -201,27 +200,23 @@ composition:
       schema: strict
       type: feature
       execution: {mode: parallel, maxParallel: 2}
-      actors: {mode: mixed}
       strategy: {delivery: mr, target: main}
 ```
 
-Проверьте результат первой команды и подставьте значение `digest` вместо `<digest>`. Режим `declared` подходит для доверенной локальной среды. Он принимает имя без проверки личности.
+Убедитесь, что `planstage catalog --json` показывает протокол 3.
 
 ```sh
-planstage enroll --project shop --mode declared --actor alice --dry-run --json
-planstage enroll --project shop --mode declared --actor alice --operation-id join-1 --digest '<digest>' --json
-
 planstage create --name Search --slug search --issue SHOP-1 --base main \
-  --actor alice --operation-id search-1 --preset team --json
+  --preset team --json
 planstage create --name Total --slug total --issue SHOP-2 --base main \
-  --actor alice --operation-id total-1 --schema standard --type bugfix \
-  --composition '{"actors":{"mode":"agent"},"strategy":{"delivery":"commit","target":"main"}}' --json
+  --schema standard --type bugfix \
+  --composition '{"actors":{"count":"single"},"strategy":{"delivery":"commit","target":"main"}}' --json
 planstage list --json
 ```
 
 В выводе `list` сравните `schema`, `type`, `strategy` и `composition.execution` у обоих планов. Откройте файлы по полю `path`. У Search есть раздел трассировки, у Total — воспроизведение ошибки, причина и проверка регрессии.
 
-Это черновики. До первого назначения заполните обязательные разделы и укажите пути этапов параллельного плана. При создании их можно передать через `--sections` и `--stage-files '{"ST-01":["src/search.ts"],"ST-02":["tests/search.ts"]}'`. Для уже созданного плана меняйте пути через `migrate-composition` с предварительным просмотром. Затем [опубликуйте общую редакцию и назначьте исполнителя](coordination.md#управляемые-планы-v3).
+Это черновики. До первого назначения заполните обязательные разделы и укажите пути этапов параллельного плана. При создании их можно передать через `--sections` и `--stage-files '{"ST-01":["src/search.ts"],"ST-02":["tests/search.ts"]}'`. Для уже созданного плана меняйте пути через `migrate-composition` с предварительным просмотром. Затем [опубликуйте общую редакцию и назначьте исполнителя](coordination.md#управляемые-планы-v4).
 
 ### Как выбираются настройки
 
@@ -241,4 +236,4 @@ planstage list --json
 
 Для отдельного плана можно потребовать независимое ревью и ручную приёмку через `--composition '{"review":{"stage":"required","independent":true},"acceptance":{"manual":"required"}}'`. Нужны [доверенные свидетельства](coordination.md#доверие-и-восстановление). Без них соответствующая проверка вернёт `UNKNOWN`.
 
-При подключении существующего проекта остановите запись в старых клиентах и [сверьте перечень через `list --status` для всех состояний](coordination.md#до-подключения). Просмотр `enroll` показывает только число планов. Зарегистрированные v2 сохраняют правила допуска до явной миграции. Сразу после подключения для записи нужны полный ID, `--actor` и при применении `--operation-id`. Возврат старого Markdown после миграции не восстанавливает исключение в реестре.
+Для существующего проекта сначала проверьте [состояние установки](coordination.md#до-подключения). Установка обновления сохраняет локальную работу v2. Для старого реестра используйте исходный клиент.

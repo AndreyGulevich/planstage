@@ -1,5 +1,4 @@
 {
-  "actor": "alice",
   "name": "Сигнал таймера",
   "slug": "bell",
   "issue": "TASK-2",

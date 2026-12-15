@@ -1,18 +1,20 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {connect,setup,draft,request,ready} from "../helpers/managed.mjs";
+import {coordination,localV2,seedRegistry} from "../helpers/coordination.mjs";
+import {draft,request,ready} from "../helpers/managed.mjs";
 test("Общие проверки во всех входах API",async()=>{
-  const {m,api}=setup();
-  await connect(m);
-  const d=await draft(m,{composition:{actors:{mode:"multi-agent"}}});
+  const {m,api}=await coordination();
+  const d=await draft(m,{composition:{actors:{assignment:"planned",owners:{"ST-01":"alice","ST-02":"alice"}}}});
   ready(await m.publishBasis(request(d)));
-  assert.equal((await api.next(d.plan)).status,"UNKNOWN");
+  const automatic=await api.next(d.plan);
+  assert.equal(automatic.status,"BLOCKED");
+  assert.deepEqual(automatic.reasons,["PLANNED_OWNER"]);
   assert.equal((await api.next(d.plan,{actor:"joe"})).status,"BLOCKED");
   const next=ready(await api.next(d.plan,{actor:"alice"}));
   assert.equal(next.next,"ST-01");
   const proof={revision:d.revision,eligibilityDigest:next.eligibilityDigest};
   ready(await api.verifiedContext(d.plan,next.next,{...proof,actor:"alice"}));
-  assert.equal((await api.verifiedContext(d.plan,next.next,{...proof,actor:"bob"})).status,"UNKNOWN");
+  assert.deepEqual((await api.verifiedContext(d.plan,next.next,{...proof,actor:"bob"})).reasons,["PLANNED_OWNER"]);
   assert.equal((await api.eligibility(d.plan,next.next,undefined,{actor:"alice"})).eligibilityDigest,proof.eligibilityDigest);
   const claim=ready(await m.claim(request({...d,stage:next.next})));
   assert.equal((await api.next(d.plan,{actor:"bob"})).next,null);
@@ -30,8 +32,7 @@ test("Общие проверки во всех входах API",async()=>{
 });
 
 test("Владелец снимает блокировку своего этапа без нового назначения",async()=>{
-  const {m,api}=setup();
-  await connect(m);
+  const {m,api}=await coordination();
   const d=await draft(m);
   ready(await m.publishBasis(request(d)));
   const plan=d.plan,stage="ST-01";
@@ -46,8 +47,7 @@ test("Владелец снимает блокировку своего этап
 import {MemoryRegistry} from "../helpers/registry.mjs";
 test("Общий verifiedNext не возвращает выбор по разным версиям",async()=>{
   const registry=new MemoryRegistry();
-  const {m,api}=setup({registry});
-  await connect(m);
+  const {m,api}=await coordination({registry});
   const first=await draft(m), second=await draft(m,{slug:"zulu",stageFiles:{"ST-01":["x"],"ST-02":["y"]}});
   for (const d of [first,second]) ready(await m.publishBasis(request(d)));
   let reads=0;
@@ -64,10 +64,10 @@ test("Общий verifiedNext не возвращает выбор по разн
 
 import {createPlanStage,localRegistry} from "../../dist/index.js";
 for (const adapter of ["local","external"]) test("Ошибки реестра закрывают все изменения — "+adapter,async()=>{
-  const {root}=setup();
+  const {root}=await localV2();
   const registry=adapter==="local"?localRegistry(root,"repo"):new MemoryRegistry();
   const api=createPlanStage({root,registry}),m=api.managed;
-  await connect(m);
+  await seedRegistry(root,registry);
   const d=await draft(m);
   ready(await m.publishBasis(request(d)));
   const read=registry.read.bind(registry),protocol=registry.protocol;

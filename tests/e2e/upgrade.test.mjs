@@ -60,7 +60,7 @@ function pilot(t) {
   return { root, id, config };
 }
 
-function portable(root, pf) {
+async function portable(root, pf) {
   const path = join(root, "AGENTS.md");
   const own = "# Авторские инструкции\r\n";
   if (!existsSync(path)) {
@@ -73,8 +73,8 @@ function portable(root, pf) {
     language: "en",
     provider: "local",
   };
-  const preview = pf.initProject(root, { ...options, dryRun: true });
-  pf.initProject(root, { ...options, revision: preview.revision });
+  const preview = await pf.initProject(root, { ...options, dryRun: true });
+  await pf.initProject(root, { ...options, revision: preview.revision });
   const instructions = read(path);
   assert.ok(instructions.startsWith(own));
   assert.equal(instructions.split("<!-- planflow:start -->").length, 2);
@@ -175,13 +175,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
           assert.equal(read(lock), locks.get(key));
           assert.ok(!existsSync(join(tools, "node_modules/typescript")));
         },
-        visit({ tools, key, pf }) {
+        async visit({ tools, key, pf }) {
           const api = pf.createPlanflow({ root, config });
           assert.deepEqual(api.validate(id, { mode: "final" }).errors, []);
           assert.equal(api.locate(id).status, "completed");
           assert.equal(api.stage(id, "ST-01").available, false);
           assert.equal(existsSync(join(root, "package.json")), false);
-          if (key === "B") portable(trial, pf);
+          if (key === "B") await portable(trial, pf);
           cpSync(pilotTest, join(tools, "pilot.test.mjs"));
           const report = runTests(
             tools,

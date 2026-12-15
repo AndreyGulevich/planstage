@@ -13,6 +13,9 @@ export type Change = Omit<ChangeRequest, "merged"> & {
   source: string;
   merged: string | null;
   approver?: number;
+  approvalHead?: string;
+  runHead?: string;
+  reviewId?: number;
   run?: number;
   start: string;
   diffBase?: string;
@@ -81,7 +84,9 @@ export async function inspectChange(
     )
       throw Error();
     check(
-      change.number === number &&
+      (change.approvalHead === undefined || change.approvalHead === head) &&
+        (change.runHead === undefined || change.runHead === head) &&
+        change.number === number &&
         change.target === target &&
         change.head === head &&
         change.base === base &&

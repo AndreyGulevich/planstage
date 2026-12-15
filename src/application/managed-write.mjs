@@ -1,8 +1,9 @@
-import { getWorktreeId, lockedAsync, prepareManaged } from "../storage/managed-files.js";
-import { previewUnderLock, read } from "../storage/transactions.mjs";
+import { getWorktreeId, lockedAsync, prepareManaged, recoverManaged } from "../storage/managed-files.js";
+import { previewUnderLock, read, journalText } from "../storage/transactions.mjs";
 import { readHeader, readSelector } from "../core/diagnostics.js";
 import { marker } from "../markdown/render.js";
 import { blocked, conflict, hash, opId, pending, success, unknown } from "./enroll.mjs";
+import { recheck } from "./check-evidence.js";
 import { checkInputs, finish, inputState, registered, replay } from "./recover.mjs";
 export { recover } from "./recover.mjs";
 
@@ -40,10 +41,11 @@ async function start(env, lock, kind, input, prepare) {
   for (let attempt=0;attempt<16;attempt++) {
     const snapshot = await registry.read(project);
     const {state,version,scope} = snapshot;
-    const saved = snapshot.operations[id] ?? state.imported?.[id];
+    const saved = !dryRun && (snapshot.operations[id] ?? state.imported?.[id]);
     if (saved) return saved.inputDigest === inputDigest && saved.kind === kind ? (saved.changed===false ? saved : replay(env,lock,saved)) : blocked("OPERATION_CONFLICT");
     if (state.phase !== "active") return unknown("FROZEN");
-    if (state.open[id]) return blocked("OPERATION_OPEN");
+    if (!dryRun && state.open[id])
+      return blocked(state.open[id].inputDigest===inputDigest ? "OPERATION_OPEN" : "OPERATION_CONFLICT");
     env.guard();
     const ready = dryRun ? await previewUnderLock(lock,() => prepare(snapshot,lock)) : await prepare(snapshot,lock);
     if (ready.status) return {scope,version,...ready};
@@ -53,6 +55,13 @@ async function start(env, lock, kind, input, prepare) {
       sourceRevision,assignmentVersion,effect,result,worktree:getWorktreeId(lock)};
     if (stage && !registered(state,op)) return blocked("VERSION");
     op.inputs = inputs(env,ready,input.evidence,kind);
+    if (ready.checks) {
+      const {requirements,digest}=ready.checks;
+      op.checks={requirements,digest};
+      result.checksDigest=digest;
+      const decision=await recheck(env,op.checks);
+      if (decision.status!=="READY") return decision;
+    }
     const guard = token => { checkInputs(env,op.inputs); change.guard?.(token); };
     const tx = prepareManaged(lock,op,{...change,guard});
     const changed = change.files.some(f => f.before !== f.after);
@@ -60,7 +69,7 @@ async function start(env, lock, kind, input, prepare) {
       return success({...result,operationId:id,scope,version,assignmentVersion,localRevision,changed});
     if (!changed) {
       const receipt={...result,assignmentVersion,localRevision,changed,plan,stage,actor,worktree:op.worktree,applied:false};
-      const out=await registry.apply({project,id,kind,inputDigest,expectedVersion:version,payload:{state,result:receipt}});
+      const out=await registry.apply({project,id,kind,inputDigest,expectedVersion:version,payload:{state,result:receipt}},env.guard);
       if (conflict(out)) continue;
       return out;
     }
@@ -70,9 +79,21 @@ async function start(env, lock, kind, input, prepare) {
     // У одной команды собственные ID регистрации и закрытия. Даже при
     // совпадении входа две копии не смогут разделить одну регистрацию.
     const out = await registry.apply({project,id:"open:"+hash(id),kind:"open",
-      inputDigest:hash(op),expectedVersion:version,payload:{state}});
+      inputDigest:hash(op),expectedVersion:version,payload:{state}},env.guard);
     if (conflict(out)) continue;
     if (out.status !== "READY") return out;
+    // Во время условной записи источники могли измениться. Снять резерв
+    // можно лишь при неизменных исходных файлах и отсутствии журнала.
+    if (op.checks) {
+      const current=await recheck(env,op.checks);
+      if (current.status!=="READY") {
+        const untouched=recoverManaged(lock,op,tx.digest,()=>{
+          if (journalText(lock)!==null) throw Error("JOURNAL_CHANGED");
+          env.guard();
+        },tx.before);
+        return finish(env,op,untouched,false,current);
+      }
+    }
     tx.commit();
     return finish(env,op,tx,true);
   }

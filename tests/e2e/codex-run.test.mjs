@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, appendFileSync, readFileSync } from "node:fs";
+import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPlanStage } from "../../dist/index.js";
 import { setup, draft, connect, ready, request } from "../helpers/managed.mjs";
@@ -12,11 +12,21 @@ import { setup, draft, connect, ready, request } from "../helpers/managed.mjs";
 const value = async (promise) => ready(await promise).value;
 const page = (data) => ({ data, nextCursor: null });
 const confirm = ({ requestId, digest }) => ({ requestId, digest });
-async function fixture(authority, registry) {
-  const { root, api, m } = setup({ authority, registry });
-  await connect(m, authority ? "verified" : "declared");
-  const d = await draft(m, { composition: { preset: "batch", actors: { mode: "multi-agent" } } });
-  ready(await m.publishBasis(request(d)));
+async function fixture({ verifyChecks, registry, legacy = false } = {}) {
+  const hooks = verifyChecks ? { verifyChecks } : {};
+  const { root, api, m, run, create } = setup({ hooks, registry });
+  let d;
+  if (legacy) {
+    const { id, path, strategy } = run(create);
+    const { sections } = await import("../helpers/sections.mjs");
+    writeFileSync(join(root,path),api.render({id,strategy,title:"Clock",sections:sections(1)}));
+    d = { plan:id };
+  }
+  else {
+    await connect(m);
+    d = await draft(m, { composition:{ preset:"batch", ...(verifyChecks && {review:{plan:"required"}}) } });
+    ready(await m.publishBasis(request(d)));
+  }
   const target = { plan: d.plan, actor: "alice", stage: "ST-01", intent: "implement", mode: "split" };
   const discuss = { plan: d.plan, actor: "alice", intent: "discuss", mode: "split" };
   const fake = {
@@ -63,7 +73,7 @@ async function fixture(authority, registry) {
       ]);
     },
   };
-  const restart = () => createPlanStage({ root, desktop: fake, authority, registry });
+  const restart = () => createPlanStage({ root, desktop: fake, registry, hooks });
   const connected = restart(),
     c = connected.codex;
   const journal = join(root, ".git", "planstage-codex", "v1.json");
@@ -120,18 +130,51 @@ test("два окна и потеря ответа очереди оставля
   assert.ok(!readFileSync(journal, "utf8").includes("done"));
 });
 
-test("отзыв write во время последней проверки discuss запрещает отправку", async () => {
-  let opened = false, writeChecked = false, writeAllowed = true;
-  const authority = { async verify(q) {
-    if (opened && q.action === "write") writeChecked = true;
-    if (opened && writeChecked && q.action === "discuss") writeAllowed = false;
-    return { ...q, decision: q.action === "write" && !writeAllowed ? "BLOCKED" : "READY" };
-  } };
-  const { fake, send, target } = await fixture(authority);
-  fake.open = async () => { opened = true; };
+test("отзыв одобрения после открытия чата запрещает отправку", async () => {
+  let result = "passed";
+  const { fake, send, target } = await fixture({
+    verifyChecks: async q => [{ ...q, reviewer:"bob", source:"ci", version:"1", result }],
+  });
+  fake.open = async () => { result = "revoked"; };
   assert.equal((await send(target)).phase, "failed");
   assert.deepEqual(fake.enqueues, []);
 });
+
+for (const operation of ["send", "check"])
+  for (const change of ["canImplement", "cwd", "profileHash"])
+    test(`Desktop меняется во время проверки ревью • ${operation} • ${change}`, async () => {
+      let armed = false, changed = false;
+      const { fake, send, target, root, c } = await fixture({
+        verifyChecks: async (q) => {
+          if (armed && fake.opens.length) changed = true;
+          return [{ ...q, reviewer: "bob", source: "ci", version: "1", result: "passed" }];
+        },
+      });
+      const probe = fake.probe.bind(fake);
+      fake.probe = async () => ({
+        ...await probe(),
+        ...(changed && change === "canImplement" && { canImplement: false }),
+        ...(changed && change === "profileHash" && { profileHash: "b".repeat(64) }),
+      });
+      const read = fake.read.bind(fake);
+      fake.read = async (id) => ({
+        ...await read(id),
+        ...(changed && change === "cwd" && { cwd: join(root, ".git") }),
+      });
+      armed = operation === "send";
+      const result = await send(target);
+      if (operation === "send") {
+        assert.ok(changed);
+        assert.equal(fake.enqueues.length, 0);
+        assert.equal(result.phase, "failed");
+      } else {
+        fake.enqueues[0].status = "inProgress";
+        armed = true;
+        const check = await c.check(result.requestId);
+        assert.ok(changed);
+        assert.notEqual(check.status, "READY");
+      }
+    });
 
 test("адаптер без команды проверки не может отправить этап, обсуждение доступно", async () => {
   const { fake, restart, target, discuss } = await fixture();
@@ -184,26 +227,21 @@ test("при активной отправке нельзя снять резе�
 });
 
 test("история и открытие перепроверяют профиль и права, без профиля доступен только просмотр обсуждения", async () => {
-  let decision = "READY";
-  const { fake, c, target, discuss, send, api } = await fixture({
-    async verify(q) {
-      return { ...q, decision };
-    },
-  });
+  const { fake, c, target, discuss, send, api } = await fixture();
   const v = await send(discuss);
   assert.deepEqual(await value(c.history(target.plan, "bob")), []);
   assert.equal((await value(c.open(v.linkId))).opened, true);
   assert.equal((await value(c.capabilities())).profileHash, undefined);
   assert.equal((await value(api.codex.capabilities())).canOpen, false);
-  decision = "BLOCKED";
+  const original = fake.profileHash;
+  fake.profileHash = "";
   for (const result of [
     await c.history(target.plan, "alice"),
     await c.open(v.linkId),
     await c.refresh(v.requestId, true),
   ])
     assert.notEqual(result.status, "READY");
-  decision = "READY";
-  fake.profileHash = "b".repeat(64);
+  fake.profileHash = original.replaceAll("a","b");
   assert.notEqual((await c.open(v.linkId)).status, "READY");
   fake.profileHash = "";
   const p = await value(c.preview(discuss));
@@ -214,13 +252,11 @@ test("история и открытие перепроверяют профил
 });
 
 for (const point of ["preview", "send", "create", "open"])
-  test("запрет discuss при разрешённых claim и write на шаге " + point, async () => {
+  test("отзыв права Desktop на выполнение на шаге " + point, async () => {
     let allowed = true;
-    const { c, fake, m, target, discuss, send, finish } = await fixture({
-      async verify(q) {
-        return { ...q, decision: q.action === "discuss" && !allowed ? "BLOCKED" : "READY" };
-      },
-    });
+    const { c, fake, m, target, discuss, send, finish } = await fixture();
+    const probe = fake.probe.bind(fake);
+    fake.probe = async () => ({ ...await probe(), canImplement:allowed });
     target.mode = "single";
     if (point === "send") {
       await finish(await send({ ...discuss, mode: "single" }));
@@ -249,7 +285,7 @@ for (const point of ["preview", "send", "create", "open"])
     assert.equal((await value(c.send(input))).phase, "failed");
     assert.equal(fake.opens.length, point === "open" ? 1 : 0);
     assert.equal(fake.enqueues.length, 0);
-    assert.equal((await c.history(target.plan, target.actor)).status, "BLOCKED");
+    assert.equal((await c.preview(target)).status, "BLOCKED");
   });
 
 test("split разделяет чаты, single переиспользует главный чат с новым ID сообщения", async () => {
@@ -337,7 +373,7 @@ for (const [point, effects, phase] of [
 test("пустой lookup внешнего реестра не снимает резерв claim", async () => {
   const { MemoryRegistry } = await import("../helpers/registry.mjs");
   const registry = Object.assign(new MemoryRegistry(), { supportsV4: true });
-  const { connected, target, send, restart, fake } = await fixture(undefined, registry);
+  const { connected, target, send, restart, fake } = await fixture({ registry });
   connected.managed.claim = async () => { throw Error("lost"); };
   const v = await send(target);
   const resumed = restart().codex;
@@ -447,15 +483,10 @@ test("одновременное чтение независимых чатов 
 });
 
 test("отзыв полномочий во время чтения открытого чата запрещает отправку", async () => {
-  let decision = "READY";
-  const { fake, target, send } = await fixture({
-    async verify(q) {
-      return { ...q, decision };
-    },
-  });
+  const { fake, target, send } = await fixture();
   const read = fake.read;
   fake.read = async (id) => {
-    if (fake.opens.length) decision = "BLOCKED";
+    if (fake.opens.length) fake.profileHash = "";
     return read(id);
   };
   assert.equal((await send(target)).phase, "failed");
@@ -764,11 +795,15 @@ test("откат на 0.11.0 не разрешает повторное испо
       "--no-audit", "--no-fund", "--omit=peer", resolve(archive0110)], { encoding: "utf8" });
     assert.equal(install.status, 0, install.stderr);
     const old = await import(join(prefix, "node_modules/planstage/dist/index.js"));
-    const { root, fake, discuss, send, finish } = await fixture();
-    const first = await send(discuss);
-    await finish(first);
+    // Читатели прежнего формата не принимают новый реестр. На локальном v2
+    // отдельно проверяем журнал 0.11.0 и защиту при откате.
+    const { root, fake, discuss, c } = await fixture({ legacy:true });
     const previous = old.createPlanStage({ root, desktop: fake }).codex;
+    const first = await value(previous.send(confirm(await value(previous.preview(discuss)))));
+    fake.enqueues.at(-1).status = "completed";
+    assert.equal((await value(previous.refresh(first.requestId))).phase, "answered");
     await value(previous.preview(discuss));
+    assert.equal((await value(c.history(discuss.plan,discuss.actor)))[0].links[0].linkId, first.linkId);
     const desktop = { ...fake };
     desktopCurrent(desktop);
     await value(createPlanStage({ root, desktop }).codex.open(first.linkId));
@@ -830,4 +865,41 @@ test("резерв открытия Desktop снимается после дли
   const preview = await value(resumed.preview(discuss));
   assert.equal((await value(resumed.send(confirm(preview)))).phase, "queued");
   assert.equal(fake.enqueues.length, 2);
+});
+
+test("Общий ID рабочей копии сохраняется при захвате, передача отменяет отложенное поручение", async () => {
+  const { c, api, m, target, fake, connected, restart } = await fixture();
+  const { actor } = await api.workspace.actorOptions();
+  delete target.actor;
+  const preview = await value(c.preview(target));
+  assert.equal(preview.target.actor, actor);
+  assert.equal((await api.workspace.work()).actor, actor);
+  const claim = connected.managed.claim;
+  connected.managed.claim = async (input) => {
+    assert.equal(input.actor, undefined);
+    assert.equal(input.eligibilityDigest, (await m.available({plan:target.plan})).eligibilityDigest);
+    await claim(input);
+    throw Error("lost");
+  };
+  const sent = await value(c.send(confirm(preview)));
+  assert.equal(sent.phase,"queued");
+  fake.enqueues[0].status = "inProgress";
+  assert.equal((await value(restart().codex.check(sent.requestId))).actor, actor);
+  ready(await m.handoff({plan:target.plan,stage:target.stage,to:"bob",assignmentVersion:1}));
+  assert.notEqual((await c.check(sent.requestId)).status, "READY");
+  assert.equal(fake.enqueues.length, 1);
+});
+
+test("Смена источника того же ID отменяет подтверждение, разовый actor не изменяет историю", async () => {
+  const { c, api, discuss, fake } = await fixture();
+  const { actor } = await api.workspace.actorOptions();
+  const explicit = await value(c.preview(discuss));
+  delete discuss.actor;
+  const preview = await value(c.preview(discuss));
+  await api.workspace.selectActor(actor);
+  assert.notEqual((await c.send(confirm(preview))).status, "READY");
+  assert.equal((await value(c.send(confirm(explicit)))).phase, "queued");
+  assert.deepEqual(await value(c.history(discuss.plan)), []);
+  assert.equal((await value(c.history(discuss.plan,"alice"))).length, 1);
+  assert.equal(fake.enqueues.length, 1);
 });

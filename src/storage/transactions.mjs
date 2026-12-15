@@ -16,6 +16,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { hostname } from "node:os";
 import { isDeepStrictEqual as same } from "node:util";
+import { gitIdentity, marker as gitRoot } from "./git-files.mjs";
 import { safe, stat } from "../config/roots.mjs";
 
 export function git(root, ...args) {
@@ -156,8 +157,15 @@ export function locked(root, work) {
  * @param {string} root
  * @param {(lock:{root:string,journal:string,check:()=>void})=>Promise<T>} work */
 export async function lockedAsync(root, work) {
-  const { lock, release } = acquire(root,true);
-  try { return await work(lock); }
+  const top = gitRoot(root);
+  const nested = top && top!==root;
+  const identity = nested && gitIdentity(root);
+  const { lock, release } = acquire(identity ? identity.top : root,true);
+  try {
+    if (!identity) return await work(lock);
+    if (dirname(lock.journal)!==identity.dir) throw Error("Проверьте привязку рабочего дерева");
+    return await work({...lock,root});
+  }
   finally { release(); }
 }
 
@@ -422,9 +430,10 @@ export function assertNoDeliveryMigration(root) {
  * @returns {T} */
 export function withSetupLock(root, prepare) {
   const directory = realpathSync(root);
-  if (!stat(join(directory, ".git"))) return prepare(directory);
-  return locked(directory, () => {
-    assertNoDeliveryMigration(directory);
+  const top = gitRoot(directory);
+  if (!top) return prepare(directory);
+  return locked(top, () => {
+    assertNoDeliveryMigration(top);
     return prepare(directory);
   });
 }
@@ -433,4 +442,24 @@ export function withSetupLock(root, prepare) {
 // Проверяем версию по реальному документу, включая восстановленный из журнала.
 export function assertWriteMode(root, schemaVersion) {
   if ((schemaVersion===3 || schemaVersion===4) && !preparation(root)) throw Error("Нужен управляемый режим");
+}
+
+export async function withInitLock(root, prepare) {
+  const directory = realpathSync(root);
+  const top = gitRoot(directory);
+  if (!top) return prepare(directory);
+  const run = async lock => {
+    assertNoDeliveryMigration(top);
+    if (journalText(lock) !== null) throw Error("Сначала завершите операцию по журналу " + lock.journal);
+    return prepare(directory, () => {
+      if (journalText(lock) !== null) throw Error("Изменился журнал рабочей копии");
+    });
+  };
+  for (let attempt=0; ; attempt++) {
+    try { return await lockedAsync(top,run); }
+    catch (error) {
+      if (error.code!=="WORKTREE_BUSY" || attempt===100) throw error;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+  }
 }

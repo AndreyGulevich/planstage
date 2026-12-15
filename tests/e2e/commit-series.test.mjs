@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bin, project } from "../helpers/packed.mjs";
+import { bin, legacyProject } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { fill } from "../helpers/enterprise-plan.mjs";
 
 const url = "https://gitlab.example.test/group/repo";
 
 async function seriesProject() {
-  const { cwd:root, git, run } = project("enterprise");
+  const { cwd:root, git, run } = legacyProject("enterprise");
   const { createPlanStage, createGitlabProvider, revision, snapshotDigest } = await installed();
   const get = path => readFileSync(join(root,path),"utf8");
   const put = (path,text) => {

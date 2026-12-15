@@ -1,3 +1,4 @@
+import { guardSetup } from "./installation.js";
 import { assertFormat } from '../core/diagnostics.js';
 import { mkdirSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -407,6 +408,7 @@ export function mr(storage, config, key, options = {}, stored = false) {
   if (path && result.description) {
     if (!dryRun)
       locked(root, (_, guard) => {
+        guardSetup(root);
         mkdirSync(dirname(path), { recursive: true });
         replace(root, out, null, result.description, guard);
       });

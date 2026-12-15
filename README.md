@@ -34,13 +34,13 @@ Overview, Plans and My work support English and Russian. The builder, catalog an
 
 Run `planstage ui` from the configured project root. Open the single-use link printed in the terminal. The server listens only on `127.0.0.1` until you press Ctrl+C.
 
-**Optional Codex Desktop pilot in the unreleased 0.12.1 build.** [Install the archive](#install-from-an-archive) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
+**Optional Codex Desktop pilot in 0.13.0.** [Install PlanStage](#quick-start) and run `./node_modules/.bin/planstage ui --codex` in a trusted working copy. On macOS with ChatGPT Desktop 26.1209.41427 and bundled CLI 0.177.4, open a plan and use the Codex menu to discuss it or start an eligible stage. Choose separate stage chats or keep one conversation for the whole plan.
 
 **Even discussions can run with full access to files outside the project and to the network.** Desktop applies its current permissions when it processes the message. PlanStage cannot verify or change them. Review the executor, assignment and full text, then explicitly accept these permissions for each send or continuation. If the installation is incompatible, you can still copy an authorized discussion preview. Restart without `--codex` to disable the integration. Stop pending tasks in Desktop itself. See `docs/codex-desktop.ru.md` in the matching source checkout for recovery instructions.
 
 - **Overview.** Select active plans, overdue reviews, blocked plans or plans awaiting acceptance. Counts reflect document states. The last group includes verifying plans and active plans with all working stages marked delivered.
 - **Plans.** Search and filter across all states. Open a plan to compare graph-confirmed delivery, base eligibility and acceptance. Creating a plan opens its details.
-- **My work.** The header shows your saved choice for this Git working copy or the only configured executor. Select or enter an ID if needed. The same ID applies to assignments, plan cards and Codex. Declared identity is self-reported. Verified identity comes only from a trusted provider. Local v2 suggestions appear separately. Reading does not change assignments. Local plans remain readable without a registry.
+- **My work.** Assignments, cards and Codex share the saved executor or a stable Git worktree ID starting with `wt-`. Select another ID in the header when needed. Removing and recreating a linked worktree gives it a new ID and a separate operation log. Identity and permissions are enforced externally. Local v2 suggestions appear separately. Reading does not change assignments.
 - **Builder (Конструктор).** Define stages, dependencies, paths and checks. Select a stage on the graph to edit it. Switch to YAML to inspect the settings. Choose **Просмотреть** to review the plan text and proposed file changes before creating it.
 - **Catalog (Каталог).** Apply an existing preset. You can also save your own presets in the builder.
 - **Migration (Миграция).** Inspect the changes your project needs. This diagnostic leaves files untouched.
@@ -48,7 +48,7 @@ Run `planstage ui` from the configured project root. Open the single-use link pr
 In the terminal, use `planstage create --interactive` for the wizard and `planstage catalog --json` to list schemas and presets. Follow the [worked example with input.json](https://github.com/Krivega/planstage/blob/main/docs/migration.md#builder-example) to preview and create a plan. Automate the same preview with `planstage builder preview --json < input.json` or `api.builder.preview(input)`.
 Confirm creation only when the preview reports `READY` and `canCreate: true`.
 
-**To write v4 plans**, enroll the project and [upgrade to registry protocol 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Start with `planstage migration-report --json`. Existing v2 and v3 plans retain their rules until you migrate them separately.
+**In a new Git project**, run `planstage init --non-interactive --json` to connect a format 3 registry shared by linked worktrees. On a named branch with an initial commit, `planstage create --name Clock --slug clock --issue TASK-1 --json` creates a v4 draft and returns `actor` and `operationId`.
 
 ## Stages and plan status
 
@@ -74,16 +74,16 @@ Each plan can use a delivery strategy allowed by the project. These four example
 
 All profiles use project configuration `version: 2`. Plans store their strategy in v2 or in managed v3 and v4 plans. For older configurations or plans, use [migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) on a copy first. Keep the original package and history for rollback.
 
-**[Enterprise and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#enterprise)** require an explicit strategy. For the default GitLab setup use `--delivery mr --target next` in v2 or `--composition '{"strategy":{"delivery":"mr","target":"next"}}'` in v3.
+**[Enterprise and derived profiles](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#enterprise)** require an explicit strategy. For the default GitLab setup use `--delivery mr --target next` in v2 or `--composition '{"strategy":{"delivery":"mr","target":"next"}}'` in v4.
 
 ### Portable schemas
 
-The following example uses v2 without registry enrollment.
+The following example creates a managed v4 plan.
 
 **[Review the plan first, then merge each stage directly into main](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md#review-the-plan-first).**
 For portable schemas, initialize with `--provider gitlab --branch main`. Use plain `create` and start each stage from the updated target after the plan MR has merged. Run `node examples/delivery/reviewed-plan.mjs` after building.
 
-By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the branch from `git.target`. Without `planDelivery` only the default is available. If you set `planDelivery.allowed`, list every permitted mode, including the default. Choose direct commits for small changes, one GitLab MR per stage into an epic for independent reviews, or commits on an epic for a single review. Set `--epic-merge none|git|mr` to decide when the plan can close.
+By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the branch from `git.target`. Without `planDelivery` only the default is available. If you set `planDelivery.allowed`, list every permitted mode, including the default. Choose direct commits for small changes, one GitLab MR per stage into an epic for independent reviews, or commits on an epic for a single review. Set `composition.strategy.epicMerge` to `none`, `git` or `mr` to decide when the plan can close.
 
 [Delivery configuration](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.md) · [Runnable delivery examples](https://github.com/Krivega/planstage/tree/main/examples/delivery)
 
@@ -91,18 +91,18 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-Install PlanStage in the root of your Git project and verify the version before trying the examples.
+To install PlanStage 0.13.0 from npm, run these commands from your Git project root.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@latest
-npx --offline planstage@latest --version
+npm install --ignore-scripts --save-dev --save-exact planstage@0.13.0
+npx --offline planstage --version
 ```
 
 Guides and examples follow the main branch. When testing a local build, use the source checkout that produced the archive.
 
-The walkthrough below creates, edits and closes a local v2 plan without a registry. [Before enrollment](https://github.com/Krivega/planstage/blob/main/docs/migration.md#before-enrollment), update write commands even for existing v2 plans.
+**Breaking change.** Use `await initProject(root, options)`. Commands `enroll`, `upgrade-registry` and the `authority` option have been removed. Older registries allow document reads and diagnostics only. Keep the original client and registry for writes. Existing local v2 installations stay local. See [registry format 3](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-format-3).
 
-For v3 and v4, run `init`, then follow the [enrollment and assignment guide](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) and [managed completion](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md#завершение-через-реестр).
+For a clone with plans, check for a shared registry. An independent start for drafts without results requires `init --independent --dry-run --json` followed by `init --independent --revision SHA256`. See [assignment and recovery](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) and [managed completion](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md#завершение-через-реестр).
 
 Upgrading from 0.1.0? The `complete` command now requires evidence and a preview digest.
 Read the [migration guide](https://github.com/Krivega/planstage/blob/main/docs/migration.md) before upgrading.
@@ -115,18 +115,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.12.1.tgz"
+ARCHIVE="$PWD/planstage-0.13.0.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.12.1.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.13.0.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.12.1.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.13.0.tgz
 ./node_modules/.bin/planstage --version
 ```
 
@@ -173,7 +173,10 @@ Each stage row records its ID, title, dependencies, added lines, removed lines, 
 ```sh
 npx planstage validate timer --mode review
 npx planstage check --all
-npx planstage next timer --json
+# Replace ID with the full plan ID and REV with revision from read.
+npx planstage read ID stages --json
+npx planstage publish-basis ID --revision REV --json
+npx planstage next ID --verified --json
 npx planstage graph timer --json
 ```
 
@@ -187,9 +190,9 @@ People and coding agents follow the same eligibility rules. Choose one or multip
 
 ![In self mode contributors use claim. In coordinator mode the coordinator uses assign. In planned mode only the named owner can claim a stage.](assets/planstage-assignments.svg)
 
-For example, in `coordinator` mode run `planstage assign ID --stage ST-01 --actor alice --to bob --operation-id assign-1`. Substitute the full plan ID and use a unique operation ID for each new action.
+For example, in `coordinator` mode run `planstage assign ID --stage ST-01 --to bob`. Use the full plan ID and specify a recipient with `--to`.
 
-In `coordinator` mode, you can refresh a stale assignment after publishing a new revision without releasing the stage. Repeat `assign` for the same owner with a new `--operation-id` and the current `--assignment-version N` from `planstage assignments ID --json`.
+In `coordinator` mode, you can refresh a stale assignment after publishing a new revision without releasing the stage. Repeat `assign` for the same owner with the current `--assignment-version N` from `planstage assignments ID --json`.
 
 ## Parallel work
 
@@ -227,7 +230,7 @@ In v3 and v4 the coordinator publishes a verified revision with `publish-basis`.
 
 ## Resume and close
 
-**Self-assignment in v4.** After the coordinator publishes the plan, pass the same `--actor` to `next --verified`, `context` and `claim`. In the API, use `await plans.next(id, {actor: "alice"})` to select a stage and `plans.managed.claim` to reserve it. In `planned` mode, only the named owner can claim a stage. In `coordinator` mode, wait for the coordinator to use `assign`.
+**Self-assignment in v4.** After the coordinator publishes the plan, keep the same executor for `next --verified`, `context` and `claim`. In the API, use `await plans.next(id)` to select a stage and `plans.managed.claim` to reserve it. In `planned` mode, only the named owner can claim a stage. In `coordinator` mode, wait for the coordinator to use `assign`.
 
 ![Example for v4 self-assignment. Find a stage with next, read its context and reserve it with claim. In coordinator mode the coordinator assigns the stage.](assets/planstage-resume.svg)
 
@@ -265,7 +268,7 @@ Run `planstage acceptance ID --file proof.json` and proceed only with `READY` an
 
 ![For v3 and v4, verify the published revision and release all assignments. Check acceptance, preview the files, confirm completion and read the receipt.](assets/planstage-acceptance.svg)
 
-**Enrolled projects.** For v3 and v4, confirm the published revision is current and all assignments are released. For all registered plans, include `--actor` in both the preview and the final command. Apply with `--digest` set to `previewDigest` and a fresh `--operation-id`. See [completion and recovery](https://github.com/Krivega/planstage/blob/main/skills/complete/SKILL.md).
+**Connected projects.** Move your assigned row through `In progress` and `Review`, register delivery with evidence, release the assignment, update CHECK and republish the latest revision with fresh evidence. Run `acceptance`, review `complete --dry-run`, then confirm with `--digest` set to `previewDigest`. Inspect `receipt`. After a lost reply use `planstage operations --json` and retry the original inputs with `--operation-id OP --actor ACTOR`. See [completion and recovery](https://github.com/Krivega/planstage/blob/main/skills/complete/SKILL.md).
 
 **Closing a local v2 plan without enrollment**
 

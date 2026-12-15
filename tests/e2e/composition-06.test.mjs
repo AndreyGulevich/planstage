@@ -58,7 +58,7 @@ test("В монорепозитории привязки разделены по
   for (const d of [cwd,link]) for (const sub of ["app","sdk"]) mkdirSync(join(d,sub));
   const app = join(cwd,"app"), sdk = join(cwd,"sdk"), linkedApp = join(link,"app");
   const registry = localRegistry(app,"p");
-  const binding = {project:"p",mode:"verified",source:"external",external:true,active:false};
+  const binding = {project:"p",format:3,source:"external",external:true,active:false};
   assert.equal(readBinding(app),null);
   writeBinding(app,binding,null);
   assert.deepEqual(readBinding(linkedApp),binding);

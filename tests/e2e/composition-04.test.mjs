@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { project } from "../helpers/packed.mjs";
+import { legacyProject } from "../helpers/packed.mjs";
 import { fill } from "../helpers/enterprise-plan.mjs";
 import { createPlanStage } from "../../dist/index.js";
 
@@ -14,7 +14,7 @@ const commit = (git, name) => {
 };
 
 test("каталог не зависит от порядка планов, снимок использует исходники выбранного коммита", () => {
-  const { cwd: root, git, run } = project("standard", "local");
+  const { cwd: root, git, run } = legacyProject("standard", "local");
   const config = ".planstage/config.yaml";
   save(root, config, readFileSync(join(root, config), "utf8") + "\ncomposition:\n  allowed: {schemas: [standard, strict, local-strict], types: [bugfix, migration]}\n");
   const definition = ".planstage/schemas/local-strict/schema.yaml";
@@ -60,7 +60,7 @@ test("каталог не зависит от порядка планов, сн�
 });
 
 test("enterprise diff и review с head используют редакции Git", () => {
-  const { cwd: root, git, run, create } = project("enterprise");
+  const { cwd: root, git, run, create } = legacyProject("enterprise");
   const { id, path } = run(create);
   const api = createPlanStage({ root });
   const base = commit(git, "Set up enterprise");

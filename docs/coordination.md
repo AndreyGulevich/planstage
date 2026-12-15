@@ -1,6 +1,6 @@
 # Параллельная работа
 
-## Управляемые планы v3
+## Управляемые планы v4
 
 В одном каталоге можно сочетать разные переносимые схемы, типы и способы поставки. См. [пример двух планов с разными правилами](schemas.ru.md#два-плана-в-одном-проекте). Лимит `execution.maxParallel` действует на один план. Реестр проверяет пересечения путей `stageFiles` между всеми активными назначениями проекта. Даже при свободном месте второй план не может занять уже зарезервированный путь.
 
@@ -8,7 +8,6 @@
 
 ```yaml
 composition:
-  projectId: clock
   actors: {alice: human, bot: agent}
   allowed:
     schemas: [standard, strict]
@@ -30,33 +29,40 @@ for state in active blocked verifying completed cancelled; do
 done
 ```
 
-При любой ошибке остановитесь. Проверьте `schemaVersion` в заголовках планов. При первом подключении к пустому реестру нужны планы v2. Поле `plans` в ответе `enroll --dry-run` содержит только количество документов. Сверьте его с описью до применения.
-
-Заранее обновите скрипты записи. После подключения зарегистрированные v2 сохраняют схему и правила допуска до миграции. Для изменений всего проекта действует интерфейс реестра, в том числе для v2. Пример для раздела goal переносимого плана после подключения, где ID — полный идентификатор, REV взят из `read ID goal --json`, а OP уникален для новой операции.
-
-```sh
-planstage write ID goal --file goal.md --revision REV --actor alice --dry-run --json
-planstage write ID goal --file goal.md --revision REV --actor alice --operation-id OP --json
-```
-
-Применяйте только после проверки успешного просмотра. Сохраните `localRevision` из результата записи. Для переходов также нужны `--actor` и при применении `--operation-id`. См. [завершение через реестр](acceptance.md#завершение-через-реестр). В JavaScript ожидайте результат через `await`, используйте `api.managed.write` с полями `plan`, `actor`, `operationId`, `section`, `input` и `revision`. После подключения `writeAssigned` возвращает `BLOCKED`.
+При любой ошибке остановитесь. Сохраните манифесты, реестр, привязки и журналы. Установка v2 без реестра остаётся локальной. Прежние реестры `declared` и `verified` допускают только чтение документов и диагностику. Для записи используйте прежний клиент и исходный реестр. Команды `enroll` и `upgrade-registry` удалены, история не переносится.
 
 ### Подключение и первый план
 
-Команды ниже выполняются в одной оболочке и создают план v3 в реестре с протоколом 1. Режим исполнителей по умолчанию — `mixed`. Вместо значений в угловых скобках подставьте соответствующие поля JSON предыдущей команды. Для каждого нового изменения выбирайте уникальный в проекте `--operation-id`. Для новых планов v4 пройдите [обновление реестра](migration.md#registry-protocol-2).
+В новом Git-проекте достаточно двух команд. Для создания плана нужен хотя бы один коммит на именованной ветке. За пределами Git настраиваются только файлы. После создания Git повторите `init`.
 
 ```sh
-planstage enroll --project clock --actor alice --mode declared --dry-run --json
-planstage enroll --project clock --actor alice --mode declared --operation-id enroll-1 --digest '<digest>' --json
-planstage create --name Clock --slug clock --issue TASK-1 --actor alice --operation-id create-1 \
+planstage init --non-interactive --agents none --json
+planstage create --name Clock --slug clock --issue TASK-1 --json
+```
+
+Сверьте `registry.status: READY` и `registry.protocol: 3`. В манифесте установки формата 1 новый проект хранит `registryFormat: 3`. Конфигурация остаётся версии 2. Обычный `create` создаёт черновик v4. Для новой операции исполнитель и ID назначаются автоматически. В библиотеке используйте `await initProject(root, options)` и `await api.create(input)`.
+
+В новом клоне без планов выполните обычный `init`. Если уже есть планы, подключитесь к общему источнику через API. При намеренном старте отдельной истории сначала проверьте опись всех документов, их ID, пути, версии и редакции. Подставьте в REV верхнее поле `revision` свежего успешного просмотра.
+
+```sh
+planstage init --independent --dry-run --json
+planstage init --independent --revision "$REV" --json
+```
+
+Отдельный старт возможен только без следов прежнего реестра и незавершённых операций. Допустимы корректные активные черновики v3/v4 с этапами Group или Pending, ожидающими CHECK и пустыми результатами. Одна поставка, протокол, ошибка или неясность блокирует всю опись. При `POLICY_CONFLICT` согласуйте поля правил из ответа. Регистрируются только ID документов. Текст, правила и плановые владельцы сохраняются. Назначения и резервы других клонов здесь не видны. Опубликуйте каждую согласованную редакцию. Для v3 сохраняется проверка категории участника.
+
+Вместо пустого черновика можно сразу создать заполненный план. В новом проекте после `init` добавьте настройки из примера выше. Подставьте поля предыдущих ответов вместо значений в угловых скобках.
+
+```sh
+planstage create --name Clock --slug clock --issue TASK-1 \
   --schema standard --type feature --preset pair --base main \
   --sections '{"goal":"Часы","scope":"Экран","stages":"| ST-01 | Часы | Нет | 1 | 0 | 1 | - | Pending |","checks":"| CHECK-01 | ST-01 Время | Pending |","architecture":"Таймер","risks":"Дрейф","requirements":"| FR-01 | Время |"}' \
   --stage-files '{"ST-01":["src/clock.ts"]}' --json
 ID='<id>'
-planstage publish-basis "$ID" --revision '<localRevision>' --actor alice --operation-id publish-1
-planstage available "$ID" --actor bot
-planstage next "$ID" --actor bot
-planstage claim "$ID" --stage ST-01 --actor bot --operation-id start-1
+planstage publish-basis "$ID" --revision '<localRevision>'
+planstage available "$ID"
+planstage next "$ID"
+planstage claim "$ID" --stage ST-01
 planstage assignments "$ID"
 ```
 
@@ -64,17 +70,17 @@ planstage assignments "$ID"
 
 ### Назначение, результат и передача
 
-В JavaScript используйте `const api = createPlanStage({root})`, `await api.next(id, {actor})` и `await api.managed.claim({plan:id, stage, actor, operationId})`. Проверяйте `status` каждого ответа. Только READY даёт допуск. BLOCKED означает известное препятствие, UNKNOWN требует сверки. Коды CLI — 0, 1 и 2 соответственно. Ошибки аргументов также дают 2. Выбор этапа не резервирует место.
+В JavaScript используйте `const api = createPlanStage({root})`, `await api.next(id)` и `await api.managed.claim({plan:id, stage})`. Проверяйте `status` каждого ответа. Только READY даёт допуск. BLOCKED означает известное препятствие, UNKNOWN требует сверки. Коды CLI — 0, 1 и 2 соответственно. Ошибки аргументов также дают 2. Выбор этапа не резервирует место.
 
 Для продолжения примера сохраните исходное тело раздела stages в файл и измените только статус своей строки. Документ должен совпадать с `localRevision`, а версия назначения — с `assignmentVersion` из предыдущего ответа.
 
 ```sh
 printf '%s\n' '| ST-01 | Часы | Нет | 1 | 0 | 1 | - | In progress |' > stages.md
-planstage write "$ID" stages --file stages.md --actor bot --operation-id edit-1 \
+planstage write "$ID" stages --file stages.md \
   --stage ST-01 --assignment-version '<assignmentVersion>' --revision '<localRevision>'
-planstage handoff "$ID" --stage ST-01 --actor bot --to alice --operation-id give-1 \
+planstage handoff "$ID" --stage ST-01 --to alice \
   --assignment-version '<новая версия после write>'
-planstage release "$ID" --stage ST-01 --actor alice --operation-id release-1 \
+planstage release "$ID" --stage ST-01 --actor alice \
   --assignment-version '<новая версия после handoff>'
 ```
 
@@ -91,36 +97,56 @@ planstage release "$ID" --stage ST-01 --actor alice --operation-id release-1 \
 ```js
 import { createGitlabProvider, createPlanStage } from "planstage";
 
-async function registerDelivery({ root, project, assignment, stages, evidence, operationId }) {
+async function registerDelivery({ root, project, assignment, stages, evidence }) {
   const provider = createGitlabProvider({ project });
   const api = createPlanStage({ root, provider });
   return api.managed.write({
     plan: assignment.plan,
     stage: assignment.stage,
-    actor: assignment.actor,
     revision: assignment.localRevision,
     assignmentVersion: assignment.assignmentVersion,
     section: "stages",
     input: stages,
     evidence,
-    operationId,
   });
 }
 ```
 
-Используйте новый ID для операции и требуйте `READY`. Поле `revision` в запросе записи относится к текущему документу, а редакция в доказательствах — к результату правки. Для внешнего реестра или проверяемых полномочий передайте также доверенные `registry` и `authority`. Для последующего `publish-basis` используйте тот же провайдер и доказательства для публикуемой редакции. В CLI при публикации добавьте `--project HTTPS_URL`.
+Сверьте владельца назначения и требуйте `READY`. Поле `revision` в запросе записи относится к текущему документу, а редакция в доказательствах — к результату правки. Для внешнего реестра передайте также доверенный `registry`. Для последующего `publish-basis` используйте тот же провайдер и доказательства для публикуемой редакции. В CLI при публикации добавьте `--project HTTPS_URL`.
 
 ### Доверие и восстановление
 
-Режим declared координирует работу по именам без проверки личности. В режиме verified вызывающая сторона передаёт `authority.verify(request)` через `createPlanStage`. Ответ связывает решение с проектом, планом, этапом, ролью, действием, исполнителем и редакцией или SHA. Для независимого ревью укажите подтверждённый список авторов результата в `authors`. CLI без провайдера возвращает UNKNOWN, когда нужно свидетельство. Не загружайте код из настроек репозитория.
+В Git приоритет имеет явный `--actor`, затем сохранённый в рабочей копии выбор и затем стабильный ID вида `wt-` с 24 шестнадцатеричными знаками. Повреждение сохранённого выбора останавливает операцию. ID не подтверждает личность или полномочия. Для `assign` и `handoff` адресат `--to` обязателен. Пример освобождения выше указывает нового владельца явно после передачи.
 
-Для миграции зарегистрированного v2 или обновления определений v3 выполните `migrate-composition ID --actor alice --revision SHA256 --type bugfix --dry-run`. Проверьте предлагаемый текст и список файлов. Повторите команду с теми же параметрами, заменив `--dry-run` на `--digest HASH --operation-id migration-1`. При смене процесса освободите назначения и заново опубликуйте проверенную основу. Возврат старого Markdown не восстанавливает право записи v2.
+Параметр API `authority` удалён. Требования к ревью и приёмке сохраняются. Доверенные клиенты GitHub, GitLab или переданная через API функция `hooks.verifyChecks` проверяют [факты для конкретной редакции](acceptance.md#завершение-через-реестр). После регистрации результата освободите назначение, обновите CHECK через `write` и заново опубликуйте редакцию с актуальными доказательствами. Если есть зависимости, для записи результата могут понадобиться подтверждения зависимостей для текущей редакции и поставки для будущей.
 
-Если при подключении получен `VERSION_CONFLICT`, заново выполните `enroll --dry-run` в том же режиме и с тем же источником, затем используйте новый отпечаток и свободный ID операции.
+Для обновления определений или перевода свободного v3 в v4 просмотрите `migrate-composition ID --revision SHA256 --schema-version 4 --dry-run`. Проверьте текст, список файлов и изменение условий выбора исполнителя. После согласования замените `--dry-run` на `--digest HASH`, затем заново опубликуйте проверенную редакцию.
 
-Если ответ потерян, повторите исходную команду с теми же входами и ID. При незавершённой записи остановите прежнего писателя и в исходной копии вызовите `recover ID --actor alice --operation-id edit-1`. Сохраните журнал, ветку, HEAD, SHA целевой ветки, файлы и доказательства до подтверждения. Не удаляйте блокировку по таймеру. При UNKNOWN проверьте доступность исходной копии, провайдера и целостность состояния. При утрате реестра восстановите проверенную копию, не создавайте новый перечень исключений.
+Просмотр и чтение не создают операций. Применение без ID каждый раз создаёт новую операцию. После потери ответа в той же рабочей копии найдите запись по плану, виду и отпечатку. При повторе исходного создания заполните OP и ACTOR из записи и сохраните все исходные аргументы.
 
-Локальный источник хранится в Git common dir, независимые клоны имеют разное состояние. Для общей гарантии передайте один `registry` протокола 1 всем участвующим клонам и подключите каждый. Контракт адаптера включает `read`, условный `apply` и `lookup` по ID. Проверяйте `scope`. При смене источника доверенная сторона вызывает `transfer({project,operationId,participants,sources,target,clones})`. Укажите все идентификаторы источников в `participants`, сами адаптеры в `sources` и пары `{root,source}` в `clones`. Завершите текущие записи и освободите назначения при DRAIN_REQUIRED. Продолжайте с тем же ID до переключения всех привязок. Исходные реестры остаются закрытыми.
+```sh
+planstage operations --json
+planstage create --name Clock --slug clock --issue TASK-1 --operation-id "$OP" --actor "$ACTOR" --json
+```
+
+При неизменном выборе достаточно старого `--operation-id`. Изменённый вход, включая исполнителя, конфликтует. `pending` означает местное намерение, которое может остаться даже после отказа до изменения реестра. `open` означает резерв, `finished` — сохранённый результат, включая возможный отказ, `unknown` — недостаток достоверных данных. Сам поиск ничего не применяет.
+
+При незавершённой записи остановите прежнего писателя и в исходной копии вызовите `planstage recover ID --operation-id "$OP" --actor "$ACTOR" --json`. Для повторной проверки GitLab добавьте к `recover` тот же `--project HTTPS_URL`. Если использовали `hooks.verifyChecks` или внешний реестр, вызовите `api.managed.recover` с исходными адаптерами через API. Сохраните журнал, ветку, HEAD, SHA целевой ветки, файлы и доказательства до подтверждения. При прерывании установки повторите тот же `init`. При UNKNOWN проверьте доступность исходной копии, провайдера и целостность состояния. При утрате реестра восстановите проверенную копию. Не удаляйте привязки и блокировки.
+
+Локальный источник хранится в Git common dir, независимые клоны имеют разное состояние. Для общей гарантии передайте один `registry` протокола адаптера 1 с `supportsV3Snapshot: true` всем участвующим клонам. Подключайте каждый через `await initProject(root, {registry, projectId})` с общим стабильным ID и передавайте `registry` в `createPlanStage`. Контракт адаптера включает `read`, условный `apply` и `lookup` по ID. Проверяйте `scope`. При смене источника доверенная сторона вызывает `transfer({project,operationId,participants,sources,target,clones})`. Укажите все идентификаторы источников в `participants`, сами адаптеры в `sources` и пары `{root,source}` в `clones`. Завершите текущие записи и освободите назначения при DRAIN_REQUIRED. Продолжайте с тем же ID до переключения всех привязок. Исходные реестры остаются закрытыми.
+
+## Изменение зарегистрированного плана v2
+
+Этот пример подходит только для переносимого плана v2, уже зарегистрированного в реестре формата 3. Для прежних реестров `declared` и `verified` нужен прежний клиент. Локальный проект v2 без реестра сохраняет свой порядок записи.
+
+Сохраните новое тело раздела в `goal.md`. Подставьте полный идентификатор плана вместо ID и значение `revision` из `planstage read ID goal --json` вместо REV. После просмотра со статусом `READY` проверьте правку и примените её с той же редакцией.
+
+```sh
+planstage write ID goal --file goal.md --revision REV --dry-run --json
+planstage write ID goal --file goal.md --revision REV --json
+```
+
+Сохраните `localRevision` и `operationId` из ответа. При потере ответа [найдите операцию и повторите исходный запрос](#доверие-и-восстановление) с её ID.
 
 ## Сравнение без резервирования
 

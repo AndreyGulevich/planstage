@@ -1,14 +1,20 @@
 import { stageSections } from "./stages.mjs";
-import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { readFileSync } from "node:fs";
 import { createPlanStage } from "../index.js";
 import { migrationReport } from "../application/builder.mjs";
 
+function showPreview(result) {
+  console.log(result.text,result.files.map(f => f.path));
+  console.log("Исполнитель · " + result.actor);
+  for (const warning of result.warnings)
+    console.log("Нет источника подтверждения · " + warning.kind + " · " + warning.reason);
+}
+
 export async function runBuilder(root, args, json) {
   const [cmd, op] = args;
   if (cmd === "migration-report" && args.length === 1) return migrationReport(root);
-  const b = createPlanStage({ root }).builder;
+  const { builder:b, workspace } = createPlanStage({ root });
   if (cmd === "catalog" && args.length === 1) return b.catalog();
   if (
     cmd === "builder" &&
@@ -41,7 +47,13 @@ export async function runBuilder(root, args, json) {
   }
   try {
     const c = await b.catalog();
-    for (const p of c.presets) console.log(p.key + " · " + p.label);
+    const { actor, source } = await workspace.actorOptions();
+    console.log(c.registry.action);
+    console.log("Исполнитель · " + (actor ?? "недоступен") + " · " + source);
+    for (const p of c.presets) {
+      console.log(p.key + " · " + p.label);
+      if (p.warnings.length) console.log("Нет источника подтверждения · " + p.warnings.map(w => w.kind).join(", "));
+    }
     const k = await ask("Набор, Enter для настроек проекта");
     const preset = k ? c.presets.find((x) => x.key === k)?.composition : {};
     if (!preset) throw Error("Неизвестный набор");
@@ -49,8 +61,7 @@ export async function runBuilder(root, args, json) {
     for (const [field, value] of Object.entries(preset)) {
       p[field] = typeof value === "object" ? { ...p[field], ...value } : value;
     }
-    const actor = await ask("Ваш ID"),
-      name = await ask("Название"),
+    const name = await ask("Название"),
       slug = await ask("Короткое имя"),
       issue = await ask("Задача");
     const scope = await ask("Область", c.scope, c.scopes),
@@ -139,7 +150,6 @@ export async function runBuilder(root, args, json) {
     } while ((await ask("Ещё этап?", "нет")) === "да");
     Object.assign(sections, stageSections(stages, enterprise, delivery));
     const input = {
-      actor,
       name,
       slug,
       issue,
@@ -152,30 +162,24 @@ export async function runBuilder(root, args, json) {
     };
     const result = await b.preview(input);
     if (result.status !== "READY") return result;
-    console.log(
-      result.text,
-      result.files.map((f) => f.path),
-    );
+    showPreview(result);
     if (!result.canCreate && result.message) console.log(result.message);
     if (result.canCreate && (await ask("Сохранить набор?", "нет")) === "да") {
-      const preset = { actor, key: await ask("Имя набора"), composition };
+      const preset = { key: await ask("Имя набора"), composition };
       const review = await b.previewPreset(preset);
       if (review.status !== "READY") return review;
       console.log(JSON.stringify(review.preset, null, 2));
       if ((await ask("Подтвердить запись набора?", "нет")) === "да") {
-        const saved = await b.savePreset({ ...preset, digest: review.digest, operationId: randomUUID() });
+        const saved = await b.savePreset({ ...preset, digest: review.digest });
         if (saved.status !== "READY") return saved;
         const refreshed = await b.preview(input);
         if (refreshed.status !== "READY" || !refreshed.canCreate) return refreshed;
         Object.assign(result, refreshed);
-        console.log(
-          result.text,
-          result.files.map((f) => f.path),
-        );
+        showPreview(result);
       }
     }
     if (!result.canCreate || (await ask("Создать план?", "нет")) !== "да") return result;
-    return b.create({ ...input, digest: result.digest, operationId: randomUUID() });
+    return b.create({ ...input, digest: result.digest });
   } catch (error) {
     if (error.name === "AbortError" && abort.signal.aborted) throw Error("Ввод прерван");
     throw error;

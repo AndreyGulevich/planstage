@@ -25,12 +25,12 @@ import { join } from "node:path";
 
 const journal = ".git/agent-plan-create.json";
 const lock = ".git/agent-plan.lock";
-function crash(f, apply, after, run = 1) {
+function crash(f, apply, after, run = 1, method = "complete") {
   const script = `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { join } from "node:path";
-    const { root, apply, id, after, run } = JSON.parse(process.argv[1]);
+    const { root, apply, id, after, run, method } = JSON.parse(process.argv[1]);
     let changes = 0;
     for (const fn of ["linkSync","renameSync","unlinkSync"]) {
       const original = fs[fn];
@@ -45,10 +45,12 @@ function crash(f, apply, after, run = 1) {
     const provider = { type:"gitlab", project:"https://git.example.test/team/project", async inspect(request) {
       return { ...request, projectId:1, title:"test", start:request.base, source:"stage", approver:1, run };
     }};
-    await createPlanStage({ root, provider }).complete(id,apply);
+    const api=createPlanStage({root,provider});
+    if (method==="transition") await api.transition(id,"cancel",apply);
+    else await api[method](id,apply);
   `;
   const child = spawnSync(process.execPath, ["--input-type=module","-e",script,
-    JSON.stringify({ root:f.root, id:f.id, apply, after, run })], {encoding:"utf8"});
+    JSON.stringify({ root:f.root, id:f.id, apply, after, run, method })], {encoding:"utf8"});
   assert.equal(child.status,71,child.stderr);
   assert.equal(f.get(lock),String(child.pid));
   assert.ok(f.get(journal));
@@ -336,4 +338,45 @@ test("После запрета стратегии повтор сохраняе
   await restored.complete(id,apply);
   assert.equal(restored.receipt(id).receipt.previewDigest,previewDigest);
   assert.equal(get(journal),null);
+});
+
+for (const method of ["migrate","complete","transition","write"]) test("Повтор v2 по исходной описи составного плана — "+method,async t=>{
+  const f=fixture(t);
+  const {root,api,id,options,get,path,git}=f;
+  const migration={to:"directory",revision:api.migrate(id,{to:"directory",dryRun:true}).revision};
+  if (method!=="migrate") api.migrate(id,migration);
+  const args=method==="migrate" ? migration :
+    method==="complete" ? {...options,dryRun:false,previewDigest:(await api.complete(id,options)).previewDigest} :
+    method==="transition" ? {reason:"Отмена",revision:options.revision} :
+    {section:"goal",input:"Цель\n\n### Дополнение\n\nТекст",revision:options.revision};
+  const index=git("ls-files","--stage");
+  crash(f,args,1,1,method)();
+  const saved=get(journal), files=JSON.parse(saved).files;
+  if (method==="complete" || method==="transition") {
+    // Оборвать перенос после удаления первой части, пока старое оглавление ещё существует.
+    const deleted=files.findIndex(file=>file.before!==null && file.after===null);
+    assert.ok(deleted>0 && files[deleted].path!==path);
+    crash(f,args,deleted,1,method)();
+  }
+  const before=files.map(file=>get(file.path));
+  const command=method==="transition"?"cancel":method;
+  const flags=method==="complete"?["--reason",args.reason,"--file",args.evidence,"--preview-digest",args.previewDigest]:
+    method==="transition"?["--reason",args.reason]:method==="migrate"?["--to",args.to]:[args.section,"--file","-"];
+  const retry=revision=>spawnSync(process.execPath,[join(process.cwd(),"bin/planstage.mjs"),command,id,
+    ...flags,"--revision",revision,"--json"],{cwd:root,input:args.input,encoding:"utf8"});
+  assert.equal(retry("0".repeat(64)).status,2);
+  assert.deepEqual(files.map(file=>get(file.path)),before);
+  assert.equal(get(journal),saved);
+  if (method==="migrate") {
+    const result=await api.migrate(id,args);
+    assert.equal(result.to,"directory",JSON.stringify(result));
+    assert.equal(api.locate(id).text,f.body);
+  } else {
+    const result=retry(args.revision);
+    assert.equal(result.status,0,result.stderr+result.stdout);
+    if (method==="write") assert.match(api.locate(id).text,/Дополнение/);
+    else assert.equal(api.locate(id).status,method==="complete"?"completed":"cancelled");
+  }
+  assert.equal(get(journal),null);
+  assert.equal(git("ls-files","--stage"),index);
 });

@@ -1,6 +1,7 @@
+import { coordination } from "../helpers/coordination.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setup, connect, draft, ready, request } from "../helpers/managed.mjs";
+import { draft, ready, request } from "../helpers/managed.mjs";
 import { admit } from "../../dist/core/admission.js";
 test("допуск v4 учитывает владельца, порядок и места независимо от категории", () => {
   for (const mode of ["sequential", "parallel"])
@@ -33,9 +34,7 @@ test("допуск v4 учитывает владельца, порядок и �
       }
 });
 test("координатор назначает и передаёт, исполнитель не занимает сам", async () => {
-  const { m, api } = setup();
-  await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
+  const { m, api } = await coordination();
   const d = await draft(m, {
     composition: { preset: "batch", actors: { count: "single", assignment: "coordinator" } },
   });
@@ -46,7 +45,9 @@ test("координатор назначает и передаёт, испол�
   const moved = ready(
     await m.handoff(request({ ...a, to: "joe", assignmentVersion: first.assignmentVersion })),
   );
-  assert.equal((await m.assign(request({ ...a, stage: "ST-02", to: "bob" }))).status, "BLOCKED");
+  const second = await m.assign(request({ ...a, stage: "ST-02", to: "bob" }));
+  assert.equal(second.status, "BLOCKED");
+  assert.deepEqual(second.reasons, ["SINGLE_ACTOR"]);
   const edit = {
     ...a,
     section: "stages",
@@ -56,14 +57,14 @@ test("координатор назначает и передаёт, испол�
   };
   assert.equal((await m.write(request({ ...edit, actor: "bob" }))).status, "BLOCKED");
   ready(await m.write(request({ ...edit, actor: "joe" })));
-  assert.equal((await m.assign(request({ ...a, stage: "ST-02", to: "bob" }))).status, "UNKNOWN");
+  const stale = await m.assign(request({ ...a, stage: "ST-02", to: "bob" }));
+  assert.equal(stale.status, "UNKNOWN");
+  assert.deepEqual(stale.reasons, ["STALE_BASIS"]);
 });
 
 import { createPlanStage } from "../../dist/index.js";
 test("два worktree не могут занять один заранее распределённый этап", async () => {
-  const { m, git, root } = setup();
-  await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
+  const { m, git, root } = await coordination();
   const d = await draft(m, {
     composition: {
       preset: "batch",
@@ -83,9 +84,7 @@ test("два worktree не могут занять один заранее ра�
 });
 
 test("Координатор обновляет устаревшее назначение без освобождения места", async () => {
-  const { m, run } = setup();
-  await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
+  const { m, run } = await coordination();
   const d = await draft(m, { composition: { actors: { assignment: "coordinator" } } });
   ready(await m.publishBasis(request(d)));
   const a = { plan: d.plan, stage: "ST-01", to: "joe" };

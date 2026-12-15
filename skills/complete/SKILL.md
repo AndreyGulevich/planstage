@@ -28,18 +28,18 @@ Match every required check, delivery, approval and CI result to the correct revi
 
 Check `git status --short`, `git diff` and `git diff --cached` separately. With ordinary records, a matching preview digest can coexist with unrelated edits in the working tree or index. Confirm that the checks cover the recorded commits.
 
-## Enrolled projects (registered v2, v3 and v4)
+## Connected projects
 
-Use the full ID, current REV and authorized ACTOR. For managed v3 and v4, confirm that the published basis matches the current revision. Check `assignments ID --json` and resolve every active assignment, including stale ones, before closure. Recover outstanding writes first. Use the API when an external registry or authority is required. With local CLI access retain the same provider flags as above. For local or manual delivery omit `--project`.
+Use the full ID, current REV and the same executor throughout. For managed v3 and v4, confirm that the published basis matches the current revision. Check `assignments ID --json` and resolve every active assignment, including stale ones, before closure. Recover outstanding writes first. Use the API when an external registry or trusted check source is required. With local CLI access retain the same provider flags as above. For local or manual delivery omit `--project`.
 
 ```sh
-planstage complete ID --actor ACTOR --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --dry-run --json
-planstage complete ID --actor ACTOR --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --digest DIGEST --operation-id OP --json
+planstage complete ID --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --dry-run --json
+planstage complete ID --revision REV --reason "$REASON" --file "$EVIDENCE" --project "$PROJECT" --digest DIGEST --json
 ```
 
-Review the READY preview, files and links before applying with authorization. Use its previewDigest as DIGEST and a fresh project-wide OP. Require READY and exit code 0, then read `receipt ID --json` and run `doctor --json`. For a lost reply repeat identical inputs and OP. For an open operation stop the previous writer, preserve the journal and use `planstage recover ID --actor ACTOR --operation-id OP --json` in the original worktree. Check applied and the resulting files. Stop on uncertainty. Do not follow the unenrolled procedure below.
+Review the READY preview, files and links before applying with authorization. Use its previewDigest as DIGEST. Require READY and exit code 0, then read `receipt ID --json` and run `doctor --json`. After losing a reply use `planstage operations --json` to find the original ACTOR and OP. Retry with identical inputs and `--actor ACTOR --operation-id OP`. A request without an ID starts a new operation. For an open operation stop the previous writer, preserve the journal and use `planstage recover ID --actor ACTOR --operation-id OP --json` in the original worktree. Check applied and the resulting files. Stop on uncertainty. Do not follow the local v2 procedure below.
 
-## Projects without enrollment
+## Existing local v2 projects without a registry
 
 Read the current revision from the plan. Set REV and REASON, then preview.
 

@@ -57,3 +57,21 @@ export function snapshotDigest(value: JsonValue): string {
 export interface CatalogEvidence {
   byPlan: Record<string, DeliveryOptions>;
 }
+
+export type CheckKind = "reviewPlan" | "reviewStage" | "automated" | "manual";
+export interface CheckRequest {
+  project: string;
+  plan: string;
+  stage?: string;
+  kind: CheckKind;
+  revision: string;
+  resultSha?: string;
+}
+export interface CheckFact extends CheckRequest {
+  source: "github" | "gitlab" | "ci";
+  version: string;
+  result: "passed" | "failed" | "revoked";
+  reviewer?: string;
+  /** Полный список авторов в том же пространстве ID, что и reviewer. */
+  authors?: string[];
+}

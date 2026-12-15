@@ -1,3 +1,4 @@
+import { installLegacy } from "./legacy-setup.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -65,6 +66,16 @@ export function project(schema = "standard", provider) {
   const preview = run([...init, "--dry-run"]);
   assert.ok(!existsSync(join(cwd, ".planstage")));
   run([...init, "--revision", preview.revision]);
+  return commands({cwd,git,run},schema);
+}
+
+export function legacyProject(schema = "standard", provider) {
+  const f = emptyProject();
+  installLegacy(f.cwd,{schema,provider});
+  return commands(f,schema);
+}
+
+function commands({cwd,git,run},schema) {
   const create = ["create", "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"];
   if (schema === "enterprise") {
     git("update-ref","refs/remotes/origin/next","HEAD");

@@ -5,7 +5,7 @@ import {syncBuiltinESMExports} from "node:module";
 import assert from "node:assert/strict";
 import {basename,dirname,join} from "node:path";
 import {renameSync,mkdirSync,symlinkSync} from "node:fs";
-import {legacy,mapping} from "../helpers/legacy-delivery.mjs";
+import {legacyManifest,legacy,mapping} from "../helpers/legacy-delivery.mjs";
 import {migrateDelivery,verifyDeliveryBoundary} from "../../dist/application/migrate-delivery.js";
 import {createPlanStage} from "../../dist/index.js";
 import {revision} from "../../dist/markdown/entities.mjs";
@@ -72,6 +72,7 @@ for (const [oldPackage,oldPackageDigest,version] of packages) {
     const {root,write,read,save,files,git,editTree,commitTree,blob}=fixture;
     const incoming="guide.md",oldLink="См. [план](docs/plans/active/clients.md#test)";
     const newLink="См. [план](archive/clients.md#test)";
+    legacyManifest(fixture,version);
     write(incoming,oldLink);
     const base=save();
     const [plan]=migrateDelivery(root,{inventory:true}).plans;
@@ -141,7 +142,8 @@ for (const [oldPackage,oldPackageDigest,version] of packages) {
     }
     const api=createPlanStage({root});
     const sdk=api.locate("sdk");
-    api.transition(sdk.id,"cancel",{revision:sdk.revision,reason:"Тест"});
+    const cancelled=api.transition(sdk.id,"cancel",{revision:sdk.revision,reason:"Тест"});
+    assert.equal(cancelled.status,"cancelled");
     assert.equal(read(index),text);
     assert.equal(read(to).includes(plan.id),true);
     write(to,"unexpected");
@@ -525,7 +527,7 @@ test("Точный каталог doctor сохраняет диагностик
   const {checkSnapshot,previous}=await import("../../dist/application/delivery-boundary.mjs");
   const {snapshot}=await import("../../dist/storage/delivery-migration.mjs");
   const {doctorInputs}=await import("../../dist/storage/doctor-snapshot.mjs");
-  const clients=[...packages.filter(([archive])=>archive),[null,null,"0.12.1"]];
+  const clients=[...packages.filter(([archive])=>archive),[null,null,"0.13.0"]];
   for (const [oldPackage,oldPackageDigest,version] of clients) await t.test(version,async t=>{
     const f=oldPackage ? historicalProject(t) : converted(t);
     const {root,write,read,save}=f;

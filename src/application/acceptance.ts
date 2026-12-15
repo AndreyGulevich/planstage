@@ -1,7 +1,7 @@
 import { deliverySnapshot, verifiedRemovalIds } from "./evidence.js";
 import { validate } from "./validate.mjs";
 import { allowed, finalIssues } from "../core/lifecycle.js";
-import type { DeliveryReport, Status } from "../core/delivery.js";
+import { snapshotDigest, type DeliveryReport, type Status } from "../core/delivery.js";
 import { describe, type Source } from "../storage/catalog.js";
 import { live } from "../storage/source.mjs";
 import { assets } from "../markdown/directory.js";
@@ -80,4 +80,11 @@ export async function acceptanceSnapshot(project: Inputs[0], config: Inputs[1], 
   const acceptance: AcceptanceReport = { strategy, id, revision, inputDigest, progress, checkIssues,
     ...(epic && {epic}), ...(series && {series}), status:snapshot.seriesDecision && report.status === "UNKNOWN" ? "UNKNOWN" : blocked ? "BLOCKED" : epic?.status ?? report.status, reasons:[...reasons], requiredChecks, openChecks:[...open] };
   return { ...snapshot, acceptance, verifiedRemovals, seriesStages };
+}
+
+// Только управляемый путь расширяет доказательства закрытия. Старые протоколы
+// и расчёт отпечатка локального плана v2 остаются без изменений.
+export function bindChecks(snapshot: Awaited<ReturnType<typeof acceptanceSnapshot>>, digest:string) {
+  snapshot.facts.push({role:"checks",digest});
+  snapshot.acceptance.inputDigest = snapshot.inputDigest = snapshotDigest({delivery:snapshot.inputDigest,checks:digest});
 }

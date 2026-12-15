@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scenario, installed, hash } from "../helpers/scenario.mjs";
-import { project } from "../helpers/packed.mjs";
+import { legacyProject } from "../helpers/packed.mjs";
 
 test("Локальная поставка исключает стороннюю ветку и изменённый журнал", async () => {
   const { root, run, git, id, file, data, save, prove, record } = await scenario(1,"lightweight");
@@ -50,7 +50,7 @@ for (const provider of ["github","gitlab"]) test("strict с " + provider + " т�
 });
 
 test("standard/manual, несовместимая пара и коды CLI", async () => {
-  const {run,create,cwd} = project("standard","manual");
+  const {run,create,cwd} = legacyProject("standard","manual");
   const {id,revision} = run(create);
   assert.equal(run(["read",id,"goal"]).revision,revision);
   assert.ok(run(["validate",id,"--mode","review"],1).errors.length);
@@ -139,7 +139,7 @@ for (const service of ["github","gitlab"]) test("Проверка "+service+" с
 });
 
 test("Коммит вместо MR этапа требует полный SHA и сохраняет согласование плана", async () => {
-  const {cwd:root,run,create}=project("enterprise");
+  const {cwd:root,run,create}=legacyProject("enterprise");
   const {id,path}=run(create);
   const api=await installed();
   const plan=readFileSync(join(root,path),"utf8").replace("delivery: mr","delivery: commit");

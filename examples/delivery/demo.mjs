@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
+import assert from "node:assert/strict";
+import { revision } from "planstage";
 import { gitlabFixture } from "./gitlab-fixture.mjs";
 
 export function demo() {
@@ -24,7 +26,13 @@ export function demo() {
 
 export const steps = ["01", "02"];
 
-export function document(api, write, { id, path, name, slug, lines, strategy, done }) {
+export function ready(result) {
+  assert.equal(result.status,"READY",JSON.stringify(result));
+  return result;
+}
+
+export async function createPlan(api,{ name, slug, lines, strategy, issue, base }) {
+  const done=[];
   const table = (labels, row) => {
     const header = "| " + labels.join(" | ") + " |";
     return [header, "|" + " --- |".repeat(labels.length), ...steps.map(row)].join("\n");
@@ -46,5 +54,31 @@ export function document(api, write, { id, path, name, slug, lines, strategy, do
     limits:"Одна новая строка на этап.",
   };
   const sections = Object.fromEntries(api.profile.sections.map(({ id }) => [id, content[id]]));
-  write(path, api.render({ id, title:name, sections, strategy }));
+  const created = ready(await api.create({ name,slug,issue,base,sections,composition:strategy ? {strategy} : {},
+    stageFiles:Object.fromEntries(steps.map(n=>["ST-"+n,[slug+".txt"]])) }));
+  return {...created, strategy:api.status(created.id).strategy, name, slug, lines};
+}
+
+export async function publish(api,plan,evidence) {
+  ready(await api.managed.publishBasis({plan,revision:api.locate(plan).revision,evidence}));
+}
+
+// Повторяем проверки для текущей и будущей редакций. При записи второй строки
+// сведения о первой нужны ещё до регистрации нового SHA.
+export async function register(api, plan, stage, claim, result, evidence, verify) {
+  const m=api.managed;
+  let current=claim;
+  for (const [from,to] of [["- | Pending","- | In progress"],["- | In progress","- | Review"],["- | Review",result]]) {
+    const {text,revision:stamp}=api.locate(plan);
+    const input=api.model(plan).plan.sections.stages.replace(from,to);
+    const records=verify(stamp);
+    if (to===result) records.push(...verify(revision(text.replace(from,to))));
+    current=ready(await m.write({plan,stage,assignmentVersion:current.assignmentVersion,
+      section:"stages",revision:stamp,input,evidence:{...evidence,records}}));
+  }
+  ready(await m.release({plan,stage,assignmentVersion:current.assignmentVersion}));
+  const checks=api.model(plan).plan.sections.checks.replace("Pending","Passed");
+  const checked=ready(await m.write({plan,revision:current.localRevision,section:"checks",input:checks}));
+  evidence.records=verify(checked.localRevision);
+  await publish(api,plan,evidence);
 }

@@ -209,7 +209,7 @@ function compose() {
   return out;
 }
 function input() {
-  const { actor, name, issue, base, scope, slug } = m;
+  const { name, issue, base, scope, slug } = m;
   const content = Object.fromEntries(sections.filter((s) => values[s.id]).map((s) => [s.id, values[s.id]]));
   const stageFiles = {};
   Object.assign(content, stageSections(steps, enterprise(m.schema), m.delivery));
@@ -230,7 +230,6 @@ function input() {
   return {
     name,
     slug,
-    actor,
     issue,
     base,
     scope,
@@ -334,7 +333,6 @@ function render() {
       3,
       "Исполнители",
       '<p class="notice">Любой этап можно поручить человеку или ИИ-агенту.</p>' +
-        field("actor", "Ваш ID координатора", m.actor) +
         pair(
           field("count", "Количество исполнителей", m.count, ["single", "multiple"]),
           field("assign", "Способ назначения", m.assign, ["self", "coordinator", "planned"]),
@@ -545,16 +543,21 @@ function preview() {
       .join("") +
     warnings.map((t) => '<div class="good warn">' + esc(t) + "</div>").join("") +
     '<div class="notice">' +
-    (catalog.protocol === 2
-      ? "Выберите этап на графе для редактирования."
-      : catalog.protocol
-        ? "Для записи v4 требуется upgrade-registry."
-        : "Для записи подключите реестр через enroll.") +
+    esc(catalog.registry.action) +
     "</div></div>";
+}
+function checkWarnings(warnings) {
+  const en = sessionStorage.getItem("lang") === "en";
+  const labels = en
+    ? { reviewPlan:"plan review", reviewStage:"stage reviews", automated:"automated acceptance", manual:"manual acceptance" }
+    : { reviewPlan:"ревью плана", reviewStage:"ревью этапов", automated:"автоматическая приёмка", manual:"ручная приёмка" };
+  if (!warnings.length) return "";
+  return '<div class="good warn">' + (en ? "Missing evidence source" : "Нет источника подтверждения") +
+    " · " + warnings.map(({kind}) => esc(labels[kind] ?? kind)).join(", ") + "</div>";
 }
 function showCatalog() {
   main.innerHTML =
-    title("Каталог процессов", "Настройки можно изменить после выбора набора.") +
+    title("Каталог процессов", catalog.registry.action) +
     '<div class="catalog">' +
     catalog.presets
       .map((p, i) => {
@@ -573,6 +576,7 @@ function showCatalog() {
           '</span><span class="pill">' +
           esc(label(c.strategy?.delivery ?? catalog.delivery)) +
           "</span></div>" +
+          checkWarnings(p.warnings) +
           button("preset", "Применить набор", i, "", "seq") +
           "</div>"
         );
@@ -704,17 +708,18 @@ async function action(op, key) {
     case "presetPreview": {
       const composition = compose();
       if (composition.actors.assignment === "planned") composition.actors.owners = {};
-      draft = { actor: m.actor, key: $("#key").value, composition };
+      draft = { key: $("#key").value, composition };
       const result = await api("previewPreset", draft);
-      Object.assign(draft, { digest: result.digest, operationId: crypto.randomUUID() });
+      draft.digest = result.digest;
       return dialog(
         "Новый набор в реестре",
-        "<pre>" + esc(JSON.stringify(result.preset, null, 2)) + "</pre>",
+        "<p>Исполнитель · " + esc(result.actor) + "</p><pre>" + esc(JSON.stringify(result.preset, null, 2)) + "</pre>",
         "presetSave",
         "Сохранить",
       );
     }
     case "presetSave":
+      draft.operationId ??= crypto.randomUUID();
       await api("savePreset", draft);
       catalog = await api("catalog");
       dlg.close();
@@ -723,7 +728,7 @@ async function action(op, key) {
     case "preview": {
       draft = input();
       const result = await api("preview", draft);
-      Object.assign(draft, { digest: result.digest, operationId: crypto.randomUUID() });
+      draft.digest = result.digest;
       const diff = result.files
         .map(
           (f) =>
@@ -744,7 +749,9 @@ async function action(op, key) {
         .join("");
       dialog(
         "Изменения в проекте",
-        diff +
+        "<p>Исполнитель · " + esc(result.actor) + "</p>" +
+          checkWarnings(result.warnings) +
+          diff +
           (result.canCreate ? "" : "<p>" + esc(result.message || result.restrictions.join(", ")) + "</p>"),
         result.canCreate ? "create" : null,
         "Создать план",
@@ -752,6 +759,7 @@ async function action(op, key) {
       return;
     }
     case "create": {
+      draft.operationId ??= crypto.randomUUID();
       const result = await api("create", draft);
       dlg.close();
       screens.reset();
@@ -797,6 +805,8 @@ async function navigate(next, id = "", refresh = false) {
   if (page >= 3) return screens.show(page, id, refresh || next === 3);
   screens.leave();
   screens.navigation(page);
+  await screens.showActor();
+  if (turn !== route) return;
   if (page === 2) return migration();
   if (!catalog || !m) {
     catalog = await api("catalog");
@@ -805,7 +815,6 @@ async function navigate(next, id = "", refresh = false) {
       name: "",
       slug: "",
       issue: "",
-      actor: "",
       scope: catalog.scope,
       base: catalog.base,
       owner: "",

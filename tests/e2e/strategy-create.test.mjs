@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { appendFileSync,readFileSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installed } from "../helpers/scenario.mjs";
-import { project } from "../helpers/packed.mjs";
+import { legacyProject } from "../helpers/packed.mjs";
 
 const allowed=["direct-commit","epic-commit","epic-mr"];
 const input={name:"Test",slug:"test",issue:"DEMO-1",delivery:"commit",epic:"epic/solo"};
 
 test("Вложенные имена цели и эпика отклоняются до записи", async () => {
-  const {cwd:root}=project();
+  const {cwd:root}=legacyProject();
   const {createPlanStage}=await installed();
   for (const [target,epic] of [["main","main/test"], ["team/main","team"]]) {
     const api=createPlanStage({root,config:{git:{target:"refs/heads/"+target},planDelivery:{allowed,epicMerge:["git"]}}});
@@ -20,7 +20,7 @@ test("Вложенные имена цели и эпика отклоняютс�
 });
 
 test("Создание выбирает допустимое условие слияния и проверяет редакцию настроек",async()=>{
-  const {cwd:root,git}=project();
+  const {cwd:root,git}=legacyProject();
   const {createPlanStage}=await installed();
   const open=epicMerge=>createPlanStage({root,config:{planDelivery:{allowed,epicMerge}}});
   const api=open(["none","git","mr"]);
@@ -42,7 +42,7 @@ test("Создание выбирает допустимое условие сл
 });
 
 test("Enterprise требует явную стратегию, сохраняет ограничения и проверяет настройки при повторе",async()=>{
-  const {cwd:root,run,create}=project("enterprise");
+  const {cwd:root,run,create}=legacyProject("enterprise");
   const {createPlanStage}=await installed();
   const api=createPlanStage({root});
   const direct={name:"Test",slug:"test",issue:"DEMO-1",delivery:"mr",target:"next"};
@@ -69,7 +69,7 @@ test("Enterprise требует явную стратегию, сохраняе�
 });
 
 test("Enterprise чередует четыре стратегии без сети",async()=>{
-  const {cwd:root}=project("enterprise");
+  const {cwd:root}=legacyProject("enterprise");
   const path=join(root,".planstage/config.yaml");
   const {parse,stringify}=await import("yaml");
   const config=parse(readFileSync(path,"utf8"));
@@ -89,7 +89,7 @@ test("Enterprise чередует четыре стратегии без сет�
 });
 
 test("Повтор создания привязан к исходному эпику и байтам индекса",async()=>{
-  const {cwd:root}=project();
+  const {cwd:root}=legacyProject();
   const {spawnSync}=await import("node:child_process");
   const {renameSync}=await import("node:fs");
   const config={planDelivery:{allowed,epicMerge:["git"]}};
@@ -117,7 +117,7 @@ test("Повтор создания привязан к исходному эп�
 });
 
 test("Переносимая схема сохраняет прямую стратегию из CLI и запрещает работу с v1",async()=>{
-  const {cwd:root,run,create}=project("standard");
+  const {cwd:root,run,create}=legacyProject("standard");
   const config=join(root,".planstage/config.yaml");
   appendFileSync(config,"planDelivery: {allowed: [direct-commit, direct-mr, direct-pr, direct-manual], epicMerge: []}\n");
   const {createPlanStage}=await installed();
@@ -138,7 +138,9 @@ test("Переносимая схема сохраняет прямую стра
     writeFileSync(file,old);
     assert.ok(api.doctor().errors.some(e=>e.code==="MIGRATION_REQUIRED" && e.path===path));
     assert.throws(()=>api.locate(id),/migrate-delivery/);
-    assert.throws(()=>api.write(id,{section:"goal",input:"Правка",revision:"0".repeat(64)}),/migrate-delivery/);
+    const refused=await api.write(id,{section:"goal",input:"Правка",revision:"0".repeat(64)});
+    assert.equal(refused.status,"UNKNOWN");
+    assert.deepEqual(refused.reasons,["REGISTRY_UNAVAILABLE"]);
     assert.equal(readFileSync(file,"utf8"),old);
   }
   writeFileSync(config,readFileSync(config,"utf8").replace(/^version: 2/,"version: 1"));

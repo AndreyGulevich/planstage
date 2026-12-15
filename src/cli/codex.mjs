@@ -1,6 +1,7 @@
 import { createPlanStage } from "../index.js";
+import { actorContext } from "../application/actor.mjs";
 import { readBinding } from "../storage/git-registry.js";
-import { uiAuthority, validActor } from "../application/authority.js";
+import { actorId as validActor } from "../core/composition.js";
 import { resolveProject } from "../config/resolve.js";
 import { desktop as systemDesktop } from "../providers/codex-desktop.mjs";
 
@@ -10,7 +11,7 @@ const planId = matches(/^PLAN-\d{8}-[A-Z0-9-]+$/);
 const stageId = matches(/^ST-\d+(?:\.\d+)?$/);
 const digest = matches(/^[a-f0-9]{64}$/);
 const fields = (data, ...keys) => Object.keys(data).every((key) => keys.includes(key));
-const subject = (data) => planId(data.plan) && validActor(data.actor);
+const subject = (data) => planId(data.plan) && (data.actor === undefined || validActor(data.actor));
 const confirm = (data) => fields(data, "requestId", "digest") && uuid(data.requestId) && digest(data.digest);
 const valid = new Map([
   ["codexCapabilities", (data) => fields(data)],
@@ -62,53 +63,32 @@ async function limited(run) {
   }
 }
 
-export function codexRoutes(root, desktop, provider) {
-  // invoke сериализует вызовы в одной сессии. После смены личности скрываем
-  // результат всей операции, даже если исходный пользователь уже вернулся.
-  let identity;
-  const authority = uiAuthority(provider && {
-    verify: (request) => provider.verify(request),
-    async currentActor(request) {
-      let actor;
-      try {
-        actor = await provider.currentActor?.(request);
-      } finally {
-        if (identity && (!actor || identity.project !== request.project || identity.actor !== actor))
-          identity.changed = true;
-      }
-      return identity?.changed ? null : actor;
-    },
-  });
-  async function withIdentity(run) {
+export function codexRoutes(root, desktop) {
+  async function withBinding(run, watchActor = false) {
     try {
-      const binding = readBinding(root);
-      if (binding?.mode === "verified") {
-        const { project } = binding;
-        const actor = await authority?.currentActor({ project });
-        if (!validActor(actor)) return unavailable();
-        identity = { project, actor, changed: false };
-      }
-      const current = () => !closed && !identity?.changed &&
-        JSON.stringify(binding) === JSON.stringify(readBinding(root));
+      const binding = JSON.stringify(readBinding(root));
+      const selection = watchActor && actorContext({root,check() {
+        if (settings !== JSON.stringify(resolveProject(root))) throw Error("INPUT_CHANGED");
+      }});
+      const current = () => {
+        if (selection) selection.guardActor();
+        return !closed && binding === JSON.stringify(readBinding(root));
+      };
       const value = await run(current);
-      if (identity && identity.actor !== await authority.currentActor({ project: identity.project }))
-        return unavailable();
       return current() ? value : unavailable();
     } catch {
       return unavailable();
-    } finally {
-      identity = undefined;
     }
   }
   function refresh(api, { requestIds, includeExcerpt }) {
-    return withIdentity(async (current) => {
+    return withBinding(async (current) => {
       const value = [];
       for (const id of requestIds) {
         value.push(await api.refresh(id, includeExcerpt));
         if (!current()) return unavailable();
       }
       return value;
-    });
+    }, true);
   }
   let service,
     settings,
@@ -121,7 +101,7 @@ export function codexRoutes(root, desktop, provider) {
         try {
           const current = JSON.stringify(resolveProject(root));
           if (settings !== current) {
-            service = createPlanStage({ root, desktop, authority }).codex;
+            service = createPlanStage({ root, desktop }).codex;
             settings = current;
           }
           return await run(service);
@@ -149,7 +129,7 @@ export function codexRoutes(root, desktop, provider) {
         codexOpen: (api) => api.open(input.linkId),
         codexPreview: (api) => api.preview(input),
         // UNKNOWN оставляет клиенту возможность сверки уже поставленного поручения.
-        codexSend: (api) => withIdentity(() => api.send(input)),
+        codexSend: (api) => withBinding(() => api.send(input)),
         codexDismiss: (api) => api.dismiss(input),
         codexReconcile: (api) => api.reconcile(input),
       };

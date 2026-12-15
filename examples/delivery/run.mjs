@@ -6,7 +6,7 @@ import { createPlanStage, initProject, revision } from "planstage";
 import { directCommit } from "./direct-commit.mjs";
 import { epicMr } from "./epic-mr.mjs";
 import { epicCommit } from "./epic-commit.mjs";
-import { demo, document, steps } from "./demo.mjs";
+import { demo, steps, publish, ready, register } from "./demo.mjs";
 
 const { values } = parseArgs({ options:{
   schema:{ type:"string", default:"standard" },
@@ -20,7 +20,8 @@ if (!["standard", "lightweight", "strict"].includes(schema) ||
 
 const { root, git, gitText, read, write, provider, merge } = demo();
 const init = { schema, agents:[] };
-initProject(root, { ...init, revision:initProject(root, { ...init, dryRun:true }).revision });
+const setup = await initProject(root, { ...init, dryRun:true });
+ready((await initProject(root, { ...init, revision:setup.revision })).registry);
 const config = ".planstage/config.yaml";
 appendFileSync(join(root, config), `planDelivery:
   allowed: [direct-commit, epic-mr, epic-commit]
@@ -28,12 +29,10 @@ appendFileSync(join(root, config), `planDelivery:
 `);
 const configBefore = revision(read(config));
 const api = createPlanStage({ root, provider });
-const plans = [directCommit(api), epicMr(api, values["team-merge"]), epicCommit(api, values["solo-merge"])];
+const plans = [await directCommit(api), await epicMr(api, values["team-merge"]), await epicCommit(api, values["solo-merge"])];
 const byPlan = {};
 for (const plan of plans) {
-  plan.strategy = api.status(plan.id).strategy;
-  plan.done = [];
-  document(api, write, plan);
+  await publish(api,plan.id);
   byPlan[plan.id] = { records:[] };
 }
 assert.equal(api.list().length, 3);
@@ -42,12 +41,13 @@ git("commit", "-qm", "Add three active plans");
 const base = git("rev-parse", "HEAD");
 for (const { strategy:{ epic } } of plans) if (epic) git("branch", epic, base);
 
-function deliver(plan, i) {
-  const { id, slug, lines, strategy:{ epic, delivery }, done } = plan;
+async function deliver(plan, i) {
+  const { id, slug, lines, strategy:{ epic, delivery } } = plan;
   const evidence = byPlan[id], stage = "ST-" + steps[i];
   const target = epic ?? "main", branch = slug + "-" + steps[i];
   const file = slug + ".txt", mr = delivery === "mr";
   git("switch", "-q", ...(mr ? ["-c", branch, target] : [target]));
+  const claim=ready(await api.managed.claim({plan:id,stage,evidence}));
   appendFileSync(join(root, file), lines[i] + "\n");
   git("add", file);
   git("commit", "-qm", "Add " + slug + " label " + steps[i]);
@@ -58,12 +58,10 @@ function deliver(plan, i) {
     for (const request of Object.values(evidence.mergeRequests)) request.base = git("rev-parse", target);
   }
   const input = git("rev-parse", target);
-  done.push(mr ? "!" + (i+1) + " | Merged" : input + " | Committed");
-  document(api, write, plan);
+  const result=mr ? "!" + (i+1) + " | Merged" : input + " | Committed";
   // С новой редакцией заново проверяем все завершённые этапы по их собственным SHA.
   evidence.records.push({ stage, input });
-  const sha = revision(read(plan.path));
-  evidence.records = evidence.records.map(({stage,input}, j) => {
+  const verify = sha => evidence.records.map(({stage,input}, j) => {
     const actual = gitText("show", input + ":" + file);
     assert.equal(actual, lines.slice(0,j+1).join("\n") + "\n");
     const log = slug + "-" + stage + ".log";
@@ -71,6 +69,7 @@ function deliver(plan, i) {
     return { plan:id, stage, check:"CHECK-" + steps[j], input, revision:sha, log, digest:revision(read(log)),
       source:mr ? "gitlab" : "commit", result:"passed", author:"Demo", limitations:["Локальный пример"] };
   });
+  await register(api,id,stage,claim,result,evidence,verify);
 }
 
 // В каждом проходе доступны три одноимённых этапа. Сопоставляем их по полному ID.
@@ -79,7 +78,7 @@ for (const [i,n] of steps.entries()) {
   assert.equal(candidates.length, 3);
   for (const plan of plans) {
     assert.equal(candidates.find(c => c.id === plan.id)?.stage, "ST-" + n);
-    deliver(plan, i);
+    await deliver(plan, i);
   }
 }
 
@@ -105,7 +104,7 @@ for (const [i, {id, path, slug, strategy}] of plans.entries()) {
   write(options.evidence, JSON.stringify(evidence, null, 2) + "\n");
   const preview = await api.complete(id, { ...options, dryRun:true });
   assert.equal(preview.status, "READY", JSON.stringify(preview.acceptance));
-  const result = await api.complete(id, { ...options, dryRun:false, previewDigest:preview.previewDigest });
+  const result = ready(await api.complete(id, { ...options, dryRun:false, previewDigest:preview.previewDigest }));
   results.push({ id, activePath:path, path:result.path, strategy, beforeMerge, status:result.status,
     evidence:options.evidence, receipt:api.receipt(id).path });
 }

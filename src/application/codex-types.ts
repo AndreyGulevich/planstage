@@ -105,11 +105,11 @@ export type ChatGroup = {
 
 export interface Codex {
   capabilities(): Promise<Result<Omit<Capabilities, "profileHash">>>;
-  preview(target: Target): Promise<Result<Preview>>;
+  preview(target: Omit<Target,"actor"> & { actor?: string }): Promise<Result<Preview>>;
   send(input: Confirm & { acceptDesktopPermissions?: true }): Promise<Result<View>>;
-  reconcile(input: { plan: string; actor: string; requestId: string }): Promise<Result<{ recorded: boolean }>>;
+  reconcile(input: { plan: string; actor?: string; requestId: string }): Promise<Result<{ recorded: boolean }>>;
   open(linkId: string): Promise<Result<{ opened: boolean }>>;
-  history(plan: string, actor: string): Promise<Result<ChatGroup[]>>;
+  history(plan: string, actor?: string): Promise<Result<ChatGroup[]>>;
   refresh(requestId: string, includeExcerpt?: boolean): Promise<Result<View>>;
   check(requestId: string): Promise<Result<{ plan: string; stage: string; revision: string; actor: string }>>;
   dismiss(input: Confirm): Promise<Result<View>>;

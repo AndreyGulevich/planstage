@@ -22,17 +22,17 @@ Confirm the approved `strategy` against status and verified context. Use `strate
 
 Use the full plan ID. Confirm the coordinator has published the basis. Run `planstage assignments ID --json` first. To resume, check that the assignment belongs to you, has `stale: false`, and its `localRevision` matches the local document. Keep the current `localRevision` and `assignmentVersion` for stage writes. Read both values again after each write. Resolve stale or conflicting assignments with the coordinator first.
 
-For v4 in `coordinator` mode, the authorized coordinator runs `planstage assign ID --stage ST --actor COORDINATOR --to ACTOR --operation-id OP --json`. Require READY from the assignment and check its current owner and revision with `assignments` before starting. Read the requirements and checks for that stage from the published document and `contracts ID --stage ST`. Personal selection and claim are unavailable in this mode.
+For v4 in `coordinator` mode, the authorized coordinator runs `planstage assign ID --stage ST --to ACTOR --json`. Require READY from the assignment and check its current owner and revision with `assignments` before starting. Read the requirements and checks for that stage from the published document and `contracts ID --stage ST`. Personal selection and claim are unavailable in this mode.
 
-For v3 and v4 `self` mode, use the same ACTOR on each command below. In v4 `planned` mode, the named owner follows the same steps. For dependencies add the same `--file proof.json` to selection, context and assignment. For GitLab pass the same trusted `--project HTTPS_URL` to the checks and assignment. Use the API for GitHub or external authority.
+For v3 and v4 `self` mode, use the same worktree and executor throughout. In v4 `planned` mode, the named owner follows the same steps. For dependencies add the same `--file proof.json` to selection, context and assignment. For GitLab pass the same trusted `--project HTTPS_URL` to the checks and assignment. Use the API for GitHub or a trusted check source.
 
 ```sh
-planstage next ID --verified --actor ACTOR --json
-planstage context ID ST --revision REV --eligibility-digest DIGEST --actor ACTOR --json
-planstage claim ID --stage ST --revision REV --actor ACTOR --operation-id OP --json
+planstage next ID --verified --json
+planstage context ID ST --revision REV --eligibility-digest DIGEST --json
+planstage claim ID --stage ST --revision REV --json
 ```
 
-Require exit code 0 and READY at each step. Use `next`, `revision` and `eligibilityDigest` from the first response as ST, REV and DIGEST. Use a fresh project-wide OP for a new assignment. If selection fails, check `why ID ST --actor ACTOR` with the same evidence. Start after a successful claim or a verified coordinator assignment. Register GitLab delivery through `api.managed.write` with the trusted provider passed to `createPlanStage`.
+Require exit code 0 and READY at each step. Use `next`, `revision` and `eligibilityDigest` from the first response as ST, REV and DIGEST. Save the returned actor and operationId. After losing a reply use `planstage operations --json` in the same worktree and retry with the original inputs, --actor and --operation-id. If selection fails, check `why ID ST` with the same evidence. Start after a successful claim or a verified coordinator assignment. Register GitLab delivery through `api.managed.write` with the trusted provider passed to `createPlanStage`.
 
 ## Document v2
 

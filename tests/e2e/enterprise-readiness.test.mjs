@@ -15,7 +15,7 @@ function fixture(state = {}) {
       return { name, commit:{ id:name==='next' ? sha(8) : sha(9) } };
     }
     if (path === '/repository/merge_base') return { id:query['refs[]'][0] };
-    if (path.endsWith('/raw')) return '# Plan';
+    if (path.endsWith('/raw')) return state.planText ?? '# Plan';
     if (path.endsWith('/versions')) return state.versions;
     if (path === '/merge_requests') return [{ iid:4, state:'opened',project_id:7,
       source_project_id:7, target_project_id:7, source_branch:'epic/a',target_branch:'next',sha:sha(9),...state.parent }];
@@ -130,12 +130,13 @@ test('Обычный коммит после согласования и зав�
   assert.equal((await inspect()).status,'UNKNOWN');
 });
 
-import { legacy } from '../helpers/legacy-delivery.mjs';
+import {legacyManifest,legacy } from '../helpers/legacy-delivery.mjs';
 import { createPlanStage, revision } from '../../dist/index.js';
 
 for (const mode of ['первое согласование','история','возврат','замена CHECK','замена границ','замена критерия','корректировка v2','commit','mr']) test('Две ветки, отзыв одобрения, подмена содержимого и цели — '+mode,async t=>{
   const migrated=mode==='первое согласование', mr=mode==='mr';
   const {root,git,write,read,save,config,files:[path]}=legacy(t);
+  legacyManifest({write,read});
   const id='PLAN-20261213-CLIENTS', stage='ST-01';
   git('remote','add','origin',project);
   write(config,`version: 2
@@ -410,4 +411,34 @@ test('Строгая проверка итогового MR использует
   assert.equal((await inspect()).approver,12);
   approval.approved_by[0].approved_at='2026-12-01T09:00:00Z';
   await assert.rejects(inspect(),Blocked);
+});
+
+import {reviewBasis} from "../../dist/application/managed-transition.mjs";
+import {recheck} from "../../dist/application/check-evidence.js";
+
+test("Слитый эпик допускает итоговую проверку плана и повторную сверку",async t=>{
+  const {root,git}=repo(t);
+  git("remote","add","origin",project);
+  const text=`---
+kind: exec-plan
+schema: enterprise
+schemaVersion: 2
+strategy: {target: next, delivery: mr, epic: epic/a, epicMerge: mr}
+---
+
+# Test
+
+## 1. Паспорт функциональности
+
+| Планирование | work/plan !1 ${sha(1)} |
+`;
+  const {provider,args}=fixture({planText:text,parent:{state:"merged"}});
+  const env={project:"repo",provider,root,storage:{branch:"work/{slug}"}};
+  const doc={slug:"plan",path:"docs/plans/active/plan.md",text,revision:revision(text)};
+  const model={strategy:args.strategy,stages:[],composition:{review:{plan:"required"},acceptance:{}}};
+  const input={plan:"PLAN-20261214-TEST"};
+  assert.equal((await reviewBasis(env,input,doc,model)).status,"BLOCKED");
+  const checks=await reviewBasis(env,input,doc,model,{});
+  assert.equal(checks.status,"READY",JSON.stringify(checks));
+  assert.equal((await recheck(env,checks)).status,"READY");
 });

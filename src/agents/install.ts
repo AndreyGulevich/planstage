@@ -1,3 +1,4 @@
+import { guardSetup } from "../application/installation.js";
 import { version } from "../index.mjs";
 import { resolveConfig } from "../config/resolve.js";
 import { configPath } from "../storage/profiles.mjs";
@@ -25,6 +26,7 @@ export function listAgents(root: string) {
 
 export function agentSkills(root: string, action: "install" | "update", options: AgentOptions = {}) {
   if (action !== "install" && action !== "update") throw Error("Нужна команда install или update");
+  guardSetup(root);
   const inputs = new Map<string, string | null>();
   function load(path: string): string | null {
     const text = read(root, path);
@@ -50,7 +52,7 @@ export function agentSkills(root: string, action: "install" | "update", options:
     if (raw === null && action === "update") throw Error("Сначала выполните planstage agent install --agents " + id);
     const installed = raw === null ? undefined : readManifest(raw, manifest, id);
     const hashes = installed?.hashes ?? {};
-    const expected = installed?.version === version || installed?.version === "0.12.0" ? skills : previousSkills;
+    const expected = installed?.version === version || installed?.version === "0.12.1" || installed?.version === "0.12.0" ? skills : previousSkills;
     if (installed && (Object.keys(hashes).length !== expected.length || expected.some((s) => !Object.hasOwn(hashes, s))))
       throw Error("Проверьте список навыков в " + manifest);
     const next: Record<string, string> = {};

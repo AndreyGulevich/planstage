@@ -38,14 +38,14 @@ test("Повреждение части, лишний файл и небезоп
   for (const url of ["../../../../escape","missing.md","#no-such-anchor"]) assert.throws(()=>write("[x]("+url+")"));
   const extra=join(dir,"extra.md");
   writeFileSync(extra,"Manual");
-  assert.throws(()=>write("Test"));
+  assert.equal((await write("Test")).status,"UNKNOWN");
   unlinkSync(extra);
   const part=join(dir,"acceptance.md");
   appendFileSync(part,"Manual");
-  assert.throws(()=>write("Test"));
+  assert.equal((await write("Test")).status,"UNKNOWN");
   assert.match(readFileSync(part,"utf8"),/Manual$/);
   unlinkSync(part);
-  assert.throws(()=>write("Test"));
+  assert.equal((await write("Test")).status,"UNKNOWN");
 });
 
 test("Прерванную назначенную запись нельзя продолжить обычным write",async()=>{
@@ -78,9 +78,9 @@ test("Прерванную назначенную запись нельзя пр
 });
 
 test("Карточка Enterprise сохраняет вычисляемые области в обоих форматах",async()=>{
-  const {project}=await import("../helpers/packed.mjs");
+  const {legacyProject}=await import("../helpers/packed.mjs");
   const {installed}=await import("../helpers/scenario.mjs");
-  const {cwd,run,create}=project("enterprise");
+  const {cwd,run,create}=legacyProject("enterprise");
   const {id,revision}=run(create);
   const api=(await installed()).createPlanStage({root:cwd});
   const edit={revision,entity:"FR",input:{title:"Таймер",priority:"P1",criterion:"Раунд остановлен",links:[]}};
@@ -93,9 +93,9 @@ test("Карточка Enterprise сохраняет вычисляемые об
 });
 
 test("Снимок MR собирает документ из неизменённых и новых частей",async()=>{
-  const {project}=await import("../helpers/packed.mjs");
+  const {legacyProject}=await import("../helpers/packed.mjs");
   const {installed}=await import("../helpers/scenario.mjs");
-  const {cwd,git,run,create}=project("enterprise");
+  const {cwd,git,run,create}=legacyProject("enterprise");
   const {id,path}=run(create);
   const api=(await installed()).createPlanStage({root:cwd});
   api.migrate(id,{to:"directory",revision:api.migrate(id,{to:"directory",dryRun:true}).revision});

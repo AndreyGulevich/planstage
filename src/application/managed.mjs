@@ -1,10 +1,11 @@
+import {operations,runOperation} from "./operations.mjs";
+import {actorContext,actorEnvironment} from "./actor.mjs";
 import {codex} from "./codex.mjs";
 import {workspace} from "./workspace.mjs";
 import {creationRestriction} from "./document.js";
-import {readSelector} from "../core/diagnostics.js";
-import {builder,buildInput} from "./builder.mjs";
+import {builder,buildInput,checkWarnings,misplacedStrategy} from "./builder.mjs";
 import {readFileSync} from "node:fs";
-import {readBinding} from "../storage/git-registry.js";
+import {commandInstallation,installation,localInstallation,localRead} from "./installation.js";
 import {captureChanges} from "../storage/managed-files.js";
 import {assemble} from "../markdown/directory.js";
 import {read} from "../storage/transactions.mjs";
@@ -12,11 +13,13 @@ import {orderedEntries,checkBundle} from "./next.js";
 import {catalog,verifiedCatalog} from "../storage/catalog.js";
 import {marker,folder} from "../markdown/render.js";
 import {revision} from "../markdown/entities.mjs";
-import {upgrade,enroll,environment,hash,blocked,unknown,success,permission,classifyPlan,pending} from "./enroll.mjs";
+import {checkCreateHead,externalRefusal,environment,hash,blocked,unknown,success,classifyPlan,pending} from "./enroll.mjs";
 import {publishBasis,document,stageDigest,rules,describeBasis} from "./basis.mjs";
 import {assign,query,ownedStage,inspect} from "./assignments.mjs";
 import {writeManaged} from "./managed-write.mjs";
 import {checkTransition,verifiedResult,reviewBasis,managedAcceptance} from "./managed-transition.mjs";
+import {complete} from "./complete.js";
+import {checkEvidence} from "./check-evidence.js";
 import {prepareEdit} from "./stage-edit.js";
 
 function afterText(change,path) {
@@ -55,41 +58,46 @@ async function prepareOne(env,kind,input,snap,lock) {
     if(input.schemaVersion!==undefined && input.composition?.schemaVersion!==undefined &&
         input.schemaVersion!==input.composition.schemaVersion) return blocked("VERSION_CONFLICT");
     const requested=input.schemaVersion??input.composition?.schemaVersion;
-    if (snap.protocol===2) {
-      if ((requested!==undefined && requested!==4) || input.composition?.actors?.mode!==undefined)
-        return blocked("V4_REQUIRED");
-      input={...input,composition:buildInput(input,snap,env.settings).composition};
-    } else if (requested!==undefined && requested!==3) return blocked("UPGRADE_REQUIRED");
+    if ((requested!==undefined && requested!==4) || input.composition?.actors?.mode!==undefined)
+      return blocked("V4_REQUIRED");
+    const invalid=misplacedStrategy(input);
+    if (invalid) return invalid;
+    input={...input,composition:buildInput(input,snap,env.settings).composition};
     const change=await captureChanges(lock,()=>operation(api,kind,input));
     const {id,path,revision:localRevision,slug}=change.result;
     const text=afterText(change,path);
-    if (snap.protocol===1) {
-      // Готовая композиция хранит версию только в заголовке документа.
-      if (readSelector(text).schemaVersion!==3) return blocked("UPGRADE_REQUIRED");
-    } else {
-      const resolved=api.resolveDocument(text);
-      if (resolved.parsed.plan?.schemaVersion!==4 ||
-          resolved.parsed.diagnostics.some(d=>d.code==="INVALID_METADATA"))
-        return blocked("INVALID_DOCUMENT");
-      const restriction=creationRestriction(resolved);
-      if (restriction) return blocked(restriction);
-    }
+    const resolved=api.resolveDocument(text);
+    if (resolved.parsed.plan?.schemaVersion!==4 ||
+        resolved.parsed.diagnostics.some(d=>d.code==="INVALID_METADATA"))
+      return blocked("INVALID_DOCUMENT");
+    const restriction=creationRestriction(resolved);
+    if (restriction) return blocked(restriction);
     if (state.tracked.includes(id) || state.legacy[id] || state.migrated.includes(id)) return blocked("DUPLICATE_ID");
-    const allowed=await permission(env,{actor:input.actor,plan:id},"coordinator","create",localRevision);
-    if (allowed.status!=="READY") return allowed;
-    return {change,plan:id,localRevision,exclusive:true,effect:{track:true},result:{id,path,slug}};
+    return {change,plan:id,localRevision,exclusive:true,effect:{track:true},result:{id,path,slug,warnings:checkWarnings(env,resolved)}};
   }
   const doc=api.locate(id);
   if (doc.id!==id || (kind!=="migrate" && doc.revision!==input.revision)) return blocked("STALE_REVISION");
-  if(doc.schemaVersion===4 && snap.protocol!==2)return blocked("UPGRADE_REQUIRED");
   if (doc.schemaVersion===2) {
     if (classifyPlan(snap,id,doc.path)!=="legacy" || state.legacy[id].scope!==doc.scope) return unknown("LEGACY_DENIED");
-    if (kind==="complete" && input.dryRun) return api.complete(id,input);
     if (kind==="migrate" && input.dryRun) {
       const preview=api.migrate(id,input);
       return success({...preview,localRevision:doc.revision});
     }
-    const change=await captureChanges(lock,()=>operation(api,kind,input));
+    const execute=kind==="complete"
+      ? ()=>complete(env.storage,env.settings,env.provider,id,input,undefined,env.actorDigest)
+      : ()=>operation(api,kind,input);
+    let change;
+    try {
+      if (kind==="complete" && input.dryRun) {
+        const preview=await execute();
+        env.guard();
+        return preview;
+      }
+      change=await captureChanges(lock,execute);
+    } catch (error) {
+      if (error.message==="STALE_PREVIEW") return blocked("STALE_PREVIEW");
+      throw error;
+    }
     const {path,backup,revision:stamp,to,files}=change.result;
     return {change,plan:id,localRevision:kind==="migrate"?doc.revision:stamp,exclusive:true,
       result:kind==="migrate"?{path,backup,revision:stamp,to,files}:{path}};
@@ -100,7 +108,8 @@ async function prepareOne(env,kind,input,snap,lock) {
   const basis=state.bases[id];
   const assigned=state.assignments.filter(a=>a.plan===id);
   if (kind==="write" && stage) {
-    const choice=await ownedStage(env,input,snap);
+    const required=[];
+    const choice=await ownedStage(env,input,snap,undefined,undefined,required);
     if (choice.status!=="READY") return {status:choice.status,reasons:choice.reasons};
     const change=await captureChanges(lock,()=>operation(api,kind,input));
     const text=afterText(change,doc.path);
@@ -111,17 +120,19 @@ async function prepareOne(env,kind,input,snap,lock) {
     try { edit=prepareEdit({before:doc.text,after:text,stage:before,delivery:plan.strategy.delivery}); }
     catch { return blocked("OUTSIDE_STAGE"); }
     const result={rowDigest:stageDigest(updated.plan,next)};
+    let checks;
     if (edit.deliveryChange) {
-      const out=await verifiedResult(env,input,{...doc,text,revision:revision(text)},updated.plan,[next]);
+      const out=await verifiedResult(env,input,{...doc,text,revision:revision(text)},updated.plan,[next],undefined,required);
+      checks=out;
       if (out.status!=="READY") return out;
       const guard=change.guard;
       change.guard=token=>{guard?.(token);out.guard();};
       result.stageDigest=result.rowDigest;
     }
-    return {change,plan:id,stage,localRevision:revision(text),exclusive:false,result};
+    checks??=await checkEvidence(env,required);
+    if (checks.status!=="READY") return checks;
+    return {change,plan:id,stage,localRevision:revision(text),exclusive:false,result,checks};
   }
-  const allowed=await permission(env,input,"coordinator",kind,doc.revision);
-  if (allowed.status!=="READY") return allowed;
   if (assigned.length || stage) return blocked("ACTIVE_ASSIGNMENTS");
   if (!plan || !plan.composition || (basis && basis.rules!==rules(env,plan))) return blocked("STALE_RULES");
   if (kind==="write") {
@@ -140,21 +151,33 @@ async function prepareOne(env,kind,input,snap,lock) {
     return {change,plan:id,localRevision:revision(text),exclusive:true};
   }
   if (!basis || basis.suspended || basis.revision!==doc.revision || diagnostics.length) return blocked("BASIS_REQUIRED");
-  const reviewed=await reviewBasis(env,input,doc,plan);
-  if (reviewed.status!=="READY") return reviewed;
+  let reviewed,change;
   if (kind==="complete") {
-    const accepted=await checkTransition(env,input,plan,"complete",doc.revision);
-    if (accepted.status!=="READY") return accepted;
-    if (input.dryRun) return api.complete(id,input);
+    const close=()=>complete(env.storage,env.settings,env.provider,id,input,async snapshot=>{
+      reviewed=await reviewBasis(env,input,doc,plan,snapshot);
+      if (reviewed.status!=="READY") throw Error("CHECKS_REQUIRED");
+      return reviewed.digest;
+    },env.actorDigest);
+    try {
+      if (input.dryRun) return await close();
+      change=await captureChanges(lock,close);
+    } catch (error) {
+      if (error.message==="CHECKS_REQUIRED") return reviewed;
+      if (error.message==="STALE_PREVIEW") return blocked("STALE_PREVIEW");
+      throw error;
+    }
+  } else {
+    reviewed=await reviewBasis(env,input,doc,plan);
+    if (reviewed.status!=="READY") return reviewed;
+    change=await captureChanges(lock,()=>operation(api,kind,input));
   }
-  const change=await captureChanges(lock,()=>operation(api,kind,input));
   if (reviewed.guard) {
     const guard=change.guard;
     change.guard=token=>{guard?.(token);reviewed.guard();};
   }
   const {path,revision:localRevision}=change.result;
   const status=kind==="complete"?"completed":change.result.status;
-  return {change,plan:id,exclusive:true,localRevision,result:{path},
+  return {change,plan:id,exclusive:true,localRevision,result:{path},checks:reviewed,
     effect:{basis:{...basis,status,revision:localRevision}}};
 }
 
@@ -169,22 +192,22 @@ async function migrate(env,input,preview) {
     if (doc.schemaVersion===4 && requested!==undefined && requested!==4)
       return blocked("VERSION_CONFLICT");
     const result=prepareComposition(env,input,snap);
-    const {change,digest,migrated,localRevision,text}=result;
+    const {change,migrated,localRevision,text}=result;
+    const digest=hash([result.digest,env.actorDigest]);
     if (id!==doc.id || (migrated ? classifyPlan(snap,id,doc.path)!=="legacy" : !state.tracked.includes(id)))
       return unknown("MIGRATION_DENIED");
-    const allowed=await permission(env,input,"coordinator","migrate",digest);
-    if (allowed.status!=="READY") return allowed;
     const resolved=env.api.resolveDocument(text);
     const {parsed}=resolved;
     const restriction=creationRestriction(resolved);
     if (restriction) return blocked(restriction);
     if (!parsed.plan || parsed.plan.id!==id) return blocked("INVALID_MIGRATION");
-    if (parsed.plan.schemaVersion===4 && (snap.protocol!==2 || doc.schemaVersion===2)) return blocked("UPGRADE_REQUIRED");
+    if (parsed.plan.schemaVersion===4 && doc.schemaVersion===2) return blocked("VERSION_CONFLICT");
     const original=state.bases[id];
     const proposed=describeBasis(env,parsed.plan,localRevision,true);
     if (original && (original.status!==proposed.status || original.stages.some(s=>
       ["Committed","Merged","Accepted"].includes(s.status) &&
       !proposed.stages.some(t=>t.id===s.id && t.digest===s.digest)))) return blocked("DELIVERY_HISTORY");
+    env.guard();
     if (preview) return success({scope:snap.scope,version:snap.version,digest,localRevision,
       categoryRestrictionRemoved:doc.schemaVersion===3 && parsed.plan.schemaVersion===4,files:change.files.map(f=>f.path),composition:parsed.plan.composition,text});
     if (digest!==input.digest) return blocked("STALE_PREVIEW");
@@ -193,7 +216,7 @@ async function migrate(env,input,preview) {
     // Отложить открытие до явной публикации. При пересмотре сохраняем
     // ранее принятые строки, включая доказательства до смены процесса.
     const basis={...proposed,suspended:true,stages:original?.stages??(migrated?proposed.stages:[])};
-    return {change,plan:id,localRevision,exclusive:true,effect:{migrated,track:true,basis},
+    return {change,plan:id,localRevision,exclusive:true,checks:review,effect:{migrated,track:true,basis},
       result:{migratedRows:parsed.plan.stages.map(s=>stageDigest(parsed.plan,s))}};
   }
   return preview?prepareMigration(await env.registry.read(env.project)):writeManaged(env,"applyComposition",input,prepareMigration);
@@ -207,29 +230,48 @@ function normalized(input) {
   return {...rest,input:input.entity?JSON.parse(text):text};
 }
 
-export function service(base,guards) {
+export function service(base,guards,selected) {
   async function run(kind,request) {
-    let scope;
+    let scope, actor;
     try {
-      const input=structuredClone(request);
-      if (kind==="enroll") return await enroll(base,input);
+      const input=structuredClone(request??{});
       const env=environment(base);
       scope=env.binding.source;
+      if (kind==="operations") return operations(env);
+      if (kind==="createComposed") {
+        const denied = checkCreateHead(env.root);
+        if (denied) return denied;
+      }
+      const denied=await externalRefusal(env);
+      if (denied) return denied;
       if (input.project && input.project!==env.project) return blocked("WRONG_PROJECT");
-      if (kind==="upgrade") return await upgrade(env,input);
-      if (kind==="available" || kind==="assignments") return await query(env,input,kind,guards);
-      if (kind==="publishBasis") return await publishBasis(env,input);
-      if (["claim","assign","handoff","release"].includes(kind)) return await assign(env,kind,input);
-      if (kind==="recover") return await (await import("./managed-write.mjs")).recover(env,input);
-      if (kind==="previewComposition" || kind==="applyComposition") return await migrate(env,input,kind==="previewComposition");
+      if (kind==="assignments") return await query(env,input,kind,guards);
+      const selection=selected??actorContext(base,input.actor);
+      actor=selection.actor;
+      const context=actorEnvironment(env,selection);
       const data=kind==="write"?normalized(input):input;
-      return await writeManaged(env,kind,data,(snap,lock)=>prepare(env,kind,data,snap,lock));
+      if (!data.dryRun && !["recover","available","previewComposition"].includes(kind))
+        return await runOperation(context,kind==="publishBasis"?"publish":kind,data,
+          request=>resolved(context,kind,request));
+      const result=await resolved(context,kind,{...data,actor});
+      return kind==="recover" ? {actor,...result} : {...result,actor};
     } catch (error) {
+      const denied=["LEGACY_REGISTRY","INIT_REQUIRED","ACTOR_REQUIRED"].includes(error.message);
+      if (kind==="operations") return {...(denied?blocked(error.message):unknown("OPERATIONS_UNAVAILABLE")),operations:[]};
+      if (denied) return blocked(error.message);
       const code=/^[A-Z_]+$/.test(error.message)?error.message:"UNAVAILABLE";
-      return {scope,...unknown(code)};
+      return {scope,...(actor && {actor}),...unknown(code)};
     }
   }
-  const methods=["upgrade","enroll","assignments","available","publishBasis","claim","assign","handoff","release","write","recover",
+  async function resolved(env,kind,input) {
+    if (kind==="available") return query(env,input,kind,guards);
+    if (kind==="publishBasis") return publishBasis(env,input);
+    if (["claim","assign","handoff","release"].includes(kind)) return assign(env,kind,input);
+    if (kind==="recover") return (await import("./managed-write.mjs")).recover(env,input);
+    if (kind==="previewComposition" || kind==="applyComposition") return migrate(env,input,kind==="previewComposition");
+    return writeManaged(env,kind,input,(snap,lock)=>prepare(env,kind,input,snap,lock));
+  }
+  const methods=["operations","assignments","available","publishBasis","claim","assign","handoff","release","write","recover",
     "transition","complete","createComposed","previewComposition","applyComposition","migrate"];
   return Object.fromEntries(methods.map(kind=>[kind,input=>run(kind,input)]));
 }
@@ -238,12 +280,13 @@ export function connectApi(base) {
   const {root,api}=base;
   const managed=service(base);
   function bound() {
-    try { return !!readBinding(root); }
-    catch { return true; }
+    return !localInstallation(installation(root,base.adapter));
   }
   function mutation(kind,key,options,execute) {
-    if (bound()) return managed[kind]({...options,plan:key});
-    if (options?.composition || kind==="createComposed" && options?.schemaVersion!==undefined) return blocked("ENROLL_REQUIRED");
+    const command=kind==="transition" ? options.action : kind;
+    const state=commandInstallation(root,command,base.adapter);
+    if (!localInstallation(state)) return managed[kind]({...options,plan:key});
+    if (options?.composition || kind==="createComposed" && options?.schemaVersion!==undefined) return Promise.resolve(blocked("INIT_REQUIRED"));
     return execute();
   }
   async function legacyRead(doc,read) {
@@ -260,11 +303,13 @@ export function connectApi(base) {
     } catch { return {next:null,...unknown("REGISTRY_UNAVAILABLE")}; }
   }
   async function selection(key,opts={},verified=false,retainGuards) {
-    if (verified && !bound()) return api.verifiedNext(key,opts.evidence,retainGuards);
+    if (verified && localRead(root,base.adapter)) return api.verifiedNext(key,opts.evidence,retainGuards);
     if (!key && verified) {
-      const failed=reason=>({next:null,partial:true,candidates:[],unavailable:[],...unknown(reason)});
+      const failed=(reason,message)=>({next:null,partial:true,candidates:[],unavailable:[],...unknown(reason),
+        ...(message && {message})});
       try {
-        const env=environment(base), snap=await env.registry.read(env.project);
+        const selected=actorContext(base,opts.actor);
+        const env=actorEnvironment(environment(base),selected), snap=await env.registry.read(env.project);
         const catalogNow=()=>{
           const {entries,partial}=verifiedCatalog(base.storage);
           if (partial) throw Error("INCOMPLETE_CATALOG");
@@ -280,10 +325,10 @@ export function connectApi(base) {
           const evidence=input?.byPlan?input.byPlan[id]??{}:input;
           const doc=api.locate(id);
           const choice=doc.schemaVersion !== 2
-            ? await inspect(env,{...opts,plan:id,evidence,action:"claim"},snap,{guards})
+            ? await inspect(env,{...opts,actor:selected.actor,plan:id,evidence,action:"claim"},snap,{guards})
             : await legacyRead(doc,()=>api.verifiedNext(id,evidence));
           if ((await env.registry.read(env.project)).digest!==snap.digest) return failed("STALE_SNAPSHOT");
-          if (choice.status==="UNKNOWN") return failed(choice.reasons?.[0]??choice.reason??"INPUT_CHANGED");
+          if (choice.status==="UNKNOWN") return failed(choice.reasons?.[0]??choice.reason??"INPUT_CHANGED",choice.message);
           for (const stage of choice.stages??[choice]) (stage.status==="READY"?candidates:unavailable).push(stage);
           if (choice.next) first??=choice;
         }
@@ -291,8 +336,11 @@ export function connectApi(base) {
         env.guard();
         if (before.digest!==catalogNow().digest || (file && raw!==read(root,opts.evidence)))
           return failed("INPUT_CHANGED");
-        return {...(first??{next:null,...blocked("NO_ELIGIBLE_STAGE")}),partial:false,candidates,unavailable};
-      } catch { return failed("INCOMPLETE_CATALOG"); }
+        return {...(first??{next:null,...blocked("NO_ELIGIBLE_STAGE")}),actor:selected.actor,partial:false,candidates,unavailable};
+      } catch (error) {
+        if (error.message==="ACTOR_REQUIRED") return {next:null,...blocked(error.message)};
+        return failed(["ACTOR_SELECTION_INVALID","ACTOR_CHANGED"].includes(error.message)?error.message:"INCOMPLETE_CATALOG");
+      }
     }
     const doc=key && api.locate(key);
     if (doc && doc.schemaVersion !== 2) return {next:null,...await managed.available({...opts,plan:doc.id})};
@@ -306,7 +354,7 @@ export function connectApi(base) {
     return report.stages?.find(s=>s.stage===stage)??(report.stages?blocked("STAGE_UNKNOWN"):report);
   }
   function context(key,stage,options,verified) {
-    if (!bound())
+    if (verified ? localRead(root,base.adapter) : !bound())
       return verified?api.verifiedContext(key,stage,options):api.context(key,stage,options);
     return (async()=>{
       const doc=api.locate(key);
@@ -340,15 +388,15 @@ export function connectApi(base) {
       ?choice(key,stage,{...options,evidence}):api.eligibility(key,stage,evidence),
     context:(key,stage,options)=>context(key,stage,options,false),
     verifiedContext:(key,stage,options)=>context(key,stage,options,true),
-    writeAssigned:(key,a,o)=>bound()?blocked("ASSIGNMENT_REQUIRED"):api.writeAssigned(key,a,o),
+    writeAssigned:(key,a,o)=>!localInstallation(commandInstallation(root,"writeAssigned",base.adapter))?blocked("ASSIGNMENT_REQUIRED"):api.writeAssigned(key,a,o),
     create:o=>mutation("createComposed",undefined,o,()=>api.create(o)),
     write:(key,o)=>mutation("write",key,o,()=>api.write(key,o)),
     migrate:(key,o)=>mutation("migrate",key,o,()=>api.migrate(key,o)),
     transition:(key,action,o)=>mutation("transition",key,{...o,action},()=>api.transition(key,action,o)),
     complete:(key,o)=>mutation("complete",key,o,()=>api.complete(key,o)),
   };
-  return {...connected,codex:codex(base,connected),workspace:workspace(base,connected,guards=>({
-    available:service(base,guards).available,
+  return {...connected,codex:codex(base,connected),workspace:workspace(base,connected,(guards,selected)=>({
+    available:service(base,guards,selected).available,
     legacy:plan=>selection(plan,{},true,guards),
   }))};
 }

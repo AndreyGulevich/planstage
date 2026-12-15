@@ -77,10 +77,10 @@ test("Enterprise v2 требует явный заголовок, включая
 });
 
 test("Потомок Enterprise связывает профиль, выбранную цель и байты всего наследования",async()=>{
-  const {project}=await import("../helpers/packed.mjs");
+  const {legacyProject}=await import("../helpers/packed.mjs");
   const {createSchema,createPlanStage}=await installed();
   const {join}=await import("node:path");
-  const {cwd:root}=project("enterprise");
+  const {cwd:root}=legacyProject("enterprise");
   const {path}=createSchema(root,"older","enterprise");
   createSchema(root,"custom","older");
   const config=join(root,".planstage/config.yaml");
@@ -99,10 +99,10 @@ test("Потомок Enterprise связывает профиль, выбран�
 });
 
 test("Два преобразования Enterprise сохраняют ручной текст, заголовок, BOM и CRLF",async()=>{
-  const {project}=await import("../helpers/packed.mjs");
+  const {legacyProject}=await import("../helpers/packed.mjs");
   const {createPlanStage}=await installed();
   const {join}=await import("node:path");
-  const {cwd:root}=project("enterprise");
+  const {cwd:root}=legacyProject("enterprise");
   const api=createPlanStage({root});
   const {id,path}=api.create({name:"Test",slug:"test",issue:"DEMO-1",delivery:"mr",target:"next"});
   const file=join(root,path);

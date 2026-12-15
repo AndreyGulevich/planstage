@@ -1,8 +1,9 @@
+import { recheck } from "./check-evidence.js";
 import { deliveryPosition } from "./evidence.js";
 import { cleanupManaged, getWorktreeId, lockedAsync, recoverManaged } from "../storage/managed-files.js";
-import { blocked, conflict, hash, opId, permission, unknown } from "./enroll.mjs";
+import { blocked, conflict, hash, opId, unknown } from "./enroll.mjs";
 import { assignment, owns } from "./assignments.mjs";
-import { fingerprint } from "../storage/transactions.mjs";
+import { fingerprint, journalText } from "../storage/transactions.mjs";
 import { profileFiles } from "../storage/profiles.mjs";
 import { loadSchema } from "../schemas/registry.js";
 import { resolveType } from "../schemas/types.js";
@@ -59,7 +60,7 @@ function update(state, op, version) {
 
 // Между регистрацией и закрытием другие назначения могут продвинуться.
 // Обновляем только свою запись поверх свежего снимка, даже при повторе CAS.
-export async function finish(env, op, tx, applied) {
+export async function finish(env, op, tx, applied, decision = blocked("NOT_APPLIED")) {
   const {project,registry} = env;
   const {operationId:id,kind,inputDigest,plan,stage,actor,worktree,journalDigest} = op;
   for (let attempt=0;attempt<16;attempt++) {
@@ -68,15 +69,16 @@ export async function finish(env, op, tx, applied) {
         (stage && !registered(state,op))) return unknown("RESERVATION_CHANGED");
     delete state.open[id];
     const fields = applied ? update(state,op,version+1) : {
-      ...blocked("NOT_APPLIED"), assignmentVersion:op.assignmentVersion, localRevision:op.sourceRevision,
+      status:decision.status, reasons:decision.reasons, assignmentVersion:op.assignmentVersion, localRevision:op.sourceRevision,
     };
     const result = {...fields,plan,stage,actor,worktree,journalDigest,applied};
     tx.check();
     const out = await registry.apply({project,id,kind,inputDigest,expectedVersion:version,payload:{state,result}});
     if (conflict(out)) continue;
-    if (out.status === "UNKNOWN") return out;
+    if (out.status === "UNKNOWN" && out.applied !== false) return out;
     if (out.applied !== applied || out.worktree !== worktree || out.journalDigest !== journalDigest ||
-        out.inputDigest !== inputDigest || out.kind !== kind || out.status !== (applied?"READY":"BLOCKED"))
+        out.inputDigest !== inputDigest || out.kind !== kind || out.status !== (applied?"READY":decision.status) ||
+        !applied && hash(out.reasons)!==hash(decision.reasons))
       return unknown("UNCERTAIN_CLOSE");
     tx.cleanup();
     return out;
@@ -93,7 +95,7 @@ export function replay(env,lock,saved) {
 }
 
 export async function recover(env,input) {
-  const {operationId:id,actor} = input;
+  const {operationId:id} = input;
   if (!opId(id)) return blocked("OPERATION_ID");
   try {
     return await lockedAsync(env.root,async lock => {
@@ -104,16 +106,22 @@ export async function recover(env,input) {
       if (!op?.journalDigest || op.worktree !== getWorktreeId(lock)) return unknown("WRONG_WORKTREE");
       const {plan,stage} = op;
       if (input.plan !== undefined && input.plan !== plan) return blocked("WRONG_PLAN");
-      const role = stage && op.actor === actor ? "executor" : "coordinator";
-      const decision = await permission(env,{actor,plan,stage},role,"recover",op.inputDigest);
-      if (decision.status !== "READY") return decision;
       if (saved) return replay(env,lock,saved);
       if (!["active","drain"].includes(state.phase) || (stage && !registered(state,op)))
         return unknown("RESERVATION_CHANGED");
       // В старых незавершённых записях нет данных для повторной сверки цели.
       if ((op.kind==="complete" || op.result?.stageDigest) && !op.inputs?.delivery?.strategy)
         return unknown("DELIVERY_SNAPSHOT_REQUIRED");
-      const tx = recoverManaged(lock,op,op.journalDigest,() => checkInputs(env,op.inputs),op.before);
+      const hasJournal=journalText(lock)!==null;
+      if (hasJournal && (op.checks || op.result?.checksDigest)) {
+        if (!op.checks || op.checks.digest!==op.result.checksDigest) return unknown("CHECK_SNAPSHOT_REQUIRED");
+        const verified=await recheck(env,op.checks);
+        if (verified.status!=="READY") return verified;
+      }
+      const tx = recoverManaged(lock,op,op.journalDigest,() => {
+        if (!hasJournal && journalText(lock)!==null) throw Error("JOURNAL_CHANGED");
+        checkInputs(env,op.inputs);
+      },op.before);
       return finish(env,op,tx,tx.applied);
     });
   } catch {

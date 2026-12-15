@@ -40,7 +40,7 @@ for (const [args, schema, team, solo] of [
   for (const [i, {id, activePath, path, evidence, beforeMerge}] of plans.entries()) {
     const {plan} = api.parse(git("show", base + ":" + activePath));
     assert.equal(plan.status, "active");
-    assert.equal(plan.schemaVersion,2);
+    assert.equal(plan.schemaVersion,4);
     assert.equal(plan.id, id);
     assert.deepEqual(plan.stages.map(s => [s.status,s.dependencies]), [["Pending",[]],["Pending",["ST-01"]]]);
     const {receipt, matchesCurrent} = api.receipt(id);
@@ -79,7 +79,7 @@ test("Сначала ревью и слияние плана, затем два 
   const api = createPlanStage({root});
   assert.deepEqual(review, ["BLOCKED","READY","READY"]);
   const {plan} = api.parse(git("show",planning.merged+":"+path));
-  assert.equal(plan.schemaVersion,2);
+  assert.equal(plan.schemaVersion,4);
   assert.deepEqual(plan.strategy,{delivery:"mr",target:"main"});
   assert.equal(plan.id,id);
   assert.deepEqual(plan.stages.map(s=>s.status),["Pending","Pending"]);

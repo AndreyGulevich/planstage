@@ -475,3 +475,20 @@ export async function delivery(project: Project, config: Policy, provider: Gitla
                                options: DeliveryOptions | string = {}) {
   return (await deliverySnapshot(project,config,provider,doc,options)).report;
 }
+
+// Источники берём из проверенного снимка, а не из файла подтверждений.
+export function stageChange(snapshot: Awaited<ReturnType<typeof deliverySnapshot>>, step: DeliveryStep) {
+  const type = step.evidence[0]?.source;
+  if (type !== "gitlab" && type !== "github") return;
+  const fact = snapshot.facts.find(row => (row as Data)?.stage === step.id) as Data | undefined;
+  if (!fact) return;
+  const {project,projectId} = fact;
+  if (fact.sources) {
+    const item = (fact.sources as Data[]).find(s => s.stage === step.id);
+    if (!item) return;
+    return {project,projectId,type,enterprise:true,change:{number:Number(String(item.mr).split("/").at(-1)),
+      target:item.target,base:fact.targetSha,head:item.headSha,merged:item.mergedSha}};
+  }
+  const {number,target,base,head,merged} = fact;
+  return {project,projectId,type,change:{number,target,base,head,merged}};
+}

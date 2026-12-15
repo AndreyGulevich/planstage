@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bin, project } from "../helpers/packed.mjs";
+import { bin, legacyProject } from "../helpers/packed.mjs";
 import { parse, stringify } from "yaml";
 import { fill } from "../helpers/enterprise-plan.mjs";
 import { fixture } from "./accept-fixture.mjs";
 import { hash, installed, scenario } from "../helpers/scenario.mjs";
-import { setup, connect, draft } from "../helpers/managed.mjs";
+import { setup } from "../helpers/managed.mjs";
+import { sections } from "../helpers/sections.mjs";
 
 test("Навык из архива проверяет план без изменения файлов, HEAD и индекса", async () => {
   const {root, git, run, id, file, api} = await scenario(2);
@@ -88,13 +89,14 @@ test("Пропуск связи в strict виден даже при налич�
 
 test("v3 и v4 показывают файлы этапов и не создают назначений", async () => {
   for (const version of [3,4]) {
-    const {m,run}=setup();
-    await connect(m);
-    if(version===4) {
-      const upgrade=["upgrade-registry","--actor","alice"];
-      run([...upgrade,"--digest",run([...upgrade,"--dry-run"]).digest,"--operation-id","upgrade"]);
-    }
-    const {plan,revision}=await draft(m);
+    const {root,api,run}=setup();
+    const plan="PLAN-20261214-CLOCK";
+    const text=api.render({id:plan,title:"Clock",composition:version===4?{schemaVersion:4}:{},
+      sections:sections(2),stageFiles:{"ST-01":["a.ts"],"ST-02":["b.ts"]}});
+    writeFileSync(join(root,"docs/plans/active/clock.md"),text);
+    const {revision}=api.locate(plan);
+    const args=["init","--independent"];
+    run([...args,"--revision",run([...args,"--dry-run"]).revision]);
     const result=run(["verify-change",plan],1);
     assert.equal(result.schemaVersion,version);
     assert.equal(result.revision,revision);
@@ -104,7 +106,7 @@ test("v3 и v4 показывают файлы этапов и не создаю
 });
 
 test("Черновик enterprise возвращает замечания даже без подтверждений GitLab", () => {
-  const {run,create}=project("enterprise");
+  const {run,create}=legacyProject("enterprise");
   const {id}=run(create);
   const result=run(["verify-change",id],1);
   assert.equal(result.schema,"enterprise");
@@ -218,7 +220,7 @@ test("Поиск останавливается после 200 упоминан�
 });
 
 test("Enterprise учитывает только подтверждённое Git и провайдером удаление через MR", async () => {
-  const {cwd:root,git} = project("enterprise");
+  const {cwd:root,git} = legacyProject("enterprise");
   const {createPlanStage} = await installed();
   const remote = "https://gitlab.example.test/group/repo";
   const put = (path,text) => writeFileSync(join(root,path),text);

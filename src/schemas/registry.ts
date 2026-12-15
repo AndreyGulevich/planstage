@@ -1,6 +1,6 @@
 import { hasLimits, type DeliveryLimits } from "../core/strategy.js";
 import { isAlias, isPair, isScalar, parseDocument, visit } from "yaml";
-import { profileRevision, settingsDir, bundled, localIds, profileFiles, saveSchema, schemaPath } from "../storage/profiles.mjs";
+import { profileRevision, settingsDir, bundled, localIds, profileFiles, schemaPath } from "../storage/profiles.mjs";
 
 import { ProfileError } from "../core/diagnostics.js";
 export { ProfileError };
@@ -95,8 +95,8 @@ export function listSchemas(root: string): string[] {
   for (const id of ids) if (!validId(id) || ids.indexOf(id) !== ids.lastIndexOf(id)) throw new ProfileError("schema", settingsDir(root) + "/schemas");
   return ids.sort();
 }
-export function createSchema(root: string, id: string, parent = "standard", dryRun = false) {
+export function schemaDefinition(root: string, id: string, parent: string) {
   if (!validId(id) || builtins.includes(id) || parent === id) throw new ProfileError("schema", settingsDir(root) + "/schemas");
   loadSchema(root, parent);
-  return saveSchema(root, schemaPath(root, id), "version: 1\nextends: " + JSON.stringify(parent) + "\nsections: {}\n", dryRun);
+  return {file:schemaPath(root, id), text:"version: 1\nextends: " + JSON.stringify(parent) + "\nsections: {}\n"};
 }

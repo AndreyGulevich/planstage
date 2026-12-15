@@ -2,7 +2,7 @@ import {assertWriteMode} from "../storage/transactions.mjs";
 import { marker } from "../markdown/render.js";
 import { redirect } from "../storage/links.mjs";
 import { validStrategy, type PlanStrategy } from "../core/strategy.js";
-import { acceptanceSnapshot, type AcceptanceReport } from "./acceptance.js";
+import { acceptanceSnapshot, bindChecks, type AcceptanceReport } from "./acceptance.js";
 import { transitionSteps } from "./transition.js";
 import { snapshotDigest, type DeliveryOptions, type Status } from "../core/delivery.js";
 import type { Project } from "../core/lifecycle.js";
@@ -46,7 +46,7 @@ type ReceiptFormat =
   | { version: 2; rulesVersion: 2; scope: string; strategy: PlanStrategy };
 type Body = ReturnType<typeof proof> & ReceiptFormat & {
   id: string; sourceRevision: string; resultRevision: string;
-  date: string; reason: string; files: ReturnType<typeof manifest>;
+  date: string; reason: string; files: ReturnType<typeof manifest>; actorDigest?: string;
 };
 export type Receipt = Body & { observedAt: string; previewDigest: string; checksum: string };
 
@@ -62,7 +62,8 @@ function parseReceipt(text: string, path: string, id: string, resultRevision: st
   const { observedAt, previewDigest, ...body } = signed;
   if ((body.version !== 1 && body.version !== 2) || body.rulesVersion !== body.version ||
       (body.version === 2 && (!body.scope || !validStrategy(body.strategy,enterprise))) || body.id !== id || body.resultRevision !== resultRevision ||
-      !valid(body.sourceRevision) || !valid(body.inputDigest) || !body.checks.length ||
+      !valid(body.sourceRevision) || !valid(body.inputDigest) ||
+      (body.actorDigest !== undefined && !valid(body.actorDigest)) || !body.checks.length ||
       new Date(observedAt).toISOString() !== observedAt || hash(signed) !== checksum || preview(body,path) !== previewDigest)
     throw Error("Проверьте протокол приёмки " + path);
   return receipt;
@@ -92,14 +93,19 @@ export function receipt(project: Project, doc: Inputs[3] & { scope:string; statu
       "Проверена целостность протокола. Исходная редакция, журналы и внешние факты повторно не проверялись."] };
 }
 
+function parameters(key:string, {reason,revision,previewDigest}:CompleteOptions) {
+  return { action:"complete", key, reason, revision, previewDigest:previewDigest ?? null };
+}
+
 export async function complete(project: Project, config: Inputs[1], provider: Inputs[2], key: string,
-                               options: CompleteOptions): Promise<CompletionReport> {
+                               options: CompleteOptions, checksFor?: (snapshot:Snapshot)=>Promise<string>,
+                               actorDigest?: string): Promise<CompletionReport> {
   const { root } = project;
   const { reason, revision:expected, dryRun, evidence, previewDigest } = options;
   if (!valid(expected) || !reason?.trim() || !evidence || typeof dryRun !== "boolean" ||
       (dryRun ? previewDigest !== undefined : !valid(previewDigest)))
     throw Error("Для complete нужны evidence, revision, reason и dryRun либо previewDigest после просмотра");
-  const params = { action:"complete", key, reason, revision:expected, previewDigest:previewDigest ?? null };
+  const params = parameters(key,options);
   const saved: Pending | undefined = pendingTransaction(root, params);
   const source = originalSource(root,saved);
   function original() {
@@ -128,6 +134,7 @@ export async function complete(project: Project, config: Inputs[1], provider: In
     if (!dryRun) throw Error("Приёмка не подтверждена, повторите просмотр");
     return { id:key, status, acceptance, revision:null, files:[] };
   }
+  if (checksFor) bindChecks(snapshot,await checksFor(snapshot));
   const { prepare, verify } = transitionSteps(project, key, "complete", { revision:expected, reason }, snapshot.verifiedRemovals, snapshot.seriesStages);
   let changes: Change[] = [];
   const checks = { saved, rollback:!!saved?.rollback, guard(token?:string) {
@@ -145,9 +152,10 @@ export async function complete(project: Project, config: Inputs[1], provider: In
       checks.rollback && prior ? prior : proof(snapshot);
     const body: Body = { version:2, rulesVersion:2, scope:doc.scope, strategy:acceptance.strategy,
       id:key, sourceRevision:expected, resultRevision:plan.revision,
-      inputDigest, position, facts, rulesDigest, checks:accepted, date, reason, files:manifest(files) };
+      inputDigest, position, facts, rulesDigest, checks:accepted, date, reason, files:manifest(files),
+      ...(actorDigest !== undefined && {actorDigest}) };
     const digest = preview(body,path);
-    if (!dryRun && digest !== previewDigest) throw Error("Изменились входы или previewDigest, повторите просмотр");
+    if (!dryRun && digest !== previewDigest) throw Error(checksFor || actorDigest !== undefined ? "STALE_PREVIEW" : "Изменились входы или previewDigest, повторите просмотр");
     const signed = { ...body, observedAt:prior?.observedAt ?? new Date().toISOString(), previewDigest:digest };
     const after = JSON.stringify({ ...signed, checksum:hash(signed) },null,2) + "\n";
     dirs.push(path.slice(0,path.lastIndexOf("/")));

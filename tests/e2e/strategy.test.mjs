@@ -148,7 +148,7 @@ test("Настройки и init отклоняют цель, недопусти
   const {cwd:root}=emptyProject();
   const {initProject}=await import("../../dist/index.js");
   for (const branch of ["origin/team","refs/heads/team","HEAD","a".repeat(40)]) {
-    assert.throws(()=>initProject(root,{branch,dryRun:true}),/ветки/);
+    await assert.rejects(()=>initProject(root,{branch,dryRun:true}),/ветки/);
     assert.throws(()=>resolveConfig(root,{...config,git:{target:"refs/heads/"+branch}}),/git.target/);
   }
 });

@@ -1,23 +1,25 @@
 import assert from "node:assert/strict";
-import { project } from "./packed.mjs";
+import { legacyProject } from "./packed.mjs";
 import { sections } from "./sections.mjs";
 import { createPlanStage } from "../../dist/index.js";
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { configure, seedRegistry } from "./coordination.mjs";
+const fixtures = new WeakMap();
 export const request = (overrides={})=>({actor:"alice",operationId:randomUUID(),...overrides});
 export function ready(out) { assert.equal(out.status,"READY",JSON.stringify(out)); return out; }
 export function setup(options={}) {
-  const f=project("strict","local");
-  appendFileSync(join(f.cwd,".planstage/config.yaml"),
-    "\ncomposition:\n  projectId: repo\n  actors: {alice: agent, bob: agent, joe: human}\n  presets:\n    batch:\n      execution: {mode: parallel, maxParallel: 3}\n");
-  const api=createPlanStage({root:f.cwd,...options});
-  return {...f,api,m:api.managed,root:f.cwd};
+  const f=legacyProject("strict","local");
+  const root=f.cwd;
+  configure(root);
+  const api=createPlanStage({root,...options});
+  fixtures.set(api.managed,{root,registry:options.registry});
+  return {...f,api,m:api.managed,root};
 }
-export async function connect(m,mode="declared") {
-  const input=request({mode,project:"repo"});
-  const preview=ready(await m.enroll({...input,dryRun:true}));
-  return ready(await m.enroll({...input,digest:preview.digest}));
+export async function connect(m,fixture=fixtures.get(m)) {
+  const {root,registry}=fixture;
+  const plans=createPlanStage({root}).list();
+  const legacy=Object.fromEntries(plans.filter(p=>p.schemaVersion===2).map(p=>[p.id,{path:p.path,scope:p.scope}]));
+  return seedRegistry(root,registry,Object.keys(legacy).length?{legacy}:{});
 }
 export async function draft(m,overrides={}) {
   const data=sections(2);

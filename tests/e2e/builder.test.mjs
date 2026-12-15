@@ -18,13 +18,12 @@ test("просмотр без подключения, повтор и измен
   assert.ok(presets.some((p) => p.key === "batch"));
   assert.equal(ready(await b.preview(data)).canCreate, false);
   await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
   const before = ready(await b.preview(data));
   assert.ok(before.text.includes("schemaVersion: 4"));
   appendFileSync(root + "/docs/plans/active/README.md", "\n");
   assert.equal((await b.create({ ...data, digest: before.digest })).status, "BLOCKED");
   const after = ready(await b.preview(data));
-  const apply = { ...data, digest: after.digest };
+  const apply = { ...data, digest: after.digest, operationId:"fresh-preview" };
   const saved = ready(await b.create(apply));
   assert.equal(ready(await b.create(apply)).id, saved.id);
   assert.equal(api.locate(saved.id).text, after.text);
@@ -47,10 +46,9 @@ test("ошибка путей в параллельном плане видна 
   });
   assert.equal((await api.builder.preview(data)).status, "BLOCKED");
 });
-test("сохранённый набор доступен прямому create после смены протокола", async () => {
+test("сохранённый набор доступен прямому create с реестром формата 3", async () => {
   const { api, m } = setup();
   await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
   const preset = request({ key: "mine", composition: { actors: { count: "single", assignment: "self" } } });
   ready(
     await api.builder.savePreset({
@@ -101,7 +99,6 @@ test("v4 объединяет четыре схемы, сохраняя пасп
   assert.ok(!(await limited.builder.catalog()).schemas.includes("enterprise"));
   assert.notEqual((await limited.builder.preview(draft)).status, "READY");
   await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
   for (const input of [
     draft,
     request({ slug: "small", name: "Small", issue: "TEST-2", sections: sections(1) }),
@@ -164,7 +161,6 @@ test("переносимый v4 в enterprise не отменяет обязат
 test("Конструктор отклоняет несовместимую версию и стратегию вне composition",async()=>{
   const {api,m}=setup();
   await connect(m);
-  ready(await m.upgrade(request({digest:ready(await m.upgrade(request({dryRun:true}))).digest})));
   const data=request({slug:"sample",name:"Sample",issue:"TEST-1",sections:sections(1)});
   const {digest}=ready(await api.builder.preview(data));
   for (const extra of [{target:"other"},{delivery:"mr"},{epic:"demo"},{epicMerge:"git"},{schemaVersion:3},{composition:{schemaVersion:3}}]) {
@@ -177,8 +173,6 @@ test("Конструктор отклоняет несовместимую ве�
 test("Обязательное согласование enterprise исключает запись неисполнимого переносимого плана", async () => {
   const { cwd: root } = project("enterprise");
   const api = createPlanStage({ root }), m = api.managed;
-  await connect(m);
-  ready(await m.upgrade(request({ digest: ready(await m.upgrade(request({ dryRun: true }))).digest })));
   const data = request({
     name: "Lite", slug: "lite", issue: "TEST-4",
     composition: { schema: "lightweight", strategy: { delivery: "mr", target: "next" } },
@@ -190,6 +184,60 @@ test("Обязательное согласование enterprise исключ�
   assert.deepEqual(preview.restrictions, ["PLAN_APPROVAL_UNKNOWN"]);
   assert.match(preview.message, /enterprise/);
   assert.deepEqual((await api.builder.create({ ...data, digest: preview.digest })).reasons, preview.restrictions);
-  assert.deepEqual((await m.createComposed(data)).reasons, preview.restrictions);
+  assert.deepEqual((await m.createComposed({...data, operationId:"direct"})).reasons, preview.restrictions);
   assert.deepEqual(api.list(), []);
+});
+
+test("Обязательные подтверждения видны до записи и после неё, без вызова источника", async () => {
+  const { root, m, api, run } = setup();
+  await connect(m);
+  const input = { name:"Clock", slug:"clock", issue:"TEST-1", sections:sections(1) };
+  assert.deepEqual(ready(await api.builder.preview(input)).warnings, []);
+  const data = {...input,sections:{...input.sections,"current-state":"До","target-state":"После",rollback:"Откат"},
+    composition:{preset:"safe-migration",strategy:{delivery:"commit"}},stageFiles:{"ST-01":["a.ts"]}};
+  const warnings = ["reviewStage","automated","manual"].map(kind=>({kind,reason:"CHECK_EVIDENCE_REQUIRED"}));
+  const preview = ready(await api.builder.preview(data));
+  assert.deepEqual(preview.warnings, warnings);
+  assert.equal(preview.canCreate, true);
+  assert.deepEqual(run(["builder","preview"],0,JSON.stringify(data)).warnings, warnings);
+  assert.deepEqual(ready(await api.create({...data,dryRun:true})).warnings, warnings);
+  let calls = 0;
+  const client = createPlanStage({ root, hooks:{verifyChecks:async () => { calls++; return []; }} });
+  assert.deepEqual(ready(await client.builder.preview(data)).warnings, []);
+  assert.equal(calls, 0);
+  assert.deepEqual(ready(await api.builder.create({...data,digest:preview.digest})).warnings, warnings);
+});
+
+test("Прямой create возвращает поле стратегии v4 и подсказку вместо неопределённой записи", async () => {
+  const { m, api, run, create } = setup();
+  await connect(m);
+  const data = { name:"Clock", slug:"clock", issue:"TEST-1" };
+  for (const result of [await api.create({...data,delivery:"commit"}), run([...create,"--delivery","commit"],1)]) {
+    assert.equal(result.status,"BLOCKED");
+    assert.deepEqual(result.reasons,["INVALID_FIELD"]);
+    assert.equal(result.field,"delivery");
+    assert.match(result.message,/composition\.strategy/);
+  }
+  assert.deepEqual(api.list(), []);
+});
+
+test("Каталог показывает требования safe-migration до заполнения плана без сетевых обращений", async () => {
+  const {cwd:root,git} = project("strict","gitlab");
+  git("update-ref","refs/remotes/origin/main","HEAD");
+  let calls = 0;
+  const provider = {type:"gitlab",project:"https://example.test/team/repo",async inspect(){calls++;throw Error();}};
+  for (const [client,kinds] of [[undefined,["reviewStage","automated","manual"]],[provider,["manual"]]]) {
+    const { builder } = createPlanStage({root,provider:client});
+    const catalog = await builder.catalog();
+    const preset = catalog.presets.find(p => p.key === "safe-migration");
+    assert.deepEqual(preset.warnings.map(w => w.kind),kinds);
+    const input = {
+      name:"Clock",slug:"clock",issue:"TEST-1",composition:{preset:preset.key},stageFiles:{"ST-01":["a.ts"]},
+      sections:{...sections(1),"current-state":"До","target-state":"После",rollback:"Откат"},
+    };
+    const preview = ready(await builder.preview(input));
+    assert.deepEqual(preview.warnings,preset.warnings);
+    assert.equal(preview.canCreate,true);
+  }
+  assert.equal(calls,0);
 });

@@ -1,8 +1,9 @@
 import {normalizePaths} from "../core/admission.js";
 import {delivered} from "../core/lifecycle.js";
 import {rows} from "../markdown/parser.mjs";
-import {hash,mutate,pending,success,blocked,unknown,permission} from "./enroll.mjs";
-import {checkTransition,verifiedResult} from "./managed-transition.mjs";
+import {hash,mutate,pending,success,blocked,unknown} from "./enroll.mjs";
+import {recheck} from "./check-evidence.js";
+import {reviewBasis} from "./managed-transition.mjs";
 
 export function document(env,id) {
   const doc=env.api.locate(id);
@@ -39,19 +40,13 @@ export function publishBasis(env,input) {
     const {state}=snap, id=input.plan;
     if (!state.tracked.includes(id) || pending(state,id)) return blocked("UNAVAILABLE");
     const {doc,plan}=document(env,id);
-    if(plan.schemaVersion===4 && snap.protocol!==2) return blocked("UPGRADE_REQUIRED");
     if (input.revision!==doc.revision) return blocked("STALE_REVISION");
-    const allowed=await permission(env,input,"coordinator","publish",doc.revision);
-    if (allowed.status!=="READY") return allowed;
     const basis=describeBasis(env,plan,doc.revision), old=state.bases[id];
     if (old && (old.status!==plan.status || old.rules!==basis.rules)) return blocked("PROCESS_CHANGED");
     const active=state.assignments.filter(a=>a.plan===id);
     if (active.length>basis.maxParallel || active.some(a=>
       basis.stages.find(s=>s.id===a.stage)?.structure!==old?.stages.find(s=>s.id===a.stage)?.structure))
       return blocked("ACTIVE_ASSIGNMENTS");
-    const approval=await checkTransition(env,input,plan,"publish",doc.revision);
-    if (approval.status!=="READY") return approval;
-    const deliveredStages=[];
     const history=Object.values({...state.imported,...snap.operations});
     for (const s of basis.stages) {
       const prior=old?.stages.find(p=>p.id===s.id);
@@ -63,7 +58,6 @@ export function publishBasis(env,input) {
         if (s.digest!==prior?.digest && !state.migratedRows?.[id]?.includes(s.digest) &&
             !history.some(o=>o.applied && o.plan===id && o.stage===s.id && o.stageDigest===s.digest))
           return blocked("UNREGISTERED_RESULT");
-        deliveredStages.push(s);
       } else if ((prior && (prior.status!==s.status || prior.result!==s.result)) ||
                  (!prior && s.status!=="Pending")) {
         if (!history.some(o=>o.applied && o.plan===id && o.stage===s.id && o.rowDigest===s.digest))
@@ -72,13 +66,14 @@ export function publishBasis(env,input) {
     }
     if (old?.stages.some(s=>!["Group","Retired"].includes(s.status) && delivered(s.status,plan.strategy.delivery)
         && !basis.stages.some(t=>t.id===s.id && t.digest===s.digest))) return blocked("DELIVERY_HISTORY");
-    if (deliveredStages.length) {
-      const out=await verifiedResult(env,input,doc,plan,deliveredStages);
-      if (out.status!=="READY") return out;
-    }
+    const approval=await reviewBasis(env,input,doc,plan,undefined,true);
+    if (approval.status!=="READY") return approval;
+    const again=await recheck(env,approval);
+    if (again.status!=="READY") return again;
+    approval.guard?.();
     if (document(env,id).doc.revision!==doc.revision) return unknown("STALE_REVISION");
     basis.version=Math.max(old?.version??0,snap.version)+1;
     state.bases[id]=basis;
-    return success({basis:basis.version,localRevision:doc.revision});
+    return success({basis:basis.version,localRevision:doc.revision,checksDigest:approval.digest});
   });
 }

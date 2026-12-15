@@ -5,6 +5,7 @@ import { checkedRegistry } from "../../dist/storage/registry.js";
 
 export class MemoryRegistry {
   protocol = 1;
+  supportsV3Snapshot = true;
   snapshots = new Map();
   constructor(source = "test") { this.source = source; }
   snapshot(project) { return this.snapshots.get(project) ?? emptySnapshot(project, this.source + ":" + project); }

@@ -51,8 +51,8 @@ function mock(root) {
   };
 }
 
-async function session(t, root, desktop, authority) {
-  const ui = await startUI(root, { desktop, authority });
+async function session(t, root, desktop) {
+  const ui = await startUI(root, { desktop });
   t.after(() => ui.close());
   const { origin, hash } = new URL(ui.url);
   let token;
@@ -81,7 +81,7 @@ async function session(t, root, desktop, authority) {
 async function fixture(t, checkCommand = "planstage") {
   const { root, m } = setup();
   await connect(m);
-  const d = await draft(m, { composition: { preset: "batch", actors: { mode: "multi-agent" } } });
+  const d = await draft(m);
   ready(await m.publishBasis(request(d)));
   const desktop = Object.assign(mock(root), { checkCommand });
   const target = { plan: d.plan, actor: "alice", mode: "split", intent: "discuss" };
@@ -478,70 +478,62 @@ test("фрагмент скрывает впервые найденный ID о�
   assert.equal(batch[0].value.excerpt, undefined);
 });
 
-test("verified проверяет текущую личность при подтверждении Codex", async (t) => {
-  let actor = "alice",
-    change = false;
-  const authority = {
-    async verify(q) {
-      if (change) actor = "bob";
-      return { ...q, decision: "READY" };
-    },
-    async currentActor() {
-      return actor;
-    },
-  };
-  const { root, m } = setup({ authority });
-  await connect(m, "verified");
-  const { plan } = await draft(m);
+test("Терминал, Моя работа, конструктор и Codex используют одну рабочую копию", async (t) => {
+  const { root, m, run } = setup();
+  await connect(m);
+  const {plan} = await draft(m);
   const desktop = mock(root);
-  const { call } = await session(t, root, desktop, authority);
-  const target = { plan, actor: "alice", mode: "split", intent: "discuss" };
-  assert.notEqual((await call("codexPreview", { ...target, actor: "bob" })).status, "READY");
-  const input = confirm(ready(await call("codexPreview", target)).value);
-  change = true;
-  assert.notEqual((await call("codexSend", input)).status, "READY");
-  assert.equal(actor, "bob");
-  assert.notEqual((await call("codexSend", input)).status, "READY");
-  assert.deepEqual(desktop.calls, []);
+  const { call } = await session(t, root, desktop);
+  const tab = await session(t,root);
+  const {actor,source} = await call("actorOptions");
+  assert.match(actor,/^wt-[a-f0-9]{24}$/);
+  assert.equal(source,"worktree");
+  const input = {name:"New",slug:"new",issue:"TEST-1",sections:(await import("../helpers/sections.mjs")).sections(1)};
+  const target = { plan, mode:"split", intent:"discuss" };
+  const draftPreview = ready(await call("preview", input));
+  const preview = ready(await call("codexPreview",target)).value;
+  assert.equal((await call("work")).actor, actor);
+  assert.equal(draftPreview.actor, actor);
+  assert.equal(preview.target.actor, actor);
+  assert.equal(run(["builder","preview"],0,JSON.stringify(input)).actor,actor);
+  assert.equal(run(["create","--name","New","--slug","new","--issue","TASK-1","--dry-run"]).actor,actor);
+  await tab.call("selectActor",{actor:"bob"});
+  assert.deepEqual((await call("create",{...input,digest:draftPreview.digest})).reasons,["STALE_PREVIEW"]);
+  assert.deepEqual((await call("codexSend",confirm(preview))).reasons,["ACTOR_CHANGED"]);
+  assert.deepEqual(desktop.calls,[]);
+  const second = ready(await call("codexPreview",target)).value;
+  assert.equal(second.target.actor,"bob");
+  ready(await call("codexSend",confirm(second)));
+  const history = ready(await call("codexHistory",{plan})).value;
+  assert.equal(history.length,1);
+  assert.equal(run(["create","--name","New","--slug","new","--issue","TASK-1","--dry-run","--actor","alice"]).actor,"alice");
+  assert.deepEqual(ready(await call("codexHistory",{plan})).value,history);
+  assert.deepEqual(ready(await call("codexHistory",{plan,actor:"alice"})).value,[]);
 });
 
-test("смена личности при наблюдении закрывает историю, обновление и снятие резерва", async (t) => {
-  let actor = "alice";
-  const authority = {
-    async verify(q) {
-      return { ...q, decision: "READY" };
-    },
-    async currentActor() {
-      return actor;
-    },
-  };
-  const { root, m } = setup({ authority });
-  await connect(m, "verified");
-  const { plan } = await draft(m);
-  const desktop = mock(root);
+test("Изменение правил при наблюдении закрывает историю, обновление и снятие резерва", async (t) => {
+  const {root, desktop, call, target} = await fixture(t);
+  const file = join(root,".planstage/config.yaml");
+  const original = readFileSync(file);
   desktop.enqueue = async () => { throw Error("lost"); };
   desktop.queue = async () => page([]);
-  const { call } = await session(t, root, desktop, authority);
-  const target = { plan, actor, mode: "split", intent: "discuss" };
   const input = confirm(ready(await call("codexPreview", target)).value);
   assert.equal(ready(await call("codexSend", input)).value.phase, "unknown");
   const refresh = async () => ready(await call("codexRefresh", { requestIds: [input.requestId] })).value[0];
   const dismiss = { requestId: input.requestId, digest: ready(await refresh()).value.dismissDigest };
   assert.ok(dismiss.digest);
   desktop.queue = async () => {
-    actor = "bob";
+    appendFileSync(file, "\n# изменено\n");
     return page([]);
   };
+  const {plan,actor} = target;
   for (const action of [refresh, () => call("codexHistory", { plan, actor }), () => call("codexDismiss", dismiss)]) {
-    actor = "alice";
     const result = await action();
-    assert.equal(actor, "bob");
     assert.notEqual(result.status, "READY");
     assert.equal(result.value, undefined);
+    writeFileSync(file,original);
   }
   desktop.queue = async () => page([]);
-  actor = "alice";
-  // Исходное подтверждение всё ещё соответствует неизменённой версии журнала.
   assert.equal(ready(await call("codexDismiss", dismiss)).value.phase, "dismissed");
 });
 
@@ -563,70 +555,60 @@ test("HTTP принимает только явное согласие для о
   assert.deepEqual(desktop.calls, ["create", "open", "enqueue"]);
 });
 
-async function verifiedSession(t) {
-  const identity = { actor: "alice" };
-  const authority = {
-    async currentActor() {
-      const current = identity.actor;
-      if (identity.restore) identity.actor = identity.restore;
-      return current;
-    },
-    async verify(q) { return { ...q, decision: "READY" }; },
-  };
-  const { root, m } = setup({ authority });
-  await connect(m, "verified");
+async function selectedSession(t) {
+  const { root, m, api } = setup();
+  await connect(m);
   const { plan } = await draft(m);
   const desktop = mock(root);
-  const { call } = await session(t, root, desktop, authority);
+  const { call } = await session(t, root, desktop);
+  const select = actor => api.workspace.selectActor(actor);
+  await select("alice");
   const preview = async () => confirm(ready(await call("codexPreview", {
-    plan, actor: identity.actor, mode: "split", intent: "discuss",
+    plan, mode: "split", intent: "discuss",
   })).value);
-  return { identity, plan, desktop, call, preview };
+  return { select, plan, desktop, call, preview };
 }
 
 for (const sent of [true, false]) {
-  test("смена личности при повторной проверке Desktop защищает " + (sent ? "статус" : "просмотр"), async (t) => {
-    const { identity, plan, desktop, call, preview } = await verifiedSession(t);
+  test("Смена исполнителя при сверке Desktop защищает " + (sent ? "статус" : "просмотр"), async (t) => {
+    const { select, plan, desktop, call, preview } = await selectedSession(t);
     const input = await preview();
     if (sent) ready(await call("codexSend", input));
     const probe = desktop.probe;
     let probes = 0;
     desktop.probe = async () => {
-      if (++probes === 2) identity.actor = "bob";
+      if (++probes === 2) await select("bob");
       return probe();
     };
-    const result = await call("codexReconcile", { plan, actor: "alice", requestId: input.requestId });
-    assert.equal(identity.actor, "bob");
-    identity.actor = "alice";
+    const result = await call("codexReconcile", { plan, requestId: input.requestId });
+    assert.equal((await call("actorOptions")).actor, "bob");
+    await select("alice");
     if (!sent) ready(await call("codexSend", input));
     assert.notEqual(result.status, "READY");
     assert.equal(result.value, undefined);
   });
 }
 
-for (const change of ["между поручениями", "с возвратом", "перед выдачей"]) {
-  test("пакет обновлений скрывает все результаты при смене личности " + change, async (t) => {
-    const { identity, desktop, call, preview } = await verifiedSession(t);
+for (const change of ["между поручениями", "после чтения", "перед выдачей"]) {
+  test("Пакет обновлений скрывает все результаты при смене исполнителя " + change, async (t) => {
+    const { select, desktop, call, preview } = await selectedSession(t);
     const alice = await preview();
     ready(await call("codexSend", alice));
-    identity.actor = "bob";
+    await select("bob");
     desktop.thread = randomUUID();
     const bob = await preview();
     ready(await call("codexSend", bob));
-    identity.actor = "alice";
+    await select("alice");
     const probe = desktop.probe;
     let probes = 0;
+    const changeAt = change === "после чтения" ? 2 : 3;
     desktop.probe = async () => {
-      if (++probes === 3) {
-        identity.actor = "bob";
-        if (change === "с возвратом") identity.restore = "alice";
-      }
+      if (++probes === changeAt) await select("bob");
       return probe();
     };
     const requestIds = [alice.requestId, change === "перед выдачей" ? randomUUID() : bob.requestId];
     const batch = ready(await call("codexRefresh", { requestIds })).value;
-    assert.ok(probes >= 3);
-    if (change === "с возвратом") assert.equal(identity.actor, "alice");
+    assert.ok(probes >= changeAt);
     assert.equal(batch.length, requestIds.length);
     for (const result of batch) {
       assert.notEqual(result.status, "READY");
@@ -635,44 +617,43 @@ for (const change of ["между поручениями", "с возврато�
   });
 }
 
-test("verified принимает независимое доказательство ревью без подмены исполнителя", async (t) => {
+test("UI без источника подтверждений не позволяет заменить ревью исполнителем", async (t) => {
   let reviewer = "bob";
-  const authority = {
-    async currentActor() { return "alice"; },
-    async verify(q) {
-      return { ...q, actor: q.role === "reviewer" ? reviewer : q.actor, decision: "READY", authors: ["alice"] };
-    },
-  };
-  const { root, m } = setup({ authority });
-  await connect(m, "verified");
+  const { root, m, api } = setup({hooks:{verifyChecks:async q=>[{
+    ...q, reviewer, source:"ci", version:"1", result:"passed", authors:["alice"],
+  }]}});
+  await connect(m);
   const d = await draft(m, { composition: {
-    preset: "batch", actors: { mode: "multi-agent" }, review: { plan: "required", independent: true },
+    preset: "batch", review: { plan: "required", independent: true },
   } });
   ready(await m.publishBasis(request(d)));
-  const { call } = await session(t, root, mock(root), authority);
+  const desktop = mock(root);
+  const { call } = await session(t, root, desktop);
   const target = { plan: d.plan, stage: "ST-01", actor: "alice", mode: "split", intent: "implement" };
-  assert.ok((await call("work", { actor: "alice" })).available.some((s) => s.stage === target.stage));
-  ready(await call("codexPreview", target));
-  assert.notEqual((await call("codexPreview", { ...target, actor: "bob" })).status, "READY");
+  assert.ok((await api.workspace.work("alice")).available.some(s=>s.stage===target.stage));
+  assert.deepEqual((await call("work", { actor:"alice" })).available, []);
+  for (const actor of ["alice","bob"])
+    assert.deepEqual((await call("codexPreview", {...target,actor})).reasons,["CHECK_EVIDENCE_REQUIRED"]);
   reviewer = "alice";
-  assert.deepEqual((await call("work", { actor: "alice" })).available, []);
-  assert.equal((await call("codexPreview", target)).status, "BLOCKED");
+  assert.deepEqual((await api.workspace.work("alice")).available, []);
+  assert.deepEqual(desktop.calls, []);
 });
 
-test("смена личности в очереди скрывает ответ, сохраняя поручение для исходного исполнителя", async (t) => {
-  const { identity, desktop, call, preview } = await verifiedSession(t);
+test("Смена выбора в очереди сохраняет поручение для исходного исполнителя", async (t) => {
+  const { select, desktop, call, preview, plan } = await selectedSession(t);
   const input = await preview();
   const enqueue = desktop.enqueue.bind(desktop);
   desktop.enqueue = async (...args) => {
     const result = await enqueue(...args);
-    identity.actor = "bob";
+    await select("bob");
     return result;
   };
   const response = await call("codexSend", input);
   assert.equal(response.status, "UNKNOWN");
   assert.equal(response.value, undefined);
-  assert.notEqual((await call("codexSend", input)).status, "READY");
-  identity.actor = "alice";
+  assert.equal((await call("codexSend",input)).status,"UNKNOWN");
+  assert.deepEqual(ready(await call("codexHistory",{plan})).value,[]);
+  await select("alice");
   assert.equal(ready(await call("codexSend", input)).value.phase, "queued");
   assert.equal(desktop.calls.filter((op) => op === "enqueue").length, 1);
 });

@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { project, temp } from "./packed.mjs";
+import { legacyProject, temp } from "./packed.mjs";
 
 export const hash = data => createHash("sha256").update(data).digest("hex");
 export const installed = () => import(pathToFileURL(join(temp, "node_modules/planstage/dist/index.js")));
 import { sections } from "./sections.mjs";
 export async function scenario(count = 2, schema = "strict", provider = "local") {
-  const fixture = project(schema, provider);
+  const fixture = legacyProject(schema, provider);
   const { cwd: root, git, run, create } = fixture;
   const { id, path, strategy } = run(create);
   const { createPlanStage } = await installed();

@@ -1,8 +1,9 @@
 const messages = {
   INPUT_CHANGED: ["Условия допуска изменились. Повторите проверку.", "Eligibility changed. Check again."],
-  NOT_ENROLLED: [
-    "Реестр не подключён. Доступен локальный просмотр.",
-    "No registry connected. Local view only.",
+  LOCAL_V2: ["Локальные планы v2 без реестра", "Local v2 plans without a registry"],
+  INIT_REQUIRED: [
+    "Реестр не подключён. Проверьте planstage init --dry-run.",
+    "Registry disconnected. Check planstage init --dry-run.",
   ],
   NO_ACTIVE_BASIS: [
     "Основа не опубликована. Обратитесь к координатору.",
@@ -22,10 +23,10 @@ const messages = {
   ],
   PLAN_INACTIVE: ["План не активен", "Plan is inactive"],
   STAGE_CLOSED: ["Статус этапа исключает начало работы", "Stage status prevents starting"],
-  AUTHORITY_REQUIRED: [
-    "Нужна проверка личности через доверенный источник",
-    "Identity verification requires a trusted provider",
-  ],
+  LEGACY_REGISTRY: ["Используйте прежнюю версию PlanStage с исходным реестром.", "Use the previous PlanStage version with the original registry."],
+  ACTOR_CHANGED: ["Исполнитель изменился. Обновите просмотр.", "Executor changed. Refresh the preview."],
+  CHECK_EVIDENCE_REQUIRED: ["Нужны подтверждения проверок.", "Check evidence is required."],
+  CHECK_DENIED: ["Проверка отклонена.", "Check denied."],
   ACTOR_UNKNOWN: ["Проверьте ID исполнителя", "Check the executor ID"],
   ACTOR_CATEGORY: ["Правила плана не допускают этого исполнителя", "Plan rules exclude this executor"],
   DENIED: ["Недостаточно прав. Обратитесь к координатору.", "Access denied. Contact the coordinator."],
@@ -40,11 +41,6 @@ const messages = {
 const acceptanceMessages = {
   ACCEPTANCE_UNAVAILABLE: ["Не удалось проверить приёмку.", "Could not check acceptance."],
   ACTIVE_ASSIGNMENTS: ["Освободите действующие назначения.", "Release active assignments."],
-  AUTHORITY_REQUIRED: [
-    "Нужно подтверждение через доверенный источник.",
-    "Approval requires a trusted provider.",
-  ],
-  AUTHORITY_UNAVAILABLE: ["Источник подтверждения недоступен.", "The approval provider is unavailable."],
   BASIS_REQUIRED: ["Опубликуйте основу текущей редакции плана.", "Publish the basis for this plan revision."],
   DELIVERY_BLOCKED: ["В поставке есть ошибки.", "Delivery has errors."],
   DELIVERY_UNKNOWN: ["Подтвердите поставку этапов.", "Verify stage delivery."],
@@ -67,11 +63,15 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       ? t(...messages[code])
       : t("Не удалось подтвердить допуск", "Could not verify access") + " · " + code;
   const notice = (text) => (text ? '<p role="status" class="notice">' + esc(text) + "</p>" : "");
+  const draftHint = () => notice(t(
+    "Заполните обязательные разделы черновика, чтобы начать работу.",
+    "Fill in the required sections of the draft to start work.",
+  ));
   const registry = (code) =>
     !code
-      ? ""
+      ? code === null ? notice(t("Реестр подключён", "Registry connected")) : ""
       : notice(
-          code === "NOT_ENROLLED"
+          ["LOCAL_V2", "INIT_REQUIRED", "LEGACY_REGISTRY"].includes(code)
             ? reason(code)
             : code === "STALE_SNAPSHOT"
               ? t(
@@ -126,7 +126,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
   function navigation(page) {
     actorHeader();
     document.documentElement.lang = en ? "en" : "ru";
-    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.12.1";
+    document.querySelector(".project .pill").textContent = t("Локально", "Local") + " · 0.13.0";
     document.querySelector("nav").innerHTML = [
       [3, t("Обзор", "Overview"), "layers"],
       [4, t("Планы", "Plans"), "file"],
@@ -149,7 +149,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
     <span><strong>${esc(p.title)}</strong><small>${esc(p.id ?? "—")} · ${esc(p.scope)}</small></span>
     <span>${esc(p.schema ?? "—")} · ${esc(p.type ?? "—")}</span>
     <span class="${p.review?.overdue ? "late" : ""}">${esc(p.review?.date ?? "—")}</span>
-    <span class="pill">${esc(p.invalid ? t("Ошибка данных", "Invalid data") : status(p.status))}</span>
+    <span class="pill">${esc(p.draft ? t("Черновик", "Draft") : p.invalid ? t("Ошибка данных", "Invalid data") : status(p.status))}</span>
     ${icon("seq")}</button>${codex ? codex.row(p, undefined, undefined, actor) + "</div>" : ""}`,
         )
         .join("") || empty()
@@ -197,8 +197,9 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
   }
   const warnings = () =>
     registry(data.registry) +
+    (data.plans.some((p) => p.draft) ? draftHint() : "") +
     notice(
-      data.partial
+      data.partial && !data.draftsOnly
         ? t(
             "Список неполный. Проверьте документы и обновите данные.",
             "Incomplete list. Check documents and refresh.",
@@ -273,40 +274,40 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       '</div><section class="card results" aria-live="polite"></section>';
     results();
   }
-  const editable = () => ["declared", "local"].includes(identity?.mode);
+  const editable = () => identity?.source !== "unavailable" || identity?.reason === "ACTOR_SELECTION_INVALID";
   const choose = () => t("Выбрать ID", "Choose ID");
-  const actorIssue = () =>
-    identity?.mode === "verified"
-      ? t("Доверенный источник не подтвердил личность. Ручной выбор недоступен.",
-          "The trusted provider did not confirm your identity. Manual selection is disabled.")
-      : t("Не удалось определить исполнителя. Проверьте конфигурацию проекта и привязку реестра.",
-          "Could not identify the executor. Check the project configuration and registry binding.");
+  const actorIssue = () => identity?.reason === "ACTOR_SELECTION_INVALID"
+    ? t("Сохранённый ID повреждён. Выберите исполнителя заново.", "Saved ID is damaged. Choose an executor again.")
+    : t("Не удалось определить исполнителя. Проверьте конфигурацию проекта и привязку реестра.",
+        "Could not identify the executor. Check the project configuration and registry binding.");
+  const source = () => identity.source === "worktree" ? t("Автоматический ID рабочей копии", "Automatic worktree ID")
+    : identity.source === "selected" ? t("Выбор для рабочей копии", "Worktree selection")
+    : identity.source === "explicit" ? t("Выбор для сеанса", "Session selection")
+    : t("Локальный ID", "Local ID");
   function actorHeader() {
     const header = document.querySelector(".executor");
-    if (!identity || current === undefined || saving) {
+    if (!identity || saving) {
       header.innerHTML = "";
       return;
     }
     const label = actor || (editable() ? choose() : t("Нет ID", "No ID"));
-    const hint = t("Исполнитель", "Executor") + " · " + label;
+    const hint = actor ? label + " · " + source() : actorIssue();
     header.innerHTML = `<button data-action="executor" aria-haspopup="dialog" title="${esc(hint)}" aria-label="${esc(hint)}">
       ${icon(editable() ? "user" : "shield", 16)}<span>${esc(label)}</span></button>`;
   }
   function actorPrompt() {
     if (actor) return "";
-    return editable()
-      ? button("executor", t("Выбрать исполнителя", "Choose executor"), "", "", "user")
-      : notice(actorIssue());
+    return notice(actorIssue()) + (editable()
+      ? button("executor", t("Выбрать исполнителя", "Choose executor"), "", "", "user") : "");
   }
   function chooseActor() {
     const title = t("Исполнитель", "Executor");
-    if (!editable()) return dialog(title, notice(actor
-      ? t("ID из доверенного источника", "ID from trusted provider") + " · " + actor
-      : actorIssue()));
+    if (!editable()) return dialog(title, notice(actorIssue()));
     dialog(
       title,
-      notice(t("Выбор действует для «Моей работы» и Codex. Сам по себе ID не даёт прав.",
-        "This ID applies to My work and Codex. Selecting an ID does not grant access.")) +
+      notice(actor ? actor + " · " + source() : actorIssue()) +
+      notice(t("Выбор действует для конструктора, «Моей работы» и Codex. Сам по себе ID не даёт прав.",
+        "This ID applies to the builder, My work and Codex. Selecting an ID does not grant access.")) +
       '<div class="actor-list">' + identity.actors.map((id) =>
         button("pick-id", id, id, id === actor ? "sel" : "")).join("") + '</div>' +
       `<label class="field" for="executor-id">${t("ID исполнителя", "Executor ID")}</label>
@@ -333,7 +334,20 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
     codex?.setActor("");
     actor = "";
     saving = api("selectActor", { actor: id }).catch(() => null);
-    await show(current, selected, true);
+    if (current !== undefined) return show(current, selected, true);
+    const saved = await saving;
+    saving = undefined;
+    if (current !== undefined) return;
+    await showActor();
+    if (!saved) dialog(t("Не удалось сохранить ID", "Could not save ID"), notice(actorIssue()));
+  }
+  async function showActor() {
+    const request = serial;
+    const next = await api("actorOptions").catch(() => ({source:"unavailable"}));
+    if (current !== undefined || serial !== request) return;
+    identity = next;
+    actor = next.actor ?? "";
+    actorHeader();
   }
   function detail(card) {
     const progress = card.progress;
@@ -360,6 +374,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
           '<div class="cx-content" aria-live="polite"></div></section>'
         : "") +
       registry(card.registry) +
+      (card.draft ? draftHint() : "") +
       notice(
         card.partial
           ? t("Список неполный. Допуск не проверен.", "Incomplete catalog. Eligibility unverified.")
@@ -428,7 +443,6 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
         )
         .join("") || empty()) +
       "</section>";
-    const mode = report?.mode ?? data.mode;
     main.innerHTML =
       title(
         t("Моя работа", "My work"),
@@ -440,16 +454,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       registry(report ? report.registry : data.registry) +
       notice(error) +
       actorPrompt() +
-      notice(
-        mode === "declared"
-          ? t("Личность указана пользователем и не проверяется.", "Self-declared identity. No verification.")
-          : mode === "verified" && !!actor
-            ? t(
-                "ID получен из доверенного источника.",
-                "The ID comes from a trusted provider.",
-              )
-            : "",
-      ) +
+      notice(actor && actor + " · " + source()) +
       (report
         ? notice(report.partial ? t("Данные неполные", "Incomplete data") : "") +
           section(t("Назначено мне", "Assigned to me"), report.assigned) +
@@ -474,7 +479,8 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
     const id = actor;
     let next;
     try {
-      next = await api("work", { actor: id });
+      next = await api("work", {});
+      if (next.actor !== id || next.source !== identity.source) throw Error();
     } catch {
       content.textContent = t("Проверьте ID исполнителя.", "Check the executor ID.");
       return;
@@ -516,9 +522,9 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       const saved = await pending;
       if (serial !== request) return;
       saving = undefined;
-      const nextIdentity = saved ?? await api("actorOptions").catch(() => ({ mode: "unavailable" }));
+      const nextIdentity = saved ?? await api("actorOptions").catch(() => ({ source: "unavailable" }));
       if (serial !== request) return;
-      if (actor !== (nextIdentity.actor ?? "") || identity?.mode !== nextIdentity.mode) {
+      if (actor !== (nextIdentity.actor ?? "") || identity?.source !== nextIdentity.source) {
         report = intent = origin = null;
         codex?.setActor("");
       }
@@ -543,8 +549,9 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
           if (codex) await panel(card, request);
         }
       } else if (page === 5) {
-        const next = actor ? await api("work", { actor }) : null;
+        const next = actor ? await api("work", {}) : null;
         if (serial !== request) return;
+        if (next && (next.actor !== actor || next.source !== identity.source)) throw Error();
         report = next;
         work();
       } else if (page === 4) plans();
@@ -675,6 +682,7 @@ export function workspace({ main, api, esc, button, title, icon, navigate, dialo
       codex.probe();
     },
     navigation,
+    showActor,
     show,
     action,
     leave() {

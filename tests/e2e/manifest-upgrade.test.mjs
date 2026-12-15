@@ -51,6 +51,7 @@ for (const [command, file, managed] of [
   run([...command, "--revision", preview.revision]);
   const current = JSON.parse(read(file));
   assert.equal(current.version, manifest.version);
+  assert.equal(current.registryFormat, undefined);
   for (const [name, hash] of Object.entries(current.hashes)) {
     const path = old.id ? ".agents/skills/" + name + "/SKILL.md" : name;
     assert.equal(createHash("sha256").update(read(path)).digest("hex"), hash);

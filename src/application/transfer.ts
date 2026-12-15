@@ -1,4 +1,4 @@
-import type { Outcome, Registry, Snapshot } from "../core/registry.js";
+import { checkRegistryState, type Outcome, type Registry, type Snapshot } from "../core/registry.js";
 import { checkedRegistry } from "../storage/registry.js";
 import { gitIdentity, localRegistry, readBinding, writeBinding } from "../storage/git-registry.js";
 import { hash, opId } from "./enroll.mjs";
@@ -44,17 +44,16 @@ function merge(frozen: Frozen[]) {
   const migratedRows = agree(sources.map(s=>s.migratedRows ?? {}));
   const counters = new Map<string,number>();
   for (const s of sources) {
-    if (s.mode !== first.mode || !["declared","verified"].includes(s.mode)) throw new Refused("MODE_CONFLICT");
     for (const [key,value] of Object.entries<number>(s.counters))
       counters.set(key,Math.max(value,counters.get(key) ?? 0));
   }
   const builderPresets=agree(sources.map(s=>s.builderPresets??{}));
-  return {...(Object.keys(builderPresets).length && {builderPresets}),project:first.project,mode:first.mode,legacy,migrated,tracked,migratedRows,imported,bases,
+  return {...(Object.keys(builderPresets).length && {builderPresets}),project:first.project,legacy,migrated,tracked,migratedRows,imported,bases,
     clones:all("clones"),history:sources.flatMap(s=>s.history),counters:Object.fromEntries(counters),
     open:{},assignments:[]};
 }
 
-function switchBindings(input: TransferRequest, frozen: Frozen[], mode: string) {
+function switchBindings(input: TransferRequest, frozen: Frozen[], preview = false) {
   const {project,target,clones} = input;
   const expected = new Map<string,string>();
   for (const {registry,snapshot} of frozen) {
@@ -70,12 +69,15 @@ function switchBindings(input: TransferRequest, frozen: Frozen[], mode: string) 
     expected.delete(clone);
     const previous = readBinding(root);
     const external = !target.source.startsWith("local:");
-    if (!previous?.active || previous.mode !== mode || previous.project !== project ||
+    if (previous && previous.format !== 3) throw new Refused("LEGACY_REGISTRY");
+    if (!previous?.active || previous.project !== project ||
+        !previous.external && previous.source !== localRegistry(root,project).source ||
         ![source,target.source].includes(previous.source) ||
         (!external && localRegistry(root,project).source !== target.source)) throw Error();
     return {root,previous,next:{...previous,source:target.source,external}};
   });
   if (expected.size) throw Error();
+  if (preview) return;
   for (const {root,previous,next} of bindings)
     if (hash(previous) !== hash(next)) writeBinding(root,next,previous);
   for (const {root,next} of bindings) if (hash(readBinding(root)) !== hash(next)) throw Error();
@@ -104,6 +106,9 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       return outcome;
     }
     let next = await target.read(project);
+    if (next.protocol !== 3) throw new Refused("LEGACY_REGISTRY");
+    if (target.supportsV3Snapshot !== true) throw Error();
+    if (next.version) checkRegistryState(next);
     if (next.version && !matches(next.state)) throw new Refused("TARGET_IN_USE");
     if (next.state.phase === "active") {
       const saved = next.operations[key(scope,"activate")];
@@ -122,27 +127,19 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       }));
     }
 
-    // Проверяем совместимость до первой блокировки. Недоступные источники
-    // обрабатываются прежним протоколом восстановления ниже.
-    const probes = await Promise.allSettled(participants.map(async source => sources.get(source)!.read(project)));
-    const protocols = new Set(probes.flatMap(p=>p.status==="fulfilled"?[p.value.protocol]:[]));
-    const protocol=protocols.has(2)?2:1;
-    if (protocols.size>1 || protocol===2 && !target.supportsV4 ||
-        next.version && next.protocol!==protocol) {
-      // До общей заморозки можно отменить только собственный drain.
-      // При неполной описи запрет записи сохраняется до повтора.
-      if (probes.every(p=>p.status==="fulfilled"))
-        await abortDrain(probes.map(p=>p.value));
-      throw new Refused("UNSUPPORTED_PROTOCOL");
-    }
-
-    // Доступные источники останавливаем и при отказе одного участника.
-    const drained = await settle(participants.map(async source => {
+    // До первого drain проверяем весь список, включая привязки рабочих копий.
+    const probes = await settle(participants.map(async source => {
       const registry = sources.get(source);
       if (!registry) throw Error();
-      let snapshot = await registry.read(project);
-      if (snapshot.protocol!==protocol) throw Error("UNSUPPORTED_PROTOCOL");
-      if (!snapshot.version || snapshot.state.project !== project) throw Error();
+      const snapshot = await registry.read(project);
+      if (snapshot.protocol !== 3) throw new Refused("LEGACY_REGISTRY");
+      checkRegistryState(snapshot);
+      if (registry.supportsV3Snapshot !== true) throw Error();
+      if (snapshot.state.phase !== "active" && !matches(snapshot.state)) throw new Refused("TRANSFER_CONFLICT");
+      return {registry,snapshot};
+    }));
+    switchBindings(input,probes,true);
+    const drained = await settle(probes.map(async ({registry,snapshot}) => {
       if (snapshot.state.phase === "active") {
         const previous = snapshot.state.transfer;
         await apply(registry,snapshot,"drain",{...snapshot.state,phase:"drain",
@@ -157,12 +154,13 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
     // После остановки наборы уже не меняются, а заморозку отменить нельзя.
     const snapshots = drained.map(({snapshot}) => snapshot);
     try {
-      agree(snapshots.map(s => s.state.builderPresets ?? {}));
+      // Проверяем также основы, перенесённые строки и ID операций.
+      // После freeze заново соберём историю с записями самой заморозки.
+      merge(drained);
     } catch (error) {
       if (error instanceof Refused) await abortDrain(snapshots);
       throw error;
     }
-    // После drain всех участников upgrade уже не может изменить протокол.
     const frozen = await settle(drained.map(async ({registry,snapshot})=>{
       if (snapshot.state.phase === "drain") {
         await apply(registry,snapshot,"freeze",{...snapshot.state,phase:"freeze"});
@@ -173,13 +171,13 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
     }));
     const manifest = Object.fromEntries(frozen.map(({registry:r,snapshot:s})=>
       [r.source,{version:s.version,digest:s.digest}]));
-    const state = {...merge(frozen),phase:"import",transfer:{...transfer,manifest,...(protocol===2 && {protocol})}};
+    const state = {...merge(frozen),phase:"import",transfer:{...transfer,manifest,protocol:3}};
     if (!next.version) {
       await apply(target,next,"import",state);
       next = await target.read(project);
     }
-    if (next.protocol!==protocol || hash(next.state) !== hash(state)) throw Error();
-    switchBindings(input,frozen,state.mode);
+    if (next.protocol!==3 || hash(next.state) !== hash(state)) throw Error();
+    switchBindings(input,frozen);
     for (const {registry,snapshot} of frozen)
       if ((await registry.read(project)).digest !== snapshot.digest) throw Error();
     const outcome = await apply(target,next,"activate",{...state,phase:"active"});

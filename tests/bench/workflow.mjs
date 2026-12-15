@@ -52,7 +52,10 @@ for (const [size,count,shape] of [[1,2,"chain"],[50,5,"fan"],[200,50,"chain"]]) 
   try {
     run("git","init","-qb","main");
     run("git","-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","init","--allow-empty");
-    initProject(root,{schema:"strict",agents:[]});
+    if (version === "0.13.0") {
+      const {installLegacy} = await import("../helpers/legacy-setup.mjs");
+      installLegacy(root,{schema:"strict"});
+    } else await initProject(root,{schema:"strict",agents:[]});
     const api = createPlanStage({root});
     const id = "PLAN-20261213-BENCH";
     const text = api.render({id,title:"Таймер",sections:sections(count,null,shape)});

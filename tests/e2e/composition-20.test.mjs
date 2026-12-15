@@ -10,7 +10,7 @@ import {setup,connect,draft,request,ready} from "../helpers/managed.mjs";
 
 test("Установленный кандидат и инструкции",async()=>{
   const pkg=await installed();
-  assert.equal(pkg.version,"0.12.1");
+  assert.equal(pkg.version,"0.13.0");
   const missingExports=["createPlanStage","localRegistry","transfer","compose","reduce","emptySnapshot"].filter(k=>!pkg[k]);
   assert.deepEqual(missingExports,[]);
   assert.ok(!manifest.files.some(f=>/(^|\/)(tests|\.git|\.planstage)\/|snapshot\.json|agent-plan-create\.json/.test(f.path)));
@@ -19,7 +19,7 @@ test("Установленный кандидат и инструкции",async
   const oldPath=join(root,old.path);
   const original=readFileSync(oldPath);
   const api=pkg.createPlanStage({root}),m=api.managed;
-  await connect(m);
+  await connect(m,{root});
   const d=await draft(m);
   const {limits,evidence,traceability,...standard}=sections(2);
   const other=await draft(m,{slug:"bug",sections:{...standard,reproduction:"Input",cause:"Origin",regression:"Repeat"},composition:{schema:"standard",type:"bugfix"}});
@@ -64,16 +64,16 @@ test("MCP возвращает этап и продолжает чтение п�
   assert.equal(JSON.parse(replies[4].result.content[0].text).next,"ST-01");
 });
 
-test("Команды установленного навыка выбирают и назначают этап v3",async()=>{
+test("Команды установленного навыка выбирают и назначают этап v4",async()=>{
   const {root,run,m}=setup();
   run(["agent","install","--agents","codex"]);
   const skill=readFileSync(join(root,".agents/skills/planstage-implement/SKILL.md"),"utf8");
   await connect(m);
   const d=await draft(m);
   ready(await m.publishBasis(request(d)));
-  const args={ID:d.plan,ACTOR:"alice",OP:"claim-test"};
+  const args={ID:d.plan};
   function execute(command) {
-    const line=skill.split("\n").find(s=>s.startsWith("planstage "+command+" ") && s.includes("--actor"));
+    const line=skill.split("\n").find(s=>s.startsWith("planstage "+command+" ") && !s.includes("--actor") && !s.includes("--operation-id"));
     assert.ok(line,command);
     return ready(run(line.split(" ").slice(1).filter(s=>s!=="--json").map(s=>args[s]??s)));
   }
@@ -82,5 +82,6 @@ test("Команды установленного навыка выбирают 
   Object.assign(args,{ST:choice.next,REV:choice.revision,DIGEST:choice.eligibilityDigest});
   assert.equal(execute("context").stage,choice.next);
   assert.equal(execute("claim").assignmentVersion,1);
-  assert.equal(run(["assignments",d.plan]).assignments[0].actor,"alice");
+  assert.match(choice.actor,/^wt-[0-9a-f]{24}$/);
+  assert.equal(run(["assignments",d.plan]).assignments[0].actor,choice.actor);
 });

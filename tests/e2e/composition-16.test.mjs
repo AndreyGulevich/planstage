@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { project } from "../helpers/packed.mjs";
+import { legacyProject } from "../helpers/packed.mjs";
 import { hash } from "../helpers/scenario.mjs";
-import { createPlanStage, localRegistry, resolveConfig } from "../../dist/index.js";
+import { createPlanStage, initProject, localRegistry, resolveConfig } from "../../dist/index.js";
 import { prepareComposition } from "../../dist/application/migrate-composition.js";
 import { connect, ready, request, setup } from "../helpers/managed.mjs";
 import { MemoryRegistry } from "../helpers/registry.mjs";
@@ -22,7 +22,7 @@ const apply = (root, { files, dirs }) => {
 
 for (const directory of [false, true]) {
   test("подготовка миграции сохраняет ручные байты " + (directory ? "каталога" : "файла"), () => {
-    const { cwd: root, run, create } = project("standard", "local");
+    const { cwd: root, run, create } = legacyProject("standard", "local");
     const { id, path, strategy } = run(create);
     const api = createPlanStage({ root });
     const text = "\uFEFF" + api.render({ id, title: "Заголовок", strategy, sections: { goal: manual, stages } }).replaceAll("\n", "\r\n");
@@ -55,7 +55,7 @@ for (const directory of [false, true]) {
 }
 
 test("предпросмотр пересмотра привязан к изменившемуся родителю определения", () => {
-  const { cwd: root, run, create } = project("standard", "local");
+  const { cwd: root, run, create } = legacyProject("standard", "local");
   const { id, path } = run(create);
   const api = createPlanStage({ root });
   const dir = ".planstage/schemas/custom";
@@ -130,7 +130,7 @@ for (const source of ["shared-clones", "local-worktrees"]) {
     const { old, root, git } = fixture(shared ? { registry: shared } : {});
     const adapter = shared ?? localRegistry(root, "repo");
     const api = createPlanStage({ root, registry: adapter });
-    await connect(api.managed);
+    await connect(api.managed,{root,registry:adapter});
     const temporary = mkdtempSync(join(root, "..", "migration-peer-"));
     t.after(() => rmSync(temporary, { recursive: true, force: true }));
     const peerRoot = join(temporary, "repo");
@@ -138,7 +138,7 @@ for (const source of ["shared-clones", "local-worktrees"]) {
     else git("worktree", "add", "-qb", "migration-peer", peerRoot);
     const peerAdapter = shared ?? localRegistry(peerRoot, "repo");
     const peer = createPlanStage({ root: peerRoot, registry: peerAdapter });
-    if (shared) await connect(peer.managed);
+    if (shared) await connect(peer.managed,{root:peerRoot,registry:peerAdapter});
     const sourceText = api.locate(old.id).text;
     const forMigration = () => request({ plan: old.id, revision: api.locate(old.id).revision, composition: {} });
     const forWrite = () => request({ revision: peer.locate(old.id).revision, section: "goal", input: "Другая редакция." });
@@ -203,7 +203,8 @@ test("публичная миграция проверяет дрейф опре
   assert.notEqual((await api.managed.applyComposition({ ...input, digest: first.digest })).status, "READY");
   assert.equal(api.locate(old.id).schemaVersion, 2);
   const second = ready(await api.managed.previewComposition(input));
-  const result = ready(await api.managed.applyComposition({ ...input, digest: second.digest }));
+  assert.deepEqual((await api.managed.applyComposition({ ...input, digest: second.digest })).reasons, ["OPERATION_CONFLICT"]);
+  const result = ready(await api.managed.applyComposition({ ...input, operationId:undefined, digest: second.digest }));
   assert.equal(api.locate(old.id).path, moved.path);
   assert.equal(api.model(old.id).plan.status, "verifying");
   assert.equal(result.localRevision, api.locate(old.id).revision);
@@ -246,4 +247,19 @@ test("Пересмотр процесса не разрешает откатит
   await apply(preview(change));
   rollback();
   assert.notEqual((await m.publishBasis(request({plan,revision:api.locate(plan).revision}))).status,"READY");
+});
+
+test("Отдельный старт не переносит результат поставки из v2 через промежуточный v3",async()=>{
+  const {root,api,old,git}=fixture();
+  const sha=git("rev-parse","HEAD");
+  write(root,old.path,api.render({id:old.id,title:"Delivered",strategy:old.strategy,sections:sections(1,sha)}));
+  const env={root,api,settings:resolveConfig(root),trusted:{}};
+  const moved=prepareComposition(env,{plan:old.id,revision:api.locate(old.id).revision,composition:{}},{version:1});
+  apply(root,moved.change);
+  const before=currentPlan(root,old.path);
+  const view=await initProject(root,{independent:true,dryRun:true});
+  assert.equal(view.registry.status,"BLOCKED");
+  assert.ok(view.registry.plans[0].reasons.includes("STAGE_RESULT"));
+  assert.equal(currentPlan(root,old.path),before);
+  assert.equal((await localRegistry(root,"repo").read("repo")).version,0);
 });

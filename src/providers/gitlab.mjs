@@ -114,7 +114,7 @@ async function currentApprovers(get, mr, approval) {
   return rows.map(row => row.user.id).sort((a,b) => a-b);
 }
 
-async function capture({ project, get }, { target, refs, planPath, removals, strategy, final }) {
+async function capture({ project, get }, { target, refs, planPath, removals, strategy, final, comparePlanHead = false }) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -168,7 +168,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
     };
   }
   const sources = [];
-  let planText;
+  let planText, headPlanText;
   for (const { iid, stage, source, sha: ref } of refs) {
     const { mr, record } = await merged(iid);
     same(record.source, source, 'Другая исходная ветка MR.');
@@ -203,12 +203,16 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
     known(sha(common?.id));
     same(common.id, ref, 'Слияние отсутствует в истории цели.');
     if (stage === 'plan') {
-      const raw = async (path) => {
-        const text = await get('/repository/files/' + encodeURIComponent(path) + '/raw', { ref }, { raw: true });
-        known(typeof text === 'string');
-        return text;
+      const readPlan = async (revision) => {
+        const raw = async (path) => {
+          const text = await get('/repository/files/' + encodeURIComponent(path) + '/raw', { ref: revision }, { raw: true });
+          known(typeof text === 'string');
+          return text;
+        };
+        return remotePlan(planPath, await raw(planPath), raw);
       };
-      planText = await remotePlan(planPath, await raw(planPath), raw);
+      planText = await readPlan(ref);
+      if (comparePlanHead && mr.sha !== ref) headPlanText = await readPlan(mr.sha);
       const approval = await get('/merge_requests/' + iid + '/approvals');
       known(typeof approval?.approved === 'boolean' && Array.isArray(approval.approved_by));
       if (approval.iid !== undefined) same(approval.iid, iid, 'Одобрение другого MR.');
@@ -248,7 +252,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
     same(record.target, target, 'Другая цель MR удаления.');
     deletions.push({ iid, ...record });
   }
-  return { projectId, targetSha, sources, planText, deletions, ...(strategy && {planTargetSha}) };
+  return { projectId, targetSha, sources, planText, deletions, ...(headPlanText !== undefined && {headPlanText}), ...(strategy && {planTargetSha}) };
 }
 
 // Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Enterprise.
@@ -301,7 +305,8 @@ async function inspectChange(project, get, { number, target, base, head, merged 
     match(ci.ref, 'refs/merge-requests/' + number + '/head');
     if (run.ref !== undefined) match(run.ref, ci.ref);
     requireEvidence(ci.status === 'success' && run.status === 'success', 'Нет успешного CI.');
-    Object.assign(result, { approver, run: run.id });
+    Object.assign(result, { approver, run: run.id, runHead: ci.sha,
+      ...(strictApproval || approval.sha === head ? {approvalHead:head} : {}) });
   }
   const branch = await get('/repository/branches/' + encodeURIComponent(target));
   match(branch.name, target);

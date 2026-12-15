@@ -24,7 +24,8 @@ const legacy = new Set(["impact", "readiness", "mr", "diff", "review"]);
 const usage = (op) => "planstage " + op + " " + commands[op] + " [--json]";
 export const planHelp = [
   ...Object.keys(commands).map(usage),
-  "  Для enterprise обязательны --delivery и --target, с --epic укажите --epic-merge git|mr.",
+  "  Для v4 задайте поставку в --composition JSON, поле strategy.",
+  "  Для enterprise v2 обязательны --delivery и --target, с --epic укажите --epic-merge git|mr.",
   "  impact, readiness, mr, diff, review и запись карточек требуют профиля enterprise.",
   "  Код 1 — ошибки документа или блокировка. Код 2 — аргументы, конфликт или UNKNOWN.",
 ];

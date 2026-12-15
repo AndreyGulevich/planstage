@@ -31,7 +31,7 @@
 <text x="745" y="152" text-anchor="middle" font-size="30" font-weight="700" fill="#62efd2" font-family="Menlo,Consolas,monospace">claim</text>
 <text x="745" y="211" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">Закрепить этап</text>
 <text x="745" y="243" text-anchor="middle" font-size="24" font-weight="600" fill="#f5f7ff">за собой</text>
-<text x="450" y="325" text-anchor="middle" font-size="24" font-weight="600" fill="#becae1">На всех шагах укажите один ID · --actor alice</text>
+<text x="450" y="325" text-anchor="middle" font-size="24" font-weight="600" fill="#becae1">На всех шагах сохраняйте одного исполнителя</text>
 <rect x="34" y="354" width="832" height="54" rx="16" fill="#133337" stroke="none" stroke-width="1.5"/>
 <text x="450" y="389" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2">Начинайте работу только после READY от claim.</text>
 </g>

@@ -15,12 +15,12 @@ export interface Operation {
   payload: { state: Record<string, any>; result?: Partial<Outcome> };
 }
 export interface Snapshot {
-  protocol: 1 | 2; project: string; scope: string; version: number;
+  protocol: 1 | 2 | 3; project: string; scope: string; version: number;
   state: Operation["payload"]["state"]; operations: Record<string, StoredOutcome>;
   digest: string;
 }
 export interface Registry {
-  readonly supportsV4?: boolean;
+  readonly supportsV3Snapshot?: boolean;
   readonly protocol: typeof protocol;
   readonly source: string;
   read(project: string): Promise<Snapshot>;
@@ -38,7 +38,7 @@ function seal(data: Omit<Snapshot, "digest">): Snapshot {
 }
 export function emptySnapshot(project: string, scope: string): Snapshot {
   if (!identifier(project) || !identifier(scope)) throw Error("Проверьте проект и область");
-  return seal({protocol, project, scope, version:0, state:{}, operations:{}});
+  return seal({protocol:3, project, scope, version:0, state:{}, operations:{}});
 }
 
 export function validOutcome(o: Outcome, id: string, stored: boolean) {
@@ -49,12 +49,33 @@ export function validOutcome(o: Outcome, id: string, stored: boolean) {
 
 export function checkSnapshot(s: Snapshot, project: string) {
   const {digest: checksum, ...data} = s;
-  if ((s.protocol !== protocol && s.protocol !== 2) || !identifier(project) || s.project !== project || !identifier(s.scope) ||
+  if (![1,2,3].includes(s.protocol) || !identifier(project) || s.project !== project || !identifier(s.scope) ||
       !validVersion(s.version) || !record(s.state) || !record(s.operations) || checksum !== hash(data) ||
+      (s.protocol === 3 && Object.hasOwn(s.state,"mode")) ||
+      (s.state.project !== undefined && s.state.project !== project) ||
+      (!s.version && Object.keys(s.state).length !== 0) ||
       Object.keys(s.operations).length !== s.version ||
       Object.entries(s.operations).some(([id,o]) => !validOutcome(o,id,true) || o.scope !== s.scope || o.version > s.version))
     throw Error("Проверьте целостность снимка реестра");
   return s;
+}
+
+export function checkRegistryState(snapshot: Snapshot) {
+  const {state} = snapshot;
+  if (!snapshot.version || state.project !== snapshot.project ||
+      !["active","freeze","import","drain"].includes(state.phase) ||
+      ![state.tracked,state.migrated,state.clones,state.history,state.assignments].every(Array.isArray) ||
+      !state.clones.length || !state.clones.every((id: unknown) => typeof id === "string" && !!id) ||
+      ![state.legacy,state.bases,state.counters,state.open].every(record) ||
+      snapshot.protocol !== 3 && !["declared","verified"].includes(state.mode))
+    throw Error("REGISTRY_UNAVAILABLE");
+}
+
+export function checkConnection(snapshot: Snapshot, binding: { project: string; mode?: string }, clone: string) {
+  checkRegistryState(snapshot);
+  if (binding.project !== snapshot.project || !snapshot.state.clones.includes(clone) ||
+      snapshot.protocol !== 3 && binding.mode !== undefined && snapshot.state.mode !== binding.mode)
+    throw Error("REGISTRY_UNAVAILABLE");
 }
 
 export function unavailable(op: Operation, scope: string): Outcome {
@@ -90,6 +111,7 @@ function protectOpen(current: Snapshot, op: Operation, state: Snapshot["state"],
 // собранные библиотекой после проверки допуска на expectedVersion.
 export function reduce(current: Snapshot, op: Operation): Snapshot {
   checkSnapshot(current, op.project);
+  if (current.protocol !== 3) throw new Conflict("LEGACY_REGISTRY");
   if (!identifier(op.id) || !identifier(op.kind) || !digest(op.inputDigest) || !validVersion(op.expectedVersion))
     throw new Conflict("INVALID_OPERATION");
   if (Object.hasOwn(current.operations, op.id)) {
@@ -103,7 +125,8 @@ export function reduce(current: Snapshot, op: Operation): Snapshot {
   const {state,result} = JSON.parse(JSON.stringify(op.payload)) as Operation["payload"];
   const outcome: StoredOutcome = {status:"READY", reasons:[], ...result, scope, operationId:op.id, version,
     kind:op.kind, inputDigest:op.inputDigest};
-  if (!record(state) || !validOutcome(outcome,op.id,true)) throw new Conflict("INVALID_OPERATION");
+  if (!record(state) || Object.hasOwn(state,"mode") || state.project !== undefined && state.project !== project ||
+      op.kind === "upgrade" || !validOutcome(outcome,op.id,true)) throw new Conflict("INVALID_OPERATION");
   const {phase,open,assignments} = current.state;
   if (phase === "freeze" ||
       phase === "import" && (op.kind !== "transfer:activate" || state.phase !== "active" ||
@@ -116,10 +139,7 @@ export function reduce(current: Snapshot, op: Operation): Snapshot {
         state.phase === "drain" && (op.kind === "release" || Object.hasOwn(open,op.id))))
     throw new Conflict("REGISTRY_FROZEN");
   protectOpen(current,op,state,result);
-  if(op.kind==="upgrade" && (current.protocol!==1 || phase!=="active" || assignments.length ||
-      Object.keys(open).length || hash(state)!==hash(current.state))) throw new Conflict("UPGRADE_DENIED");
-  const importV4=op.kind==="transfer:import" && !current.version && state.phase==="import" && state.transfer?.protocol===2;
-  return seal({protocol:op.kind==="upgrade" || importV4?2:current.protocol,project,scope,version,state,operations:{...current.operations,[op.id]:outcome}});
+  return seal({protocol:3,project,scope,version,state,operations:{...current.operations,[op.id]:outcome}});
 }
 
 export function transition(current: Snapshot, op: Operation): {snapshot: Snapshot; outcome: Outcome} {

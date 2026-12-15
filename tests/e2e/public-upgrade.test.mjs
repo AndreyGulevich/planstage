@@ -193,7 +193,7 @@ test("Откат восстанавливает прежние настройк�
 for (const [source, key, digest] of [
   ["0.6.0", "PLANSTAGE_060_ARCHIVE", "91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44"],
   ["0.11.0", "PLANSTAGE_0110_ARCHIVE", "47fc62a6d7792ef163ca53c0974ac0d0948df2fbceb96a738de985a1cc3ab576"],
-]) test(`Обновление установленного PlanStage ${source} до 0.12.1`,
+]) test(`Обновление установленного PlanStage ${source} до 0.13.0`,
   {skip:!process.env[key] && !(source==="0.6.0" && process.env.PLANSTAGE_ACCEPT_UPGRADE)},()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
@@ -206,7 +206,7 @@ for (const [source, key, digest] of [
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
-    assert.equal(version(bin),"0.12.1");
+    assert.equal(version(bin),"0.13.0");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     previous("init","--non-interactive","--schema","standard","--agents","codex");
@@ -246,8 +246,8 @@ for (const [source, key, digest] of [
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.12.1");
-      checkManifest("0.12.1");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.13.0");
+      checkManifest("0.13.0");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -285,7 +285,7 @@ test("Установленный CLI проверяет переход и сох
 const archive0100 = process.env.PLANSTAGE_0100_ARCHIVE;
 test("Чтение и откат к 0.10.0 сохраняют SHA-256 документов и версию реестра",
   { skip: !archive0100 }, async () => {
-    const { connect, draft, request, ready } = await import("../helpers/managed.mjs");
+    const { draft, request, ready } = await import("../helpers/managed.mjs");
     // Локальный архив из 497572f. Сверяем до установки и исполнения.
     assert.equal(hash(readFileSync(archive0100)), "dc8b513352d152bfa2caedd31700498d10116cd028ad48b89ffe0f231a17561c");
     const dir = join(temp, "previous-0100");
@@ -297,7 +297,7 @@ test("Чтение и откат к 0.10.0 сохраняют SHA-256 докум
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.12.1");
+    assert.equal(candidate.version, "0.13.0");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));
@@ -312,7 +312,9 @@ composition:
       execution: {mode: parallel, maxParallel: 2}
 `);
     const m = old.createPlanStage({ root }).managed;
-    await connect(m);
+    const enrollment=request({mode:"declared",project:"repo"});
+    const preview=ready(await m.enroll({...enrollment,dryRun:true}));
+    ready(await m.enroll({...enrollment,digest:preview.digest}));
     const input = await draft(m);
     ready(await m.publishBasis(request(input)));
     const original = hashes(root);
@@ -327,12 +329,25 @@ composition:
     assert.ok(card.stages.length > 0);
     assert.equal(card.partial, false);
     assert.deepEqual(run(["list"]), baseline);
-    run(["update", "--dry-run"]);
-    assert.deepEqual(await detail(candidate), card);
+    assert.match(JSON.stringify(run(["update", "--dry-run"],1)),/LEGACY_REGISTRY/);
+    const current=candidate.createPlanStage({root});
+    assert.equal(current.locate(input.plan).revision,input.revision);
+    assert.deepEqual((await current.managed.publishBasis(input)).reasons,["LEGACY_REGISTRY"]);
+    assert.deepEqual(run(["create","--slug","denied","--name","Denied","--issue","TASK"],1).reasons,["LEGACY_REGISTRY"]);
     assert.deepEqual(hashes(root), original);
     assert.equal((await candidate.localRegistry(root, "repo").read("repo")).version, version);
     assert.deepEqual(previous("list"), baseline);
     assert.deepEqual(await detail(old), card);
     assert.deepEqual(hashes(root), original);
     assert.equal((await registry.read("repo")).version, version);
+    const fresh=emptyProject();
+    const project=fresh.run(["init","--non-interactive","--agents","none"]).registry.project;
+    const active=candidate.localRegistry(fresh.cwd,project);
+    const snapshot=await active.read(project);
+    const files=hashes(fresh.cwd);
+    const result=spawnSync(process.execPath,[join(pkg,"bin/planstage.mjs"),"create","--name","Old",
+      "--slug","old","--issue","TASK","--json"],{cwd:fresh.cwd,encoding:"utf8"});
+    assert.ok([1,2].includes(result.status),result.stdout+result.stderr);
+    assert.deepEqual(hashes(fresh.cwd),files);
+    assert.deepEqual(await active.read(project),snapshot);
   });

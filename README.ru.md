@@ -32,13 +32,13 @@
 
 В корне настроенного проекта выполните `planstage ui`. Откройте одноразовую ссылку из терминала. Сервер слушает только `127.0.0.1` и работает до Ctrl+C.
 
-**Пилот Codex Desktop в локальной сборке 0.12.1.** [Установите архив](#установка-из-архива) в доверенную рабочую копию и выполните `./node_modules/.bin/planstage ui --codex`. На macOS с ChatGPT Desktop 26.1209.41427 и встроенным CLI 0.177.4 откройте «Меню Codex» в карточке плана. Можно обсудить план и запустить доступный этап в одном чате или вести отдельный чат для каждого этапа.
+**Пилот Codex Desktop в 0.13.0.** [Установите PlanStage](#сборка-и-установка) в доверенную рабочую копию и выполните `./node_modules/.bin/planstage ui --codex`. На macOS с ChatGPT Desktop 26.1209.41427 и встроенным CLI 0.177.4 откройте «Меню Codex» в карточке плана. Можно обсудить план и запустить доступный этап в одном чате или вести отдельный чат для каждого этапа.
 
 **Даже при обсуждении возможен полный доступ к файлам вне проекта и к сети.** Действуют права Desktop на момент обработки сообщения. PlanStage их не проверяет и не меняет. Перед каждой отправкой, включая продолжение, сверьте исполнителя, назначение и весь текст, затем явно примите текущие права. При несовместимой установке можно скопировать обсуждение после проверки доступа. Для отключения перезапустите UI без `--codex`. Переданные задания останавливайте в Desktop. Восстановление описано в `docs/codex-desktop.ru.md` в исходниках этой сборки.
 
 - **Обзор.** На первом экране выберите планы в работе, просроченные пересмотры, блокировки или ожидающие приёмки. Счётчики отражают статусы в документах. В последнюю выборку входят планы на проверке и активные планы, где все рабочие этапы отмечены поставленными.
 - **Планы.** Найдите план по названию или ID. В карточке отдельно показаны подтверждённая поставка по графу, базовый допуск и итоговая приёмка. После создания плана открывается его карточка.
-- **Моя работа.** В шапке виден сохранённый для этой рабочей копии ID или единственный настроенный исполнитель. При необходимости выберите или введите ID. Он общий для назначений, карточек и Codex. В режиме declared личность заявляет пользователь, в verified её определяет только доверенный источник. Подсказки v2 показаны отдельно. Просмотр не меняет назначения. Без реестра остаётся локальное чтение. Для этих трёх экранов доступен переключатель RU/EN.
+- **Моя работа.** Для назначений, карточек и Codex используется сохранённый ID или стабильный ID рабочей копии Git вида `wt-…`. Его можно сменить в шапке. После удаления и повторного создания связанной рабочей копии Git у неё будет новый ID и отдельный журнал операций. ID обозначает участника, личность и права проверяют внешние системы. Подсказки v2 показаны отдельно. Просмотр не меняет назначения.
 - **Конструктор.** Задайте этапы, зависимости, пути и проверки. Выберите этап на графе, чтобы изменить его. Вкладка YAML показывает настройки плана. Нажмите «Просмотреть» и сверьте текст и список файлов перед созданием.
 - **Каталог.** Выберите готовый набор настроек. В конструкторе можно сохранить свой набор для следующих планов.
 - **Миграция.** Посмотрите, какие изменения нужны проекту. Диагностика не меняет файлы.
@@ -46,7 +46,7 @@
 В терминале тот же план можно собрать через `planstage create --interactive`. Команда `planstage catalog --json` покажет доступные схемы и наборы. В [примере с готовым input.json](https://github.com/Krivega/planstage/blob/main/docs/migration.md#builder-example) показаны просмотр и создание плана. Для автоматизации используйте `planstage builder preview --json < input.json` или `api.builder.preview(input)`.
 Подтверждайте создание только при `READY` и `canCreate: true`.
 
-**Для записи v4** подключите реестр и [перейдите на протокол 2](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-protocol-2). Начните с `planstage migration-report --json`. Обновление реестра сохраняет правила существующих планов v2 и v3. Переносите их отдельно.
+**В новом Git-проекте** выполните `planstage init --non-interactive --json`. Команда подключит реестр формата 3, общий для связанных рабочих копий. Обычный `planstage create --name Clock --slug clock --issue TASK-1 --json` создаст черновик v4 и вернёт поля `actor` и `operationId`. Для создания нужен первый коммит на именованной ветке.
 
 ## Этапы и состояние плана
 
@@ -72,11 +72,11 @@
 
 Все профили используют настройки `version: 2`. Планы сохраняют стратегию в формате v2 или в управляемых планах v3 и v4. Если конфигурация или планы старого формата, сначала проверьте [перенос через migrate-delivery](https://github.com/Krivega/planstage/blob/main/docs/migration.md#catalog-migration) на копии. Сохраните прежний пакет и историю для возврата.
 
-**[Для enterprise и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#enterprise)** задавайте стратегию явно. Для стандартного проекта GitLab в v2 используйте `--delivery mr --target next`, в v3 — `--composition '{"strategy":{"delivery":"mr","target":"next"}}'`.
+**[Для enterprise и его наследников](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md#enterprise)** задавайте стратегию явно. Для стандартного проекта GitLab в v2 используйте `--delivery mr --target next`, в v4 — `--composition '{"strategy":{"delivery":"mr","target":"next"}}'`.
 
 ### Переносимые схемы
 
-Пример ниже относится к проекту v2 без подключения к реестру.
+Пример ниже создаёт управляемый план v4.
 
 **[Сначала MR с планом, затем отдельный MR на каждый этап в main](https://github.com/Krivega/planstage/blob/main/docs/reviewed-plan.ru.md)**.
 Если каждую часть можно выпускать отдельно, выберите GitLab и main при настройке проекта.
@@ -86,8 +86,8 @@
 В одном проекте можно одновременно отправлять небольшие изменения коммитами в main,
 принимать отдельные MR в ветку эпика и собирать в другом эпике серию коммитов.
 По умолчанию `create` записывает в план способ из `workflow.delivery` (commit, mr, pr или manual) и ветку из `git.target`.
-Для выбора через `--delivery` перечислите в `planDelivery.allowed` все разрешённые варианты, включая способ по умолчанию.
-Флаг `--epic-merge none|git|mr` задаёт условие закрытия эпика.
+Для выбора через `composition.strategy.delivery` перечислите в `planDelivery.allowed` все разрешённые варианты, включая способ по умолчанию.
+Поле `epicMerge` со значением `none`, `git` или `mr` задаёт условие закрытия эпика.
 
 [Настройка способов поставки](https://github.com/Krivega/planstage/blob/main/docs/plan-delivery.ru.md) · [Три запускаемых примера](https://github.com/Krivega/planstage/blob/main/examples/delivery/README.md)
 
@@ -99,10 +99,10 @@
 
 **Несовместимое изменение при переходе с 0.6.1.** Команды `update` и `agent update` отклоняют манифесты 0.6.1. До смены версии [создайте управляемые файлы и манифесты заново](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Планы v2 можно оставить в прежнем формате.
 
-Установите PlanStage в корне Git-проекта и проверьте версию перед запуском примеров.
+Чтобы установить PlanStage 0.13.0 из npm, выполните команды в корне Git-проекта.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@latest
+npm install --ignore-scripts --save-dev --save-exact planstage@0.13.0
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -110,9 +110,9 @@ PF="$PWD/node_modules/.bin/planstage"
 Ссылки на руководства и примеры ведут в ветку main. Для пробной сборки используйте
 документацию из той же копии исходников, из которой получен архив.
 
-Примеры ниже показывают создание, правку и завершение локального плана v2 без реестра. [До подключения](https://github.com/Krivega/planstage/blob/main/docs/coordination.md#до-подключения) обновите команды записи даже для v2.
+**Несовместимый переход.** В API вызывайте `await initProject(root, options)`. Команды `enroll`, `upgrade-registry` и параметр `authority` удалены. Со старыми реестрами доступны чтение документов и диагностика. Для записи сохраните исходный клиент и реестр. Прежняя установка v2 без реестра остаётся локальной. [Порядок перехода](https://github.com/Krivega/planstage/blob/main/docs/migration.md#registry-format-3).
 
-Для v3 и v4 после `init` настройте [реестр и назначения](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) и [завершение через реестр](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md#завершение-через-реестр).
+Для нового клона с планами проверьте общий источник. Отдельный старт с черновиками без результатов требует просмотра `init --independent --dry-run --json` и подтверждения через `init --independent --revision SHA256`. [Назначения и восстановление](https://github.com/Krivega/planstage/blob/main/docs/coordination.md) · [Завершение через реестр](https://github.com/Krivega/planstage/blob/main/docs/acceptance.md#завершение-через-реестр).
 
 ### Установка из архива
 
@@ -123,7 +123,7 @@ PF="$PWD/node_modules/.bin/planstage"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.12.1.tgz"
+ARCHIVE="$PWD/planstage-0.13.0.tgz"
 ```
 
 Если архив получен от поставщика, сверьте SHA-256 с его контрольной суммой. Установите инструмент в отдельный
@@ -138,11 +138,11 @@ PF="$TOOLS/node_modules/.bin/planstage"
 ```
 
 Для постоянной установки в Node-проекте скопируйте проверенный архив в
-`vendor/planstage-0.12.1.tgz`. Из корня проекта установите его по относительному пути,
+`vendor/planstage-0.13.0.tgz`. Из корня проекта установите его по относительному пути,
 чтобы зависимость работала и в другой копии проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.12.1.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.13.0.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
@@ -172,8 +172,9 @@ init_planstage --revision "$(printf '%s' "$preview" | revision_of)"
 "$PF" list --search timer
 create_timer() { "$PF" create --name "Пауза таймера" --slug timer --issue DEMO-1 --base main "$@"; }
 create_timer --dry-run
-create_timer
-"$PF" status timer
+created=$(create_timer --json)
+ID=$(printf '%s' "$created" | node -pe 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).id')
+"$PF" status "$ID"
 ```
 
 Появятся конфигурация и манифест в .planstage, файл плана и его строка в docs/plans/active/README.md.
@@ -185,8 +186,8 @@ Markdown или передать тело раздела через stdin. Сн�
 goal=$("$PF" read timer goal --json)
 printf '%s\n' "$goal"
 rev=$(printf '%s' "$goal" | revision_of)
-printf '%s\n' 'Игрок может остановить часы.' | "$PF" write timer goal --file - --revision "$rev" --dry-run
-printf '%s\n' 'Игрок может остановить часы.' | "$PF" write timer goal --file - --revision "$rev"
+printf '%s\n' 'Игрок может остановить часы.' | "$PF" write "$ID" goal --file - --revision "$rev" --dry-run
+printf '%s\n' 'Игрок может остановить часы.' | "$PF" write "$ID" goal --file - --revision "$rev"
 ```
 
 Редакция относится ко всему документу. После конфликта заново прочитайте его и совместите
@@ -213,7 +214,9 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
 "$PF" check --all
 "$PF" roadmap timer
 "$PF" stage timer ST-01
-"$PF" next timer --json
+rev=$("$PF" read "$ID" stages --json | revision_of)
+"$PF" publish-basis "$ID" --revision "$rev" --json
+"$PF" next "$ID" --verified --json
 "$PF" --help
 ```
 
@@ -223,9 +226,9 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
 
 ![В режиме self исполнитель берёт этап через claim. В coordinator координатор вызывает assign. В planned только заранее указанный владелец может выполнить claim.](assets/planstage-assignments.ru.svg)
 
-Например, в режиме `coordinator` назначить этап можно командой `planstage assign ID --stage ST-01 --actor alice --to bob --operation-id assign-1`. Подставьте полный ID плана и используйте уникальный ID для каждой новой операции.
+Например, в режиме `coordinator` назначить этап можно командой `planstage assign ID --stage ST-01 --to bob`. Подставьте полный ID плана. Адресат `--to` обязателен.
 
-Если после публикации новой редакции назначение устарело, в режиме `coordinator` его можно обновить без освобождения этапа. Повторите `assign` для того же исполнителя с новым `--operation-id` и текущим `--assignment-version N` из `planstage assignments ID --json`.
+Если после публикации новой редакции назначение устарело, в режиме `coordinator` его можно обновить без освобождения этапа. Повторите `assign` для того же исполнителя с текущим `--assignment-version N` из `planstage assignments ID --json`.
 
 ## Параллельная работа
 
@@ -271,7 +274,7 @@ printf '%s\n' 'Игрок может остановить часы.' | "$PF" wri
 
 ## Продолжение работы
 
-**Свободный выбор в v4.** После публикации плана используйте один и тот же `--actor` в `next --verified`, `context` и `claim`. В API вызовите `await api.next(id, {actor: "alice"})` для выбора и `api.managed.claim` для назначения. В режиме `planned` взять этап может только указанный владелец, а в режиме `coordinator` дождитесь назначения через `assign`.
+**Свободный выбор в v4.** После публикации плана сохраняйте одного исполнителя в `next --verified`, `context` и `claim`. В API вызовите `await api.next(id)` для выбора и `api.managed.claim` для назначения. В режиме `planned` взять этап может только указанный владелец, а в режиме `coordinator` дождитесь назначения через `assign`.
 
 ![Пример v4 в режиме self. Исполнитель проверяет доступность через next, получает контекст и закрепляет этап через claim. В режиме coordinator назначение выполняет координатор.](assets/planstage-resume.ru.svg)
 
@@ -316,7 +319,7 @@ planstage verify-change ID --file proof.json --json
 
 ![Для v3 и v4 подтвердите актуальность опубликованной редакции и освободите назначения. Проверьте приёмку и список файлов, подтвердите закрытие и получите протокол.](assets/planstage-acceptance.ru.svg)
 
-**В проекте с реестром.** Для планов v3 и v4 проверьте, что опубликована текущая редакция и нет активных назначений. Для всех зарегистрированных планов передайте `--actor` в оба вызова `complete`. Во втором вызове укажите `--digest` со значением `previewDigest` и новый `--operation-id`. [Порядок завершения и восстановления](https://github.com/Krivega/planstage/blob/main/skills/complete/SKILL.md).
+**В проекте с реестром.** Переведите свой этап через `In progress` и `Review`, зарегистрируйте результат с доказательствами, освободите назначение, обновите CHECK и опубликуйте текущую редакцию со свежими доказательствами. Затем выполните `acceptance`, просмотр `complete --dry-run` и применение с `--digest` из `previewDigest`. Сверьте `receipt`. При потере ответа найдите исходные ID через `planstage operations --json` и повторите исходную команду с `--operation-id OP --actor ACTOR`. [Порядок завершения и восстановления](https://github.com/Krivega/planstage/blob/main/skills/complete/SKILL.md).
 
 **Завершение локального плана v2 без реестра**
 

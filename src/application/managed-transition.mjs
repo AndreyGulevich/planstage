@@ -1,49 +1,81 @@
 import {delivered} from "../core/lifecycle.js";
-import {acceptanceSnapshot} from "./acceptance.js";
-import {permission, success, blocked, unknown, pending} from "./enroll.mjs";
-import {deliverySnapshot} from "./evidence.js";
+import {acceptanceSnapshot,bindChecks} from "./acceptance.js";
+import {blocked, unknown, pending} from "./enroll.mjs";
+import {deliverySnapshot,stageChange} from "./evidence.js";
+import {checkEvidence} from "./check-evidence.js";
+import {reference} from "./readiness.mjs";
+import {activePath} from "./enterprise-proof.mjs";
+import {inspectPlan} from "../validation/plan.mjs";
+import {contractProject} from "../validation/contracts.mjs";
+import {Blocked} from "../providers/gitlab.mjs";
 
-export async function checkTransition(env,input,model,action,revision) {
+function planChange(env,doc,final) {
+  if (!doc || !env.provider?.capture) return;
+  const storage=env.storage.forDocument?.(doc.text)??env.storage;
+  if (storage.portable) return;
+  const project=contractProject(env.root);
+  const info=inspectPlan({plan:doc.text,mode:"draft",checkContracts:true},storage);
+  let ref;
+  try { ref=reference(info.planning,"plan",storage.branch.replaceAll("{slug}",doc.slug),project); }
+  catch (error) { if (error instanceof Blocked) throw error; return; }
+  const {strategy}=info;
+  return {project,type:"gitlab",capture:{target:strategy.epic??strategy.target,strategy,refs:[ref],
+    planPath:activePath(doc.path),removals:[],final}};
+}
+
+function requirements(env,input,model,action,revision,resultSha,snapshot,doc) {
   const {review,acceptance}=model.composition;
   const checks=[];
+  function add(kind,stage,sha,remote) {
+    const request={project:env.project,plan:input.plan,kind,revision,...(stage && {stage}),...(sha && {resultSha:sha})};
+    checks.push({request,independent:kind.startsWith("review") && review.independent,...(remote && {remote})});
+  }
+  if (action==="publish" && review.plan==="required") add("reviewPlan",undefined,undefined,planChange(env,doc,!!snapshot));
+  if (action==="register" && review.stage==="required")
+    add("reviewStage",input.stage,resultSha,snapshot && stageChange(snapshot,snapshot.report.steps.find(s=>s.id===input.stage)));
   if (action==="complete") {
-    for (const kind of ["automated","manual"])
-      if (acceptance[kind]==="required") checks.push(["acceptor",kind,false]);
-  } else {
-    const plan=action==="publish";
-    if (review[plan?"plan":"stage"]==="required")
-      checks.push(["reviewer",plan?"reviewPlan":"reviewStage",review.independent]);
+    if (acceptance.automated==="required") {
+      if (snapshot && model.strategy.delivery!=="manual") {
+        for (const step of snapshot.report.steps)
+          add("automated",step.id,step.evidence[0].input,stageChange(snapshot,step));
+      } else add("automated");
+    }
+    if (acceptance.manual==="required") add("manual");
   }
-  let decision=success({});
-  for (const [role,name,independent] of checks) {
-    const out=await permission(env,input,role,name,revision,{actor:undefined,independent});
-    if (out.status==="BLOCKED") return out;
-    if (out.status!=="READY") decision=out;
-  }
-  return decision;
+  return checks;
+}
+
+export async function checkTransition(env,...args) {
+  try { return await checkEvidence(env,requirements(env,...args)); }
+  catch (error) { return error instanceof Blocked ? blocked("CHECK_MISMATCH") : unknown("CHECK_UNAVAILABLE"); }
 }
 
 // Проверяем будущие байты той же функцией, которая проверяет опубликованный результат.
-export async function verifiedResult(env,input,doc,model,stages,existing) {
+export async function verifiedResult(env,input,doc,model,stages,existing,checks=[]) {
   const snapshot=existing??await deliverySnapshot(env.storage,env.settings,env.provider,doc,input.evidence,()=>doc.text);
   for (const stage of stages) {
     const step=snapshot.report.steps.find(s=>s.id===stage.id);
     if (!step || step.status!=="READY")
       return {status:step?.status??"UNKNOWN",reasons:["UNVERIFIED_DELIVERY"]};
     const sha=step.evidence[0]?.input;
-    const review=await checkTransition(env,{...input,stage:stage.id},model,"register",sha??doc.revision);
-    if (review.status!=="READY") return review;
-    if (step.evidence.some(e=>e.input!==sha)) return blocked("RESULT_CHANGED");
+    if (!sha || step.evidence.some(e=>e.input!==sha)) return blocked("RESULT_CHANGED");
+    checks.push(...requirements(env,{...input,stage:stage.id},model,"register",doc.revision,
+      model.strategy.delivery==="manual"?undefined:sha,snapshot));
   }
+  const result=await checkEvidence(env,checks);
   snapshot.guard();
-  return {...success({}),guard:snapshot.guard};
+  return {...result,guard:snapshot.guard};
 }
 
-export async function reviewBasis(env,input,doc,plan,snapshot) {
-  const review=await checkTransition(env,input,plan,"publish",doc.revision);
-  if (review.status!=="READY" || plan.composition.review.stage!=="required") return review;
+export async function reviewBasis(env,input,doc,plan,snapshot,publish=false) {
+  let checks;
+  try { checks=requirements(env,input,plan,"publish",doc.revision,undefined,snapshot,doc); }
+  catch (error) { return error instanceof Blocked ? blocked("CHECK_MISMATCH") : unknown("CHECK_UNAVAILABLE"); }
+  if (snapshot) checks.push(...requirements(env,input,plan,"complete",doc.revision,undefined,snapshot));
   const results=plan.stages.filter(s=>!["Group","Retired"].includes(s.status) && delivered(s.status,plan.strategy.delivery));
-  return results.length?verifiedResult(env,input,doc,plan,results,snapshot):review;
+  if (results.length && (plan.composition.review.stage==="required" || publish))
+    return verifiedResult(env,input,doc,plan,results,snapshot,checks);
+  return checkEvidence(env,checks);
 }
 
 export async function managedAcceptance(env,doc,plan,evidence) {
@@ -56,12 +88,12 @@ export async function managedAcceptance(env,doc,plan,evidence) {
     return {...report,...unknown("BASIS_REQUIRED")};
   if (pending(state,doc.id) || state.assignments.some(a=>a.plan===doc.id))
     return {...report,...blocked("ACTIVE_ASSIGNMENTS")};
-  const input={plan:doc.id,evidence};
-  const review=await reviewBasis(env,input,doc,plan,snapshot);
-  if (review.status!=="READY") return {...report,...review};
-  const approval=await checkTransition(env,input,plan,"complete",doc.revision);
+  const checks=await reviewBasis(env,{plan:doc.id,evidence},doc,plan,snapshot);
+  if (checks.status!=="READY") return {...report,...checks};
+  bindChecks(snapshot,checks.digest);
   if ((await env.registry.read(env.project)).digest!==snap.digest) return {...report,...unknown("STALE_SNAPSHOT")};
   env.guard();
   snapshot.guard();
-  return {...report,...approval};
+  if (env.api.locate(doc.id).revision!==doc.revision) return {...report,...unknown("INPUT_CHANGED")};
+  return report;
 }

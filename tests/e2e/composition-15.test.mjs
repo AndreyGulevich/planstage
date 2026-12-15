@@ -4,15 +4,15 @@ import {checkTransition} from "../../dist/application/managed-transition.mjs";
 test("Поставка и завершение без обходов",async()=>{
   for (const delivery of ["commit","manual","mr","pr"]) {
     const plan={id:"P",composition:{review:{stage:"required",independent:true},acceptance:{manual:"required",automated:"required"}},strategy:{delivery}};
-    const env={project:"p",binding:{mode:"declared"}};
+    const env={project:"p"};
     const request={plan:"P",actor:"alice",stage:"ST-01"};
     const check=()=>checkTransition(env,request,plan,"register","sha");
     assert.equal((await check()).status,"UNKNOWN");
-    env.authority={verify:async r=>({...r,actor:"bob",authors:["alice"],decision:"READY"})};
+    env.verifyChecks=async r=>[{...r,source:"ci",version:"1",reviewer:"bob",authors:["alice"],result:"passed"}];
     assert.equal((await check()).status,"READY");
-    env.authority={verify:async r=>({...r,actor:"bob",authors:["alice"],revision:"stale",decision:"READY"})};
+    env.verifyChecks=async r=>[{...r,source:"ci",version:"1",reviewer:"bob",authors:["alice"],revision:"stale",result:"passed"}];
     assert.equal((await check()).status,"BLOCKED");
-    env.authority={verify:async r=>({...r,actor:"bob",decision:r.action==="manual"?"BLOCKED":"READY"})};
+    env.verifyChecks=async r=>[{...r,source:"ci",version:"1",result:r.kind==="manual"?"failed":"passed"}];
     assert.equal((await checkTransition(env,request,plan,"complete","revision")).status,"BLOCKED");
   }
 });
@@ -20,7 +20,8 @@ test("Поставка и завершение без обходов",async()=>{
 import {execFileSync} from "node:child_process";
 import {writeFileSync,readFileSync,unlinkSync,existsSync} from "node:fs";
 import {join} from "node:path";
-import {setup,connect,draft,request,ready} from "../helpers/managed.mjs";
+import {coordination} from "../helpers/coordination.mjs";
+import {draft,request,ready} from "../helpers/managed.mjs";
 import {sections} from "../helpers/sections.mjs";
 import {MemoryRegistry} from "../helpers/registry.mjs";
 import {revision} from "../../dist/index.js";
@@ -28,12 +29,14 @@ import {revision} from "../../dist/index.js";
 test("Регистрация коммита, независимое ревью и приёмка по SHA текущего документа",async()=>{
   let reviewer="alice",manual="BLOCKED";
   const registry=new MemoryRegistry();
-  const authority={async verify(req) {
-    return {...req,actor:req.role==="reviewer"?reviewer:"joe",authors:["alice"],
-      decision:req.action==="manual"?manual:"READY"};
+  let version="1",revokeAfter=Infinity;
+  const hooks={async verifyChecks(req) {
+    if (req.kind==="manual" && manual==="UNKNOWN") throw Error("offline");
+    if (req.kind==="manual" && --revokeAfter===0) manual="BLOCKED";
+    return [{...req,source:"ci",version,reviewer,authors:["alice"],
+      result:req.kind==="manual" && manual==="BLOCKED"?"revoked":"passed"}];
   }};
-  const {m,api,root,git}=setup({registry,authority});
-  await connect(m);
+  const {m,api,root,git}=await coordination({registry,hooks});
   const feature=sections(1);
   const {limits,evidence:notes,traceability,...standard}=sections(1);
   const bugfix={...standard,reproduction:"Открыть",cause:"Ошибка",regression:"Повтор"};
@@ -41,7 +44,7 @@ test("Регистрация коммита, независимое ревью �
   for (const [slug,initial,schema,type] of [["clock",feature,"strict","feature"],["fix",bugfix,"standard","bugfix"]]) {
     const file=slug+".mjs";
     const doc=await draft(m,{slug,sections:initial,stageFiles:{"ST-01":[file]},
-      composition:{schema,type,review:{stage:"required",independent:true},acceptance:{manual:"required"}}});
+      composition:{schema,type,review:{stage:"required",independent:true},acceptance:{manual:"required",automated:"required"}}});
     plans.push({doc,initial,file});
   }
   for (const {doc,initial,file} of plans) {
@@ -108,10 +111,42 @@ test("Регистрация коммита, независимое ревью �
     const preview=ready(await m.complete(close(current)));
     assert.match(preview.previewDigest,/^[a-f0-9]{64}$/);
     const apply=close(current,{dryRun:false,previewDigest:preview.previewDigest});
+    const index=git("ls-files","--stage");
+    version="2";
+    assert.equal((await m.complete(apply)).status,"BLOCKED");
+    assert.notEqual(ready(await m.complete(close(current))).previewDigest,preview.previewDigest);
+    version="1";
+    revokeAfter=2;
+    assert.equal((await m.complete(apply)).status,"BLOCKED");
+    assert.equal(revokeAfter,0);
+    assert.equal(api.locate(plan).revision,current);
+    assert.equal((await registry.read("repo")).operations[apply.operationId],undefined);
+    assert.equal(git("ls-files","--stage"),index);
+    assert.equal(existsSync(join(root,preview.files.at(-1))),false);
     manual="BLOCKED";
     assert.equal((await m.complete(apply)).status,"BLOCKED");
     assert.notEqual((await api.complete(plan,apply)).status,"READY");
     assert.equal(api.locate(plan).status,"active");
+    manual="READY";
+    const originalApply=registry.apply.bind(registry);
+    const failure=file==="fix.mjs"?"UNKNOWN":"BLOCKED";
+    registry.apply=async op=>{
+      const response=await originalApply(op);
+      if (op.kind==="open") manual=failure;
+      return response;
+    };
+    const delayed=close(current,{dryRun:false,previewDigest:preview.previewDigest});
+    const denied=await m.complete(delayed);
+    assert.equal(denied.status,failure);
+    assert.equal(denied.applied,false);
+    assert.deepEqual(denied.reasons,[failure==="BLOCKED"?"CHECK_DENIED":"CHECK_EVIDENCE_REQUIRED"]);
+    assert.deepEqual(await m.complete(delayed),denied);
+    assert.deepEqual((await registry.read("repo")).operations[delayed.operationId],denied);
+    assert.equal((await m.operations()).operations.find(o=>o.operationId===delayed.operationId).state,"finished");
+    assert.equal(api.locate(plan).revision,current);
+    assert.equal(existsSync(join(root,preview.files.at(-1))),false);
+    assert.equal((await registry.read("repo")).state.open[delayed.operationId],undefined);
+    registry.apply=originalApply;
     manual="READY";
     if (file==="fix.mjs") {
       const save=registry.apply.bind(registry);
@@ -131,12 +166,21 @@ test("Регистрация коммита, независимое ревью �
       assert.equal(existsSync(receipt),false);
       assert.ok((await registry.read("repo")).state.open[apply.operationId]);
       git("update-ref","refs/heads/main",input);
+      manual="BLOCKED";
+      assert.equal((await m.recover(recovery)).status,"BLOCKED");
+      assert.equal(existsSync(receipt),false);
+      manual="READY";
+      version="3";
+      assert.equal((await m.recover(recovery)).status,"BLOCKED");
+      assert.equal(existsSync(receipt),false);
+      version="1";
       ready(await m.recover(recovery));
       assert.ok(existsSync(receipt));
     }
     const completed=ready(await m.complete(apply));
     assert.equal(api.locate(plan).status,"completed");
     assert.equal(api.receipt(plan).receipt.previewDigest,preview.previewDigest);
+    assert.equal(api.receipt(plan).receipt.facts.find(f=>f.role==="checks").digest,completed.checksDigest);
     assert.deepEqual(await m.complete(apply),completed);
   }
 });

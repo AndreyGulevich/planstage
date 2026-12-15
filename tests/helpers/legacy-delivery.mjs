@@ -2,8 +2,16 @@ import { realpathSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { revision } from "../../dist/markdown/entities.mjs";
 import { planTitles } from "../../dist/markdown/sections.mjs";
 import { render } from "../../dist/markdown/render.js";
+
+export function legacyManifest({write,read},version="0.3.2") {
+  const templates=["docs","sdk"].map(scope=>scope+"/plans/active/_feature-template.md");
+  write(".planstage/manifest.json",JSON.stringify({
+    format:1,version,hashes:Object.fromEntries(templates.map(path=>[path,revision(read(path))]))
+  },null,2)+"\n");
+}
 
 export function legacy(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "delivery-test-")));
@@ -11,7 +19,14 @@ export function legacy(t) {
   const git = (...args) => execFileSync("git", args, {cwd:root, encoding:"utf8"}).trim();
   const plumbing = (args, input, env = {}) =>
     execFileSync("git", args, {cwd:root, input, encoding:"utf8", env:{...process.env,...env}}).trim();
-  const blob = body => plumbing(["hash-object","-w","--stdin"],body);
+  const blob = body => {
+    if (!Buffer.isBuffer(body)) return plumbing(["hash-object","-w","--stdin"],body);
+    // Большие двоичные объекты могут заблокировать синхронный stdin Git.
+    const file=join(root,".git","fixture-blob");
+    writeFileSync(file,body,{flag:"wx"});
+    try { return git("hash-object","-w","--no-filters",file); }
+    finally { rmSync(file); }
+  };
   const commitTree = (tree,parent) => git("commit-tree",tree,"-p",parent,"-m","synthetic snapshot");
   const saveLinks = links => {
     for (const [path,target] of Object.entries(links))

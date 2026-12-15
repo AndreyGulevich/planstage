@@ -1,10 +1,13 @@
+import { runOperation } from "./operations.mjs";
+import { actorContext, actorEnvironment } from "./actor.mjs";
+import { installation, refusal } from "./installation.js";
 import { creationRestriction } from "./document.js";
 import { strategyKeys } from "../core/strategy.js";
 import { normalizePaths } from "../core/admission.js";
 import { captureChanges, lockedAsync } from "../storage/managed-files.js";
 import { position } from "../storage/transactions.mjs";
 import { readBinding } from "../storage/git-registry.js";
-import { environment, hash, permission, mutate, success, blocked, unknown } from "./enroll.mjs";
+import { checkCreateHead, externalRefusal, environment, hash, mutate, success, blocked, unknown } from "./enroll.mjs";
 import { listSchemas, validId, record } from "../schemas/registry.js";
 import { resolveType } from "../schemas/types.js";
 import { loadSchema } from "../schemas/registry.js";
@@ -47,6 +50,48 @@ function presets(snap, settings) {
   }
   return [...items.values()];
 }
+export function misplacedStrategy(input) {
+  const misplaced = strategyKeys.find(key => Object.hasOwn(input, key));
+  if (misplaced) return { ...blocked("INVALID_FIELD"), field: misplaced,
+    message: "Укажите " + misplaced + " в composition.strategy." };
+}
+
+// Наличие клиента означает только возможность получить факты. Проверка
+// конкретной редакции или SHA остаётся обязательной на соответствующем шаге.
+export function checkWarnings(base, {parsed, profile}) {
+  return missingChecks(base,parsed.plan.composition,profile.family === "enterprise");
+}
+
+function missingChecks({verifyChecks, provider, settings}, composition, enterprise) {
+  if (verifyChecks) return [];
+  const defaults = settings.composition?.defaults;
+  const review = {...defaults?.review, ...composition.review};
+  const acceptance = {...defaults?.acceptance, ...composition.acceptance};
+  const delivery = composition.strategy?.delivery ?? defaults?.strategy?.delivery ?? settings.workflow?.delivery ?? "mr";
+  const remote = typeof provider?.inspect === "function" &&
+    ((delivery === "mr" && provider.type === "gitlab") ||
+     (delivery === "pr" && provider.type === "github"));
+  const approval = enterprise && provider?.type === "gitlab" &&
+    typeof provider.capture === "function";
+  return [
+    ["reviewPlan", review.plan, approval && !review.independent],
+    ["reviewStage", review.stage, remote && !review.independent],
+    ["automated", acceptance.automated, remote],
+    ["manual", acceptance.manual, false],
+  ].filter(([, requirement, available]) => requirement === "required" && !available)
+    .map(([kind]) => ({kind, reason:"CHECK_EVIDENCE_REQUIRED"}));
+}
+
+function registryAction(state) {
+  switch (state.kind) {
+    case "connected": return "Реестр подключён. Для новых планов используется v4.";
+    case "legacy": return "Используйте прежнюю версию PlanStage с исходным реестром.";
+    case "uncertain": return "Проверьте манифест, привязку и доступность исходного реестра.";
+    case "local-v2": return "Продолжайте локальную работу с v2. Автоматический перенос в v4 недоступен.";
+    default: return "В Git без планов выполните init. Для клона с планами подключите общий источник через API. Для черновиков v3/v4 без результатов возможен отдельный старт после init --independent --dry-run.";
+  }
+}
+
 export function buildInput(input, snap, settings) {
   const { name, slug, issue, scope, base, sections, stageFiles } = input;
   const { preset, ...fields } = input.composition ?? {};
@@ -69,12 +114,13 @@ export function buildInput(input, snap, settings) {
     composition: { ...composition, schemaVersion: 4 },
   };
 }
-async function prepare(base, env, snap, input, lock, preview) {
+async function prepare(base, env, snap, input, lock, preview, selected) {
+  const missingHead = checkCreateHead(base.root);
+  if (missingHead) return missingHead;
   if (!input.name?.trim() || !input.issue?.trim() || !input.slug?.trim())
     return { ...blocked("INVALID_INPUT"), message: "Укажите название, задачу и короткое имя." };
-  const misplaced = strategyKeys.find(key => Object.hasOwn(input, key));
-  if (misplaced) return { ...blocked("INVALID_FIELD"), field: misplaced,
-    message: "Укажите " + misplaced + " в composition.strategy." };
+  const invalid = misplacedStrategy(input);
+  if (invalid) return invalid;
   for (const [prefix, value] of [["", input], ["composition.", input.composition]]) {
     if (value?.schemaVersion !== undefined && value.schemaVersion !== 4)
       return { ...blocked("V4_REQUIRED"), field: prefix + "schemaVersion" };
@@ -98,9 +144,11 @@ async function prepare(base, env, snap, input, lock, preview) {
   }
   if (snap && (snap.state.tracked.includes(id) || snap.state.legacy[id] || snap.state.migrated.includes(id)))
     return blocked("DUPLICATE_ID");
+  const warnings = checkWarnings(base,resolved);
   const digest = hash([
     options,
-    input.actor,
+    warnings,
+    selected.actorDigest,
     base.settings,
     base.trusted,
     snap?.digest,
@@ -109,11 +157,7 @@ async function prepare(base, env, snap, input, lock, preview) {
     change.dirs,
   ]);
   const restriction = creationRestriction(resolved);
-  const decision = restriction ? blocked(restriction) : !env
-    ? blocked("ENROLL_REQUIRED")
-    : snap.protocol !== 2
-      ? blocked("UPGRADE_REQUIRED")
-      : await permission(env, { actor: input.actor, plan: id }, "coordinator", "create", localRevision);
+  const decision = restriction ? blocked(restriction) : env ? success({}) : blocked("INIT_REQUIRED");
   base.check();
   if (
     preview &&
@@ -121,11 +165,13 @@ async function prepare(base, env, snap, input, lock, preview) {
     (snap.state.phase !== "active" || (await env.registry.read(env.project)).digest !== snap.digest)
   )
     return unknown("STALE_SNAPSHOT");
+  selected.guardActor();
   if (preview)
     return success({
       id,
       path,
       text,
+      warnings,
       digest,
       files: change.files,
       canCreate: decision.status === "READY",
@@ -143,19 +189,18 @@ async function prepare(base, env, snap, input, lock, preview) {
     localRevision,
     exclusive: true,
     effect: { track: true },
-    result: { id, path, slug: options.slug },
+    result: { id, path, slug: options.slug, warnings },
   };
 }
-async function save(base, input, preview) {
-  const env = environment(base);
+async function save(base, input, preview, selected) {
+  const env = actorEnvironment(environment(base), selected);
   const { key, composition: c } = input;
   if (!validId(key) || !record(c)) return blocked("INVALID_PRESET");
   return mutate(
     env,
     "savePreset",
-    preview ? { ...input, operationId: "preview-" + hash(input), dryRun: true } : input,
+    preview ? { ...input, dryRun: true } : input,
     async (snap) => {
-      if (snap.protocol !== 2) return blocked("UPGRADE_REQUIRED");
       if (
         presets(snap, base.settings).some((p) => p.key === key) ||
         Object.hasOwn(base.settings.composition?.presets ?? {}, key)
@@ -180,9 +225,8 @@ async function save(base, input, preview) {
           acceptance,
         },
       };
-      const digest = hash([snap.digest, base.settings, base.trusted, input.actor, preset]);
-      const allowed = await permission(env, { actor: input.actor }, "coordinator", "savePreset", digest);
-      if (allowed.status !== "READY") return allowed;
+      const digest = hash([snap.digest, base.settings, base.trusted, selected.actorDigest, preset]);
+      selected.guardActor();
       if (!preview && digest !== input.digest) return blocked("STALE_PREVIEW");
       (snap.state.builderPresets ??= {})[key] = preset;
       return success({ digest, preset });
@@ -193,29 +237,46 @@ export function builder(base) {
   const { root, settings, storage } = base;
   const connection = () => (readBinding(root) ? environment(base) : null);
   const safe = (fn) => async (input) => {
+    let actor;
+    const result = decision => ({...decision,...(actor && {actor})});
     try {
-      return await fn(structuredClone(input));
+      const state = installation(root,base.adapter);
+      const denied = refusal(state) ?? (state.binding?.external && await externalRefusal(environment(base)));
+      if (denied) return denied;
+      const selected = actorContext(base,input.actor);
+      actor = selected.actor;
+      return result(await fn({...structuredClone(input),actor},selected));
     } catch (e) {
+      if (e.message === "ACTOR_REQUIRED") return blocked(e.message);
+      if (["ACTOR_SELECTION_INVALID","ACTOR_CHANGED"].includes(e.message))
+        return result(unknown(e.message));
       if (e.field === "planDelivery")
-        return {
+        return result({
           ...blocked("INVALID_FIELD"),
           field: e.field,
           message: "Проверьте разрешённые способы поставки. Для enterprise требуется коммит или MR.",
-        };
-      if (e.message === "UNKNOWN_PRESET") return blocked(e.message);
+        });
+      if (e.message === "UNKNOWN_PRESET") return result(blocked(e.message));
       if (
         /^Проверьте параметры плана|^Уже существует |^Проверьте --scope|^Проверьте SHA базы/.test(e.message)
       )
-        return { ...blocked("INVALID_INPUT"), message: e.message };
-      return e.field
+        return result({ ...blocked("INVALID_INPUT"), message: e.message });
+      return result(e.field
         ? { ...blocked("INVALID_FIELD"), field: e.field, message: e.message }
-        : unknown("BUILDER_UNAVAILABLE");
+        : unknown("BUILDER_UNAVAILABLE"));
     }
   };
   return {
     async catalog() {
-      const env = connection(),
-        snap = env && (await env.registry.read(env.project));
+      let state = installation(root,base.adapter), snap;
+      if (state.kind === "connected") {
+        try {
+          const env = environment(base);
+          snap = await env.registry.read(env.project);
+        } catch (error) {
+          state = {kind:error.message === "LEGACY_REGISTRY" ? "legacy" : "uncertain"};
+        }
+      }
       const enterpriseSchemas = [];
       const schemas = listSchemas(root).filter((id) => {
         if (base.trusted.schema && base.trusted.schema !== id) return false;
@@ -232,9 +293,10 @@ export function builder(base) {
         }
       });
       return structuredClone({
-        presets: presets(snap, settings).filter((p) =>
-          schemas.includes(p.composition.schema ?? settings.schema),
-        ),
+        presets: presets(snap, settings)
+          .filter(p => schemas.includes(p.composition.schema ?? settings.schema))
+          .map(p => ({...p, warnings:missingChecks(base,p.composition,
+            enterpriseSchemas.includes(p.composition.schema ?? settings.schema))})),
         enterpriseSchemas,
         deliveryKinds: settings.planDelivery?.allowed ?? ["direct-" + (settings.workflow?.delivery ?? "mr")],
         schemas,
@@ -253,6 +315,7 @@ export function builder(base) {
         delivery: settings.workflow?.delivery ?? "mr",
         schema: settings.schema,
         protocol: snap?.protocol ?? 0,
+        registry: {state:state.kind, action:registryAction(state)},
         required: settings.composition?.required ?? {},
         maxParallel: settings.composition?.maxParallel,
         actors: Object.keys(settings.composition?.actors ?? {}),
@@ -262,21 +325,23 @@ export function builder(base) {
       if (!validId(schema) || !validId(type)) throw Error("INVALID_FIELD");
       return resolveType(loadSchema(root, schema), type, profileFiles(root)).profile.sections;
     },
-    preview: safe(async (input) => {
+    preview: safe(async (input, selected) => {
       const env = connection();
       return lockedAsync(root, async (lock) =>
-        prepare(base, env, env && (await env.registry.read(env.project)), input, lock, true),
+        prepare(base, env, env && (await env.registry.read(env.project)), input, lock, true, selected),
       );
     }),
-    create: safe((input) => {
+    create: safe((input, selected) => {
       if (!input.digest || input.dryRun) return blocked("PREVIEW_REQUIRED");
-      const env = environment(base);
-      return writeManaged(env, "builderCreate", input, (snap, lock) =>
-        prepare(base, env, snap, input, lock, false),
-      );
+      const env = actorEnvironment(environment(base),selected);
+      return runOperation(env, "builderCreate", input, command =>
+        writeManaged(env, "builderCreate", command, (snap, lock) =>
+          prepare(base, env, snap, command, lock, false, selected),
+        ));
     }),
-    previewPreset: safe((input) => save(base, input, true)),
-    savePreset: safe((input) => save(base, input, false)),
+    previewPreset: safe((input, selected) => save(base, input, true, selected)),
+    savePreset: safe((input, selected) => runOperation(actorEnvironment(environment(base),selected),
+      "savePreset", input, command => save(base, command, false, selected))),
   };
 }
 
@@ -331,32 +396,21 @@ export async function migrationReport(root) {
       });
     }
   }
-  const binding = readBinding(root);
-  if (settings.version === 2 && !binding)
-    issues.push({
-      path,
-      code: "ENROLL",
-      action: "Для управляемых планов сначала выполните enroll --dry-run.",
-    });
-  if (binding && (!binding.active || binding.external)) {
-    issues.push({
-      path,
-      code: "UNKNOWN",
-      action: "Проверьте подключение и внешний источник через доверенный клиент.",
-    });
+  const state = settings.version === 2 ? installation(root) : undefined;
+  const binding = state?.binding;
+  if (state?.kind === "legacy")
+    issues.push({ path, code: state.reason, action: registryAction(state) });
+  if (state?.kind === "uncertain") {
+    issues.push({ path, code: state.reason, action: registryAction(state) });
     return { issues, status: "UNKNOWN" };
   }
-  if (binding?.active && !binding.external) {
+  if (state?.kind === "needs-init")
+    issues.push({ path, code: state.reason, action: registryAction(state) });
+  if (state?.kind === "connected" && binding) {
     const { localRegistry } = await import("../storage/git-registry.js");
     const snap = await localRegistry(root, binding.project).read(binding.project);
     if (snap.state.phase !== "active" || Object.keys(snap.state.open).length)
       issues.push({ path, code: "RECOVERY", action: "Завершите незакрытые операции реестра до переноса." });
-    if (snap.protocol === 1)
-      issues.push({
-        path,
-        code: "PROTOCOL",
-        action: "Проверьте upgrade-registry --dry-run перед созданием v4.",
-      });
   }
   if (settings.version === 2) {
     const { createPlanStage } = await import("../index.js");
@@ -375,9 +429,9 @@ export async function migrationReport(root) {
           path: doc.path,
           code: "V" + doc.schemaVersion,
           action:
-            doc.schemaVersion === 2
-              ? "Для перехода на v4 сначала просмотрите перенос v2 → v3 через migrate-composition."
-              : "План может остаться в v3. Для переноса проверьте migrate-composition --schema-version 4 --dry-run.",
+            state.kind !== "connected" ? registryAction(state) :
+              doc.schemaVersion === 2 ? "Для перехода на v4 сначала просмотрите перенос v2 → v3 через migrate-composition." :
+              "План может остаться в v3. Для переноса проверьте migrate-composition --schema-version 4 --dry-run.",
         });
       }
     } catch {

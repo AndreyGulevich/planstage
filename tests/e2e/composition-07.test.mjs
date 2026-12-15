@@ -1,20 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { authorize } from "../../dist/application/authority.js";
+import { checkEvidence, recheck } from "../../dist/application/check-evidence.js";
 
-test("Полномочия и свидетельства", async () => {
-  const request = {project:"repo",plan:"P",stage:"ST-01",actor:"alice",mode:"verified",
-    action:"write",role:"executor",revision:"a".repeat(64)};
-  const verify = (fields={}) => ({verify: async r => ({...r,decision:"READY",...fields})});
-  const status = async (input, provider) => (await authorize(input,provider)).status;
-  assert.equal(await status(request), "UNKNOWN");
-  assert.equal(await status(request,verify()), "READY");
-  for (const fields of [{mode:"declared"},{actor:"bob"},{role:"coordinator"},{revision:"b".repeat(64)},{action:"claim"}])
-    assert.notEqual(await status(request, verify(fields)), "READY");
-  const review = {...request,actor:undefined,role:"reviewer",action:"reviewStage",independent:true};
-  assert.equal(await status({...review,mode:"declared"}), "UNKNOWN");
-  assert.equal(await status(review,verify({actor:"bob"})), "UNKNOWN");
-  assert.equal(await status(review,verify({actor:"bob",authors:["alice","bob"]})), "BLOCKED");
-  assert.equal(await status(review,verify({actor:"bob",authors:["alice"]})), "READY");
-  assert.equal(await status({...review,role:"acceptor",mode:"declared"}), "UNKNOWN");
+test("Независимость подтверждается одним источником, отпечаток не зависит от порядка", async () => {
+  const request = {project:"repo",plan:"P",stage:"ST-01",kind:"reviewStage",revision:"a".repeat(64),resultSha:"b".repeat(40)};
+  const spec = [{request,independent:true}];
+  const proof = {source:"ci",result:"passed",version:"1",reviewer:"bob",authors:["alice","joe"]};
+  const env = {project:"repo"};
+  const verify = async (...patches) => {
+    env.verifyChecks = async r => patches.map(p=>({...r,...proof,...p}));
+    return checkEvidence(env,spec);
+  };
+  assert.equal((await checkEvidence(env,spec)).status,"UNKNOWN");
+  assert.equal((await verify({authors:undefined},{source:"gitlab",reviewer:undefined})).status,"UNKNOWN");
+  assert.equal((await verify({authors:["bob"]})).status,"BLOCKED");
+  assert.equal((await verify({},{authors:["joe"]})).status,"BLOCKED");
+  const ready=await verify({},{reviewer:"john"});
+  assert.equal(ready.status,"READY");
+  assert.equal((await verify({reviewer:"john"},{authors:["joe","alice"]})).digest,ready.digest);
+  await verify({version:"2"});
+  assert.equal((await recheck(env,ready)).status,"BLOCKED");
+  assert.equal((await verify({},{source:"github",result:"revoked"})).status,"BLOCKED");
 });

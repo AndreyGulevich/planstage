@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, writeFileSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { setup, draft, connect, ready, request } from "../helpers/managed.mjs";
+import { seedRegistry } from "../helpers/coordination.mjs";
 import { sections } from "../helpers/sections.mjs";
 import { resolveProject } from "../../dist/config/resolve.js";
 import { createPlanStage as repository } from "../../dist/storage/repository.mjs";
@@ -20,7 +21,7 @@ function fixture(options = {}, f = setup(options)) {
   repository({root, config, configRevision, portable, hooks:{}, onStorage:s => storage = s,
     document:{profile, parse:api.parse, resolveDocument:api.resolveDocument,
       policy:plan => api.resolveDocument(plan.source).policy}});
-  const base = {api, storage, root:storage.root, settings:config, check:storage.checkRules, ...options};
+  const base = {api, storage, root:storage.root, settings:config, check:storage.checkRules, verifyChecks:options.hooks?.verifyChecks, ...options};
   return {...f, base, check:(target, overrides) => access({...base,...overrides},api,target,id)};
 }
 
@@ -82,9 +83,13 @@ test("закрытый план оставляет только историю",
 });
 
 test("v3 сохраняет категорию, проверки владельца и снимок до и после claim",async () => {
-  const {m,api,check} = fixture();
-  await connect(m);
-  const d = await draft(m,{composition:{actors:{mode:"multi-agent"}}});
+  const {m,api,check,root} = fixture();
+  const plan = "PLAN-20261214-CLOCK";
+  const text = api.render({id:plan,title:"Clock",sections:sections(1),composition:{actors:{mode:"multi-agent"}},
+    stageFiles:{"ST-01":["a.ts"]}});
+  writeFileSync(join(root,"docs/plans/active/2026-12-14-clock.md"),text);
+  await seedRegistry(root,undefined,{tracked:[plan]});
+  const d = {plan,revision:api.locate(plan).revision};
   ready(await m.publishBasis(request(d)));
   const target = run(d.plan);
   assert.equal((await check(run(d.plan,"joe"))).status,"BLOCKED");
@@ -93,7 +98,7 @@ test("v3 сохраняет категорию, проверки владель�
   assert.equal(free.value.claim,true);
   assert.deepEqual(await m.assignments({}),before);
   const claim = request({...d,stage:target.stage,expectedRegistryVersion:free.value.registryVersion});
-  assert.equal((await m.claim({...claim,expectedRegistryVersion:0})).status,"BLOCKED");
+  assert.equal((await m.claim({...claim,operationId:"old-version",expectedRegistryVersion:0})).status,"BLOCKED");
   const owner = ready(await m.claim(claim));
   await assert.rejects(free.value.guard);
   const owned = ready(await check(target));
@@ -111,7 +116,6 @@ test("v3 сохраняет категорию, проверки владель�
 for (const assignment of ["self","planned","coordinator"]) test("v4 учитывает "+assignment,async () => {
   const {m,check} = fixture();
   await connect(m);
-  ready(await m.upgrade(request({digest:ready(await m.upgrade(request({dryRun:true}))).digest})));
   const actors = {count:"multiple",assignment};
   if (assignment==="planned") actors.owners = {"ST-01":"joe","ST-02":"alice"};
   const d = await draft(m,{composition:{preset:"batch",actors}});
@@ -130,40 +134,37 @@ for (const assignment of ["self","planned","coordinator"]) test("v4 учитыв
   assert.notEqual((await check(target)).status,"READY");
 });
 
-test("verified требует полномочий на обсуждение и выполнение, отзыв и смена правил закрывают доступ",async () => {
-  let decision = "READY",last;
-  const authority = {async verify(q) {last=q;return {...q,decision}}};
-  const {m,check,root} = fixture({authority});
-  await connect(m,"verified");
-  const d = await draft(m,{composition:{actors:{mode:"human"}}});
+const verification = (observe) => ({hooks:{verifyChecks:async q => [{
+  ...q, version:"1", source:"ci", reviewer:"bob", result:observe(q),
+}]}});
+
+test("Без действующего ревью недоступна реализация, смена правил отменяет и обсуждение",async () => {
+  let decision = "passed";
+  const {m,check,root} = fixture(verification(() => decision));
+  await connect(m);
+  const d = await draft(m,{composition:{review:{plan:"required"}}});
   ready(await m.publishBasis(request(d)));
   const target = run(d.plan,"joe");
-  const noAuthority = await check(target,{authority:undefined});
-  assert.equal(noAuthority.status,"UNKNOWN");
-  assert.equal((await check(discuss(d.plan),{authority:undefined})).status,"UNKNOWN");
+  assert.equal((await check(target,{verifyChecks:undefined})).status,"UNKNOWN");
   ready(await check(target));
   const discussion = ready(await check(discuss(d.plan)));
-  assert.equal(last.action,"discuss");
-  assert.equal(last.role,"executor");
-  decision = "BLOCKED";
-  assert.equal((await check(discuss(d.plan))).status,"BLOCKED");
-  decision = "READY";
+  decision = "revoked";
+  assert.equal((await check(target)).status,"BLOCKED");
   appendFileSync(join(root,".planstage/config.yaml"),"\n# changed\n");
   await assert.rejects(discussion.value.guard);
   assert.equal((await check(target)).status,"UNKNOWN");
 });
 
-test("при изменении редакции во время подтверждения прав текст и захват запрещены",async () => {
+test("при изменении редакции во время подтверждения ревью текст и захват запрещены",async () => {
   let change;
-  const authority={async verify(q) {change?.();return {...q,decision:"READY"}}};
-  const {m,api,check,root}=fixture({authority});
-  await connect(m,"verified");
-  const d=await draft(m);
+  const {m,api,check,root}=fixture(verification(() => {change?.();return "passed";}));
+  await connect(m);
+  const d=await draft(m,{composition:{review:{plan:"required"}}});
   ready(await m.publishBasis(request(d)));
   const target=run(d.plan), {registryVersion}=ready(await check(target)).value;
   const file=join(root,api.locate(d.plan).path), original=readFileSync(file);
   change=()=>appendFileSync(file,"\n");
-  assert.deepEqual((await check(discuss(d.plan))).status,"UNKNOWN");
+  assert.equal((await check(target)).status,"UNKNOWN");
   writeFileSync(file,original);
   assert.notEqual((await m.claim(request({...d,stage:target.stage,expectedRegistryVersion:registryVersion}))).status,"READY");
   assert.deepEqual(ready(await m.assignments({})).assignments,[]);
@@ -199,18 +200,17 @@ test("доказательство для прежней редакции не �
   assert.notEqual((await f.check(target)).status,"READY");
 });
 
-test("подключённый v2 требует verified write на выбранную редакцию этапа",async () => {
-  let decision="READY",last;
-  const authority={async verify(q) {last=q;return {...q,decision}}};
-  const f=fixture({authority}), {plan}=local(f);
-  await connect(f.m,"verified");
+test("подключённый v2 повторно проверяет редакцию этапа без захвата",async () => {
+  const f=fixture(), {plan,data,save}=local(f);
+  await connect(f.m);
   const target=run(plan);
-  assert.deepEqual(await f.check(target,{authority:undefined}),{status:"UNKNOWN",reasons:["AUTHORITY_REQUIRED"]});
-  decision="BLOCKED";
-  assert.deepEqual(await f.check(target),{status:"BLOCKED",reasons:["DENIED"]});
-  decision="READY";
-  const {revision}=ready(await f.check(target)).value;
-  assert.deepEqual(last,{mode:"verified",role:"executor",action:"write",project:"repo",plan,actor:"alice",stage:"ST-01",revision});
+  const first=ready(await f.check(target)).value;
+  data.goal="Другая цель";
+  save();
+  await assert.rejects(first.guard);
+  const after=ready(await f.check(target)).value;
+  assert.notEqual(first.revision,after.revision);
+  assert.equal(after.claim,false);
 });
 
 test("токен вместо идентификатора исполнителя не попадает в поручение",async () => {

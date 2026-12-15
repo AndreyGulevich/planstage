@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPlanStage, initProject, revision as sha } from "../../dist/index.js";
+import { installLegacy } from "../helpers/legacy-setup.mjs";
+import { createPlanStage, revision as sha } from "../../dist/index.js";
 
 export function fixture(t, type = "local") {
   const root = mkdtempSync(join(tmpdir(), "accept-"));
@@ -14,8 +15,7 @@ export function fixture(t, type = "local") {
   commit();
   const project = "https://git.example.test/team/project";
   git("remote", "add", "origin", project);
-  const init = { schema:"lightweight", agents:[], provider:type };
-  initProject(root, { ...init, revision:initProject(root, { ...init, dryRun:true }).revision });
+  installLegacy(root,{schema:"lightweight", provider:type});
   const put = (p,b) => writeFileSync(join(root,p), b);
   const get = p => existsSync(join(root,p)) ? readFileSync(join(root,p),"utf8") : null;
   const provider = { type, project, run:1, async inspect(request) {

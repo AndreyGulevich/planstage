@@ -43,8 +43,6 @@ test("локальная сессия ограничена источником 
 test("браузер, API и CLI подтверждают один снимок только в выбранном корне", async (t) => {
   const { root, m, api, run } = setup();
   await connect(m);
-  const upgrade = ready(await m.upgrade(operation({ dryRun: true })));
-  ready(await m.upgrade(operation({ digest: upgrade.digest })));
   const ui = await startUI(root);
   t.after(() => ui.close());
   const { origin, hash } = new URL(ui.url);
@@ -113,10 +111,48 @@ async function session(t, root, options) {
   return call;
 }
 
+test("пустой черновик v4 в обзоре отличим от повреждения и не даёт допуска", async (t) => {
+  const { project } = await import("../helpers/packed.mjs");
+  const { createPlanStage } = await import("../../dist/index.js");
+  const { cwd: root, run, create } = project();
+  const { id, path } = run(create);
+  const call = await session(t, root);
+  const overview = await call("overview");
+  assert.equal(overview.partial, true);
+  const [row] = overview.plans;
+  assert.equal(row.invalid, true);
+  assert.equal(row.draft, true);
+  assert.equal(overview.draftsOnly, true);
+  assert.equal((await call("detail", { id })).draft, true);
+  const work = await call("work");
+  assert.deepEqual(work.available, []);
+  assert.deepEqual(work.denied, [{ plan: id, reasons: ["INVALID_PLAN"] }]);
+  const { managed } = createPlanStage({ root });
+  assert.notEqual((await managed.publishBasis(operation({ plan: id, revision: row.revision }))).status, "READY");
+  const file = join(root, path), other = join(file, "../other.md");
+  const template = readFileSync(file, "utf8");
+  writeFileSync(file, template.replace(/^## .*\{#goal\}$/m, ""));
+  const damaged = await call("overview");
+  assert.ok(damaged.plans[0].invalid && !damaged.plans[0].draft);
+  assert.ok(damaged.partial && !damaged.draftsOnly);
+  writeFileSync(file, template);
+  writeFileSync(other, Buffer.from([255]));
+  const broken = await call("overview");
+  assert.equal(broken.partial, true);
+  assert.equal(broken.plans[0].draft, true);
+  assert.ok(!broken.draftsOnly);
+  writeFileSync(other, template);
+  const duplicate = await call("overview");
+  assert.equal(duplicate.plans.length, 2);
+  assert.ok(duplicate.plans.every((p) => p.invalid && !p.draft));
+  assert.ok(!duplicate.draftsOnly);
+});
+
 test("обзор сохраняет локальные планы без реестра и изолирует ошибки документов", async (t) => {
   const { root, api, m } = setup({ registry: new MemoryRegistry() });
   const call = await session(t, root);
   assert.deepEqual((await call("overview")).plans, []);
+  assert.equal((await call("overview")).registry, "LOCAL_V2");
   await connect(m);
   const { plan, revision } = await makePlan(m);
   const doc = api.locate(plan);
@@ -161,7 +197,7 @@ test("персональный допуск совпадает с CLI и не в
   assert.ok(card.acceptanceOpenChecks.includes("CHECK-01"));
   assert.deepEqual(card.acceptanceOpenChecks, acceptance.openChecks);
   const work = await call("work", { actor: "bob" });
-  assert.equal(work.mode, "declared");
+  assert.equal(work.mode, "connected");
   assert.deepEqual(work.assigned, []);
   const cli = run(["next", d.plan, "--verified", "--actor", "bob"]);
   assert.deepEqual(
@@ -174,7 +210,7 @@ test("персональный допуск совпадает с CLI и не в
     (await call("work", { actor: "alice" })).assigned.map((r) => r.stage),
     ["ST-01"],
   );
-  assert.deepEqual((await call("work", { actor: "unknown" })).available, []);
+  assert.deepEqual((await call("work", { actor: "unknown" })).available, work.available);
   assert.deepEqual(await m.assignments({}), before);
   assert.deepEqual(readFileSync(file), bytes);
 });
@@ -240,40 +276,36 @@ test("список v2 показывает архив, пересмотр и б�
   assert.equal(card.acceptance, "UNKNOWN");
 });
 
-test("выбор ID в режиме verified не заменяет проверку личности", async (t) => {
-  const authority = {
-    async verify(input) {
-      return { ...input, decision: "READY" };
-    },
-  };
-  const { root, m } = setup({ authority });
-  await connect(m, "verified");
-  const d = await makePlan(m);
+test("Без доверенных фактов выбор исполнителя не даёт допуска к этапу", async (t) => {
+  const { root, m } = setup({hooks:{verifyChecks: async q => [{
+    ...q, reviewer:"bob", source:"ci", version:"1", result:"passed",
+  }]}});
+  await connect(m);
+  const d = await makePlan(m,{composition:{review:{plan:"required"}}});
   ready(await m.publishBasis(operation(d)));
   const call = await session(t, root);
-  await call("work", { actor: "alice" }, 400);
-  const { createPlanStage } = await import("../../dist/index.js");
-  const work = await createPlanStage({ root }).workspace.work("alice");
-  assert.equal(work.mode, "verified");
+  await call("selectActor",{actor:"alice"});
+  const work = await call("work");
+  assert.equal(work.mode, "connected");
   assert.deepEqual(work.available, []);
-  assert.ok(work.denied.some((r) => r.reasons.includes("AUTHORITY_REQUIRED")));
+  assert.ok(work.denied.some((r) => r.reasons.includes("CHECK_EVIDENCE_REQUIRED")));
 });
 
 test("правка первого плана во время проверки второго отменяет персональный допуск", async () => {
   let change;
-  const authority = {
-    async verify(input) {
+  const hooks = {
+    async verifyChecks(input) {
       if (change && input.plan.endsWith("-SECOND")) {
         change();
         change = undefined;
       }
-      return { ...input, decision: "READY" };
+      return [{ ...input, reviewer:"bob", source:"ci", version:"1", result:"passed" }];
     },
   };
-  const { root, m, api } = setup({ authority });
-  await connect(m, "verified");
+  const { root, m, api } = setup({ hooks });
+  await connect(m);
   const first = await makePlan(m);
-  const second = await makePlan(m, { slug: "second" });
+  const second = await makePlan(m, { slug: "second", composition:{review:{plan:"required"}} });
   for (const plan of [first, second]) ready(await m.publishBasis(operation(plan)));
   const file = join(root, api.locate(first.plan).path);
   change = () => writeFileSync(file, readFileSync(file, "utf8").replace("Пауза", "Отмена"));
@@ -285,22 +317,22 @@ test("правка первого плана во время проверки в
 
 test("изменение цели при проверке следующего плана отменяет подсказку v2", async () => {
   let change;
-  const authority = {
-    async verify(input) {
+  const hooks = {
+    async verifyChecks(input) {
       if (change && input.plan.endsWith("-ZZ-MANAGED")) {
         change();
         change = undefined;
       }
-      return { ...input, decision: "READY" };
+      return [{ ...input, reviewer:"bob", source:"ci", version:"1", result:"passed" }];
     },
   };
-  const { root, m, api, git, run, create } = setup({ authority });
+  const { root, m, api, git, run, create } = setup({ hooks });
   const { id, path, strategy } = run(create);
   const file = join(root, path);
   const text = api.render({ id, title: "Таймер", strategy, sections: sections(1) });
   writeFileSync(file, text);
-  await connect(m, "verified");
-  const managed = await makePlan(m, { slug: "zz-managed" });
+  await connect(m);
+  const managed = await makePlan(m, { slug: "zz-managed", composition:{review:{plan:"required"}} });
   ready(await m.publishBasis(operation(managed)));
   assert.deepEqual((await api.workspace.work("alice")).legacy, [{ plan: id, stage: "ST-01" }]);
 
@@ -313,47 +345,45 @@ test("изменение цели при проверке следующего �
   assert.deepEqual(work.denied, [{ reasons: ["INPUT_CHANGED"] }]);
 });
 
-test("исполнитель выбирается по справочнику или явно, чтение не сохраняет догадку", async (t) => {
+test("Автоматический ID не зависит от справочника, выбранный ID сохраняется", async (t) => {
   const { root, m, api } = setup();
   const file = join(root, ".planstage/config.yaml");
   const config = readFileSync(file, "utf8");
   const actors = (list) => writeFileSync(file, config.replace(/actors: .+/, "actors: " + list));
   const call = await session(t, root);
   const initial = readdirSync(join(root, ".git"), { recursive: true });
-  assert.deepEqual(await call("actorOptions"), {
-    mode: "local",
-    actors: ["alice", "bob", "joe"],
-    actor: null,
-  });
+  const first = await call("actorOptions");
+  assert.match(first.actor,/^wt-[a-f0-9]{24}$/);
+  assert.deepEqual(first, {mode:"local", actors:["alice","bob","joe"],actor:first.actor,source:"worktree"});
   actors("{joe: human}");
-  assert.equal((await call("actorOptions")).actor, "joe");
-  assert.equal((await api.workspace.actorOptions()).mode, "unavailable");
+  assert.equal((await call("actorOptions")).actor, first.actor);
+  assert.equal((await api.workspace.actorOptions()).source, "unavailable");
   await assert.rejects(api.workspace.selectActor("joe"));
   actors("{}");
-  assert.deepEqual(await call("actorOptions"), { mode: "local", actors: [], actor: "local" });
+  assert.deepEqual(await call("actorOptions"), { ...first, actors:[] });
   assert.deepEqual(readdirSync(join(root, ".git"), { recursive: true }), initial);
   writeFileSync(file, config);
   await call("actorOptions", { actor: "bob" }, 400);
   await call("selectActor", { actor: "a/b" }, 400);
   await call("selectActor", { actor: "alice", path: "x" }, 400);
-  assert.equal((await call("selectActor", { actor: "alice" })).actor, "alice");
+  assert.equal((await call("selectActor", { actor: "alice" })).source, "selected");
   assert.equal((await (await session(t, root))("actorOptions")).actor, "alice");
   await connect(m);
-  assert.equal((await api.workspace.actorOptions()).actor, null);
+  assert.equal((await api.workspace.actorOptions()).actor, "alice");
   const d = await makePlan(m);
   ready(await m.publishBasis(operation(d)));
   ready(await m.claim(operation({ ...d, stage: "ST-01" })));
-  assert.equal((await call("actorOptions")).actor, null);
+  assert.equal((await call("actorOptions")).actor, "alice");
   await call("selectActor", { actor: "bob" });
   actors("{joe: human}");
-  assert.equal((await call("actorOptions")).actor, "joe");
+  assert.equal((await call("actorOptions")).actor, "bob");
   actors("{}");
-  assert.deepEqual(await call("actorOptions"), { mode: "declared", actors: [], actor: null });
+  assert.deepEqual(await call("actorOptions"), { mode: "connected", actors: [], actor: "bob", source:"selected" });
   actors("{joe: human}");
   await call("selectActor", { actor: "ext@example.org" });
   assert.equal((await (await session(t, root))("actorOptions")).actor, "ext@example.org");
   writeFileSync(file, config.replace("projectId: repo", "projectId: other"));
-  assert.deepEqual(await call("actorOptions"), { mode: "unavailable", actors: [], actor: null });
+  assert.deepEqual(await call("actorOptions"), { mode: "unavailable", actors: [], actor: null,source:"unavailable" });
   await call("selectActor", { actor: "alice" }, 400);
 });
 
@@ -365,7 +395,7 @@ test("выбор изолирован в рабочей копии Git, ссыл
   git("worktree", "add", "--detach", other);
   const call = await session(t, root);
   await call("selectActor", { actor: "bob" });
-  assert.equal((await (await session(t, other))("actorOptions")).actor, null);
+  assert.match((await (await session(t, other))("actorOptions")).actor, /^wt-/);
   const directory = join(root, ".git", "planstage");
   const path = join(directory, readdirSync(directory)[0]);
   renameSync(path, path + "-saved");
@@ -375,35 +405,19 @@ test("выбор изолирован в рабочей копии Git, ссыл
   await connect(m);
   const binding = readdirSync(directory).find((name) => name.startsWith("binding-"));
   writeFileSync(join(directory, binding, "binding.json"), "{}");
-  assert.deepEqual(await call("actorOptions"), { mode: "unavailable", actors: [], actor: null });
+  assert.deepEqual(await call("actorOptions"), { mode: "unavailable", actors: [], actor: null,source:"unavailable" });
   await call("selectActor", { actor: "alice" }, 400);
 });
 
-test("verified получает личность только от authority и отвергает подмену", async (t) => {
-  let actor = "alice";
-  const authority = {
-    async verify(q) {
-      return { ...q, decision: "READY" };
-    },
-    async currentActor({ project }) {
-      assert.equal(project, "repo");
-      return actor;
-    },
-  };
-  const { root, m } = setup({ authority });
-  const call = await session(t, root, { authority });
-  await call("selectActor", { actor: "bob" });
-  await connect(m, "verified");
-  const missing = await session(t, root);
-  assert.deepEqual(await missing("actorOptions"), { mode: "verified", actor: null, actors: [] });
-  await missing("work", { actor: "alice" }, 400);
-  assert.deepEqual(await call("actorOptions"), { mode: "verified", actor: "alice", actors: [] });
-  await call("selectActor", { actor: "alice" }, 400);
-  await call("work", { actor: "bob" }, 400);
-  await call("work", { actor: "alice" });
-  actor = "../x";
-  assert.equal((await call("actorOptions")).actor, null);
-  await call("work", { actor: "alice" }, 400);
+test("Переопределение исполнителя действует один раз, старый параметр authority отклоняется", async (t) => {
+  const { root, m } = setup();
+  await assert.rejects(startUI(root, { authority:{} }),/authority/);
+  const call = await session(t, root);
+  await connect(m);
+  await call("selectActor", {actor:"alice"});
+  assert.equal((await call("work",{actor:"bob"})).actor,"bob");
+  assert.equal((await call("work")).actor,"alice");
+  await call("work",{actor:"../x"},400);
 });
 
 test("вне Git ручной ID действует только в текущей сессии и конфигурации", async (t) => {
@@ -417,10 +431,10 @@ test("вне Git ручной ID действует только в текуще
   assert.equal((await call("actorOptions")).actor, "alice");
   assert.equal((await (await session(t, root))("actorOptions")).actor, "local");
   writeFileSync(file, config);
-  assert.equal((await call("actorOptions")).actor, null);
+  assert.equal((await call("actorOptions")).actor, "local");
   await call("selectActor", { actor: "bob" });
   renameSync(join(root, "saved-git"), join(root, ".git"));
-  assert.equal((await call("actorOptions")).actor, null);
+  assert.match((await call("actorOptions")).actor, /^wt-/);
 });
 
 test("пустой ключ actors допускает автоматический и ручной выбор ID", async (t) => {
@@ -428,36 +442,24 @@ test("пустой ключ actors допускает автоматически
   const file = join(root, ".planstage/config.yaml");
   writeFileSync(file, readFileSync(file, "utf8").replace(/actors: .+/, "actors:"));
   const call = await session(t, root);
-  assert.deepEqual(await call("actorOptions"), { mode: "local", actors: [], actor: "local" });
+  assert.equal((await call("actorOptions")).source, "worktree");
   await call("selectActor", { actor: "alice" });
   assert.equal((await call("actorOptions")).actor, "alice");
   const { createPlanStage } = await import("../../dist/index.js");
-  await connect(createPlanStage({ root }).managed);
-  assert.deepEqual(await call("actorOptions"), { mode: "declared", actors: [], actor: null });
+  await connect(createPlanStage({ root }).managed,{root});
+  assert.deepEqual(await call("actorOptions"), { mode: "connected", actors: [], actor:"alice",source:"selected" });
   await call("selectActor", { actor: "bob" });
   assert.equal((await call("actorOptions")).actor, "bob");
 });
 
-test("verified проверяет доказательство приёмки другого лица и стабильность текущего ID", async () => {
-  const { uiAuthority } = await import("../../dist/application/authority.js");
-  const { checkTransition } = await import("../../dist/application/managed-transition.mjs");
-  let actor = "alice", change = false, decision = "READY";
-  const authority = uiAuthority({
-    async currentActor() { return actor; },
-    async verify(q) {
-      if (change) actor = "joe";
-      return { ...q, actor: "bob", decision };
-    },
-  });
-  const env = { project: "repo", binding: { mode: "verified" }, authority };
-  const plan = { composition: { acceptance: { manual: "required" } } };
-  const check = () => checkTransition(env, { plan: "P" }, plan, "complete", "revision");
-  assert.equal((await check()).status, "READY");
-  decision = "BLOCKED";
-  assert.equal((await check()).status, "BLOCKED");
-  decision = "READY";
-  change = true;
-  assert.equal((await check()).status, "UNKNOWN");
-  actor = null;
-  assert.equal((await check()).status, "UNKNOWN");
+test("Предупреждения конструктора видны в UI и не снимают проверку при публикации",async t => {
+  const {root,m}=setup();
+  await connect(m);
+  const call = await session(t,root);
+  const data = {slug:"plan",name:"Plan",issue:"TEST-1",sections:sections(1),composition:{review:{plan:"required"}}};
+  const preview = ready(await call("preview",data));
+  assert.deepEqual(preview.warnings,[{kind:"reviewPlan",reason:"CHECK_EVIDENCE_REQUIRED"}]);
+  const created = ready(await call("create",{...data,digest:preview.digest}));
+  assert.deepEqual(created.warnings,preview.warnings);
+  assert.equal((await m.publishBasis({plan:created.id,revision:created.localRevision})).status,"UNKNOWN");
 });

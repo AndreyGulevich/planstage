@@ -50,6 +50,7 @@ const requestFields = {
   requestId: uuid, linkId: uuid, clientUserMessageId: uuid, claimOperationId: uuid,
   intent: x => ["discuss", "implement"].includes(x), stage: optional(id),
   revision: digest, digest, contentDigest: digest, eligibilityDigest: digest,
+  actorSource: optional(x => ["explicit", "selected", "worktree"].includes(x)), claimDigest: optional(digest),
   head: optional(x => typeof x === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(x)),
   basis: optional(digest), registryVersion: optional(natural), assignmentVersion: optional(positive),
   phase, lastPhase: optional(phase), queueId: optional(id), turnId: optional(uuid),

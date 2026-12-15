@@ -1,10 +1,10 @@
+import { coordination, localV2, seedRegistry } from "../helpers/coordination.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {connect,setup,draft,request,ready} from "../helpers/managed.mjs";
+import {draft,request,ready} from "../helpers/managed.mjs";
 import {MemoryRegistry} from "../helpers/registry.mjs";
 for(const registry of [undefined,new MemoryRegistry()]) test("Захват, передача и освобождение "+(registry?.source??"local"),async()=>{
-  const {m}=setup({registry});
-  await connect(m);
+  const {m}=await coordination({registry});
   const d=await draft(m);
   ready(await m.publishBasis(request(d)));
   const args={...d,stage:"ST-01"};
@@ -16,8 +16,8 @@ for(const registry of [undefined,new MemoryRegistry()]) test("Захват, пе
   const actor=claims[i].actor,to=claims[1-i].actor;
   const old={...args,actor,assignmentVersion:outcomes[i].assignmentVersion};
   const moved=ready(await m.handoff(request({...old,to})));
-  assert.equal((await m.release(request(old))).status,"BLOCKED");
-  assert.equal((await m.release(request({...old,assignmentVersion:moved.assignmentVersion}))).status,"BLOCKED");
+  assert.deepEqual((await m.release(request(old))).reasons,["VERSION"]);
+  assert.deepEqual((await m.release(request({...old,assignmentVersion:moved.assignmentVersion}))).reasons,["NOT_OWNER"]);
   ready(await m.release(request({...args,actor:to,assignmentVersion:moved.assignmentVersion})));
   const two=await Promise.all(["ST-01","ST-02"].map(stage=>m.claim(request({...d,stage}))));
   two.forEach(ready);
@@ -29,8 +29,7 @@ import {join} from "node:path";
 import {createPlanStage} from "../../dist/index.js";
 
 test("Повторный захват не откатывает локальную редакцию, передача требует синхронизации",async()=>{
-  const {m,api,root,git}=setup();
-  await connect(m);
+  const {m,api,root,git}=await coordination();
   const d=await draft(m);
   ready(await m.publishBasis(request(d)));
   const doc=api.locate(d.plan), file=join(root,doc.path);
@@ -65,10 +64,10 @@ test("Повторный захват не откатывает локальну
 
 import {localRegistry} from "../../dist/index.js";
 for (const adapter of ["local","external"]) test("Одновременный допуск на последнем месте и при общем пути — "+adapter,async()=>{
-  const {root,git}=setup();
+  const {root,git}=await localV2();
   const registry=adapter==="local"?localRegistry(root,"repo"):new MemoryRegistry();
+  await seedRegistry(root,registry);
   const m=createPlanStage({root,registry}).managed;
-  await connect(m);
   const read=registry.read.bind(registry);
   async function race(a,b,expected) {
     const gate=Promise.withResolvers();
@@ -104,32 +103,9 @@ for (const adapter of ["local","external"]) test("Одновременный д�
   await race(two,two,2);
 });
 
-test("После конфликта подключения клон получает новый просмотр в том же реестре",async()=>{
-  const registry=new MemoryRegistry();
-  const a=setup({registry}), b=setup({registry});
-  const args=request({mode:"declared",project:"repo"});
-  const preview=ready(await a.m.enroll({...args,dryRun:true}));
-  const apply=registry.apply.bind(registry);
-  registry.apply=async op=>{
-    registry.apply=apply;
-    await connect(b.m);
-    return apply(op);
-  };
-  const stale={...args,digest:preview.digest};
-  assert.deepEqual((await a.m.enroll(stale)).reasons,["VERSION_CONFLICT"]);
-  assert.notEqual((await a.m.enroll(stale)).status,"READY");
-  assert.notEqual((await a.m.enroll({...args,mode:"verified",dryRun:true})).status,"READY");
-  await connect(a.m);
-  assert.equal((await registry.read("repo")).state.clones.length,2);
-});
-
-test("Проверка полномочий при выборе и назначении учитывает конкретный этап",async()=>{
-  const authority={async verify(req) {
-    return {...req,decision:req.stage==="ST-01"?"BLOCKED":"READY"};
-  }};
-  const {api,m}=setup({authority});
-  await connect(m,"verified");
-  const d=await draft(m);
+test("Плановые владельцы ограничивают выбор и назначение по конкретному этапу",async()=>{
+  const {api,m}=await coordination();
+  const d=await draft(m,{composition:{preset:"batch",actors:{assignment:"planned",owners:{"ST-01":"bob","ST-02":"alice"}}}});
   ready(await m.publishBasis(request(d)));
   const actor="alice";
   assert.equal((await api.next(d.plan,{actor})).next,"ST-02");
@@ -139,8 +115,7 @@ test("Проверка полномочий при выборе и назнач�
 });
 
 test("Явный claim позволяет возобновить освобождённый Blocked без автоматического выбора",async()=>{
-  const {api,m}=setup();
-  await connect(m);
+  const {api,m}=await coordination();
   const d=await draft(m);
   ready(await m.publishBasis(request(d)));
   const stage="ST-01",plan=d.plan;

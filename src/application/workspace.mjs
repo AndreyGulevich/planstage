@@ -1,18 +1,17 @@
+import { installation, refusal } from "./installation.js";
+import { environment, externalRefusal } from "./enroll.mjs";
 import { catalog } from "../storage/catalog.js";
-import { actorSlot, marker, changeSlot, loadSlot } from "../storage/git-files.mjs";
-import { hash } from "./enroll.mjs";
-import { gitIdentity, readBinding } from "../storage/git-registry.js";
+import { readBinding } from "../storage/git-registry.js";
+import { actorContext, resolveActor, selectActor as saveActor } from "./actor.mjs";
 import { revision } from "../markdown/entities.mjs";
 import { review, reviewDate } from "./graph.js";
-import { validActor } from "./authority.js";
+import { actorId } from "../core/composition.js";
 import { creationRestriction } from "./document.js";
 import { delivered } from "../core/lifecycle.js";
 const reasons = (result) =>
   (result?.reasons ?? [result?.reason ?? "UNAVAILABLE"]).map((reason) =>
     typeof reason === "string" ? reason : reason.code,
   );
-const actorIds = (actors) => Object.keys(actors).filter(validActor).sort();
-const actorChecksum = (scope, actors, actor) => hash([scope, actor, actors[actor] ?? null]);
 const sameRegistry = (before, after) =>
   before.registry === after.registry &&
   before.mode === after.mode &&
@@ -20,66 +19,48 @@ const sameRegistry = (before, after) =>
   before.scope === after.scope &&
   before.version === after.version;
 
-export function workspace(base, api, guardedSelection) {
-  const { storage, root, settings, authority } = base;
+/** У нового плана уже есть все заголовки. Отсутствующий раздел или иная
+ * ошибка документа не должны выглядеть как пустой шаблон после create.
+ * @returns {boolean}
+ */
+function emptyDraft({ header, profile, parsed: { plan, diagnostics } }, id) {
+  return header.schemaVersion === 4 && plan?.id === id && plan.status === "active" &&
+    diagnostics.length > 0 && diagnostics.every((d) => d.code === "MISSING_SECTION") &&
+    profile.sections.every(({ id }) => Object.hasOwn(plan.sections, id) &&
+      ((profile.family === "enterprise" && id === "passport") || !plan.sections[id]));
+}
 
-  function actorScope() {
+export function workspace(base, api, guardedSelection) {
+  const { storage, root, settings } = base;
+
+  function actorOptionsScope() {
     base.check();
     const binding = readBinding(root);
-    const actors = settings.composition?.actors ?? {};
-    const projectId = settings.composition?.projectId;
-    if (binding && (!binding.active || (projectId && binding.project !== projectId)))
+    const project = settings.composition?.projectId;
+    if (binding && (!binding.active || (project && binding.project !== project)))
       throw Error("BINDING_CHANGED");
-    const mode = binding?.mode ?? "local";
-    const identity = marker(root) ? gitIdentity(root) : null;
-    const scope = hash([identity, projectId, binding]);
-    return { mode, project: binding?.project, scope, entry: identity && actorSlot(identity), actors };
+    return {
+      mode: binding ? "connected" : "local",
+      actors: Object.keys(settings.composition?.actors ?? {}).filter(actorId).sort(),
+    };
   }
 
-  /** @returns {Promise<{ mode: "verified"|"declared"|"local"|"unavailable", actors: string[], actor: string|null }>} */
   async function actorOptions() {
     try {
-      const { mode, project, actors, scope, entry } = actorScope();
-      if (mode === "verified") {
-        let actor;
-        try {
-          actor = await authority?.currentActor?.({ project });
-        } catch {
-          /* No trusted identity. */
-        }
-        if (scope !== actorScope().scope) throw Error("BINDING_CHANGED");
-        return { mode, actors: [], actor: validActor(actor) ? actor : null };
-      }
-      const ids = actorIds(actors);
-      const saved = entry && loadSlot(entry);
-      const actor = saved?.actor;
-      if (validActor(actor) && saved.checksum === actorChecksum(scope, actors, actor))
-        return { mode, actors: ids, actor };
-      return {
-        mode,
-        actors: ids,
-        actor: ids.length === 1 ? ids[0] : !ids.length && mode === "local" ? "local" : null,
-      };
-    } catch {
-      return { mode: "unavailable", actors: [], actor: null };
+      return { ...actorOptionsScope(), ...resolveActor(base) };
+    } catch (error) {
+      return { mode:"unavailable", actors:[], actor:null, source:/** @type {const} */ ("unavailable"),
+        ...(error.message === "ACTOR_SELECTION_INVALID" && {reason:error.message}) };
     }
   }
 
-  /**
-   * @param {string} actor
-   * @returns {Promise<{ mode: "declared"|"local", actors: string[], actor: string }>}
-   */
+  /** @param {string} actor */
   async function selectActor(actor) {
-    if (!validActor(actor)) throw Error("ACTOR_REQUIRED");
-    const { mode, actors, scope, entry } = actorScope();
-    if (mode === "verified") throw Error("WRONG_ACTOR");
-    if (entry) {
-      changeSlot(root, entry, () => {
-        if (scope !== actorScope().scope) throw Error("BINDING_CHANGED");
-        return { value: { actor, checksum: actorChecksum(scope, actors, actor) } };
-      });
-    }
-    return { mode, actors: actorIds(actors), actor };
+    const state = installation(root,base.adapter);
+    const denied = refusal(state) ?? (state.binding?.external && await externalRefusal(environment(base)));
+    if (denied) throw Error(denied.reasons[0]);
+    const scope = actorOptionsScope();
+    return { ...scope, ...saveActor(base,actor) };
   }
 
   // The same catalog and document resolver as list, including the title and
@@ -132,19 +113,23 @@ export function workspace(base, api, guardedSelection) {
           row.waiting =
             leaves.length > 0 && leaves.every((s) => delivered(s.status, parsed.plan.strategy.delivery));
         }
+        const validRecord = !!id && !duplicates.has(id) && validStatus;
         return {
           ...row,
           schema: document.profile.id,
           schemaVersion: header.schemaVersion,
           type: header.type ?? record.type,
           restriction: creationRestriction(document),
-          invalid: !id || duplicates.has(id) || !validStatus || !parsed.plan || !!parsed.diagnostics.length,
+          invalid: !validRecord || !parsed.plan || !!parsed.diagnostics.length,
+          draft: validRecord && emptyDraft(document, id),
         };
       } catch {
-        return { ...row, invalid: true };
+        return { ...row, invalid: true, draft: false };
       }
     });
-    return { plans, partial: !!issues.length || plans.some((p) => p.invalid) };
+    const partial = !!issues.length || plans.some((p) => p.invalid);
+    const draftsOnly = partial && !issues.length && plans.every((p) => !p.invalid || p.draft);
+    return { plans, partial, draftsOnly };
   }
 
   async function assignments() {
@@ -155,10 +140,12 @@ export function workspace(base, api, guardedSelection) {
     } catch {
       /* unreadable binding */
     }
-    const { mode, source } = binding ?? {};
+    const { source } = binding ?? {};
+    const mode = binding ? "connected" : undefined;
     const { scope, version } = snapshot;
-    const registry =
-      snapshot.status === "READY" && mode ? null : (reasons(snapshot)[0] ?? "REGISTRY_UNAVAILABLE");
+    const issue = reasons(snapshot)[0] ?? "REGISTRY_UNAVAILABLE";
+    const registry = snapshot.status === "READY" && mode ? null :
+      issue === "INIT_REQUIRED" && installation(root,base.adapter).kind === "local-v2" ? "LOCAL_V2" : issue;
     return { mode, source, scope, version, registry, rows: registry ? [] : snapshot.assignments };
   }
 
@@ -221,6 +208,7 @@ export function workspace(base, api, guardedSelection) {
       id,
       title: plan.title,
       goal: plan.sections.goal,
+      draft: emptyDraft(model, id),
       revision: doc.revision,
       stages,
       registry: registryChanged ? "STALE_SNAPSHOT" : snapshot.registry,
@@ -234,12 +222,14 @@ export function workspace(base, api, guardedSelection) {
     };
   }
 
-  async function work(actor) {
-    if (!validActor(actor)) throw Error();
+  /** @param {string} [explicit] */
+  async function work(explicit) {
+    const selected = actorContext(base,explicit);
+    const { actor, guardActor } = selected;
     const snapshot = await assignments();
     const { mode, registry, scope, version, rows } = snapshot;
     const guards = [];
-    const checks = guardedSelection(guards);
+    const checks = guardedSelection(guards,selected);
     const { plans, partial } = index(guards);
     const assigned = rows
       .filter((a) => a.actor === actor)
@@ -247,7 +237,7 @@ export function workspace(base, api, guardedSelection) {
     const available = [],
       denied = [],
       legacy = [];
-    const result = { mode, registry, partial, assigned, available, denied, legacy };
+    const result = { actor, source:selected.actorSource, mode, registry, partial, assigned, available, denied, legacy };
     for (const row of plans) {
       const { id: plan, revision } = row;
       if (!["active", "blocked"].includes(row.status)) continue;
@@ -263,7 +253,7 @@ export function workspace(base, api, guardedSelection) {
       const choice =
         row.schemaVersion === 2
           ? await checks.legacy(plan).catch(() => null)
-          : await checks.available({ plan, actor, revision });
+          : await checks.available({ plan, revision });
       if (row.schemaVersion === 2 && choice?.status === "READY" && choice.revision === revision) {
         legacy.push({ plan, stage: choice.next });
         continue;
@@ -275,7 +265,8 @@ export function workspace(base, api, guardedSelection) {
         choice.version !== version ||
         choice.revision !== revision
       ) {
-        denied.push({ plan, reasons: choice?.stages ? ["STALE_SNAPSHOT"] : reasons(choice) });
+        denied.push({ plan, reasons: choice?.stages ? ["STALE_SNAPSHOT"] : reasons(choice),
+          ...(!choice?.stages && choice?.message && { message:choice.message }) });
         continue;
       }
       for (const entry of choice.stages) {
@@ -287,22 +278,20 @@ export function workspace(base, api, guardedSelection) {
           !rows.some((a) => a.plan === plan && a.stage === stage)
         )
           available.push({ plan, stage });
-        else denied.push({ plan, stage, owner: entry.owner, reasons: reasons(entry) });
+        else denied.push({ plan, stage, owner: entry.owner, reasons: reasons(entry),
+          ...(entry.message && { message:entry.message }) });
       }
     }
     const after = await assignments();
     if (!sameRegistry(snapshot, after))
       return { ...result, registry: "STALE_SNAPSHOT", assigned: [], available: [], legacy: [], denied: [] };
     try {
+      guardActor();
       for (const guard of guards) guard();
-    } catch {
-      return {
-        ...result,
-        partial: true,
-        available: [],
-        legacy: [],
-        denied: [{ reasons: ["INPUT_CHANGED"] }],
-      };
+    } catch (error) {
+      const reason = error.message === "ACTOR_CHANGED" || error.message === "ACTOR_SELECTION_INVALID"
+        ? error.message : "INPUT_CHANGED";
+      return { ...result, partial:true, assigned:[], available:[], legacy:[], denied:[{reasons:[reason]}] };
     }
     return result;
   }

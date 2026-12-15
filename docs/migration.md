@@ -1,4 +1,6 @@
-# Upgrading to PlanStage 0.12.1
+# Upgrading to PlanStage 0.13.0
+
+**Before changing clients**, check [registry compatibility](#registry-format-3). An accepted installation manifest does not authorize writes to an old registry.
 
 **Breaking change for 0.6.1.** Read [From 0.6.1](#from-061) before running any updates. Keep the old executable available until verification is complete.
 
@@ -10,18 +12,18 @@ Use a disposable checkout to test the upgrade and rollback.
 
 ## Install the CLI separately
 
-For this unreleased build, set `ARCHIVE` to the absolute path of the [verified 0.12.1 archive](../README.md#install-from-an-archive). Install it in a temporary tool directory.
+Install PlanStage 0.13.0 from npm in a temporary tool directory. For an offline installation, replace `planstage@0.13.0` with the absolute path to the [verified archive](../README.md#install-from-an-archive) and use a populated dependency cache.
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts --omit=peer "$ARCHIVE"
+npm install --prefix "$TOOLS" --ignore-scripts --omit=peer planstage@0.13.0
 PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Project and skill manifests from 0.11.0, the local 0.11.1 build and 0.12.0 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
+Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0 and 0.12.1 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
 
-Confirm that the version is `0.12.1`. In the same shell, run the following commands
+Confirm that the version is `0.13.0`. In the same shell, run the following commands
 from the root of the disposable checkout.
 
 ## Updating the agent skills from 0.11.0
@@ -34,27 +36,21 @@ and resolve the conflict before repeating the preview. Apply the latest revision
 `"$PF" agent update --agents codex --revision SHA256`. For rollback restore the previous
 skill directory and its manifest together. No plan migration is required for this feature.
 
-## Before enrollment
+## Installation checks
 
 Complete [catalog migration](#catalog-migration) first if the project still uses v1.
 Stop older writers and run `planstage doctor --json`. Compare IDs, paths, scopes and document
 headers against your backup. Run `planstage list --status STATE --json` for each of
-`active`, `blocked`, `verifying`, `completed` and `cancelled`. Check the total against
-`plans` in the enrollment preview. Stop on errors or discrepancies.
-
-Since 0.7.0 always use `await api.next(id)`. After [enrollment](coordination.md), even
-registered v2 documents use the managed write interface. Keep their original eligibility
-rules until explicit migration. Use the full ID, current revision and actor for writes,
-plus a unique operation ID on apply. For example, preview a portable goal edit with
-`planstage write ID goal --file goal.md --revision REV --actor alice --dry-run --json`.
-After review replace `--dry-run` with `--operation-id OP`. Save the returned `localRevision`.
-Use `await api.managed.write(...)` in place of `writeAssigned`. For completion pass
-`--digest` with the previewDigest instead of `--preview-digest`. Preserve the registry
+`active`, `blocked`, `verifying`, `completed` and `cancelled`. Stop on errors or discrepancies. Preserve the registry
 and clone bindings with your backup. Restoring Markdown alone cannot undo a migration.
+
+Run `"$PF" migration-report --json` on a separate checkout. Check each reported path
+and action. Confirm the original installation state separately, since a Git clone
+does not copy local registry data. Never use a fresh clone to bypass recovery.
 
 ## Catalog migration
 
-Before optional [v3 enrollment](coordination.md), PlanStage 0.12.1 requires `version: 2` in project settings and `schemaVersion: 2` with
+For local v2 projects, PlanStage 0.13.0 requires `version: 2` in project settings and `schemaVersion: 2` with
 `strategy` on each plan, including plans in derived profiles. If either the configuration
 or plans use the old format, use `migrate-delivery` before normal commands or managed
 updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
@@ -195,7 +191,12 @@ then restore the previous snapshot and tool together.
 **Breaking change.** Both `update` and `agent update` exit with code 2 on a 0.6.1
 manifest, including during preview. Recreate each affected installation as a unit.
 Never edit the version or hashes in a manifest. The project configuration and plans
-can stay at v2. Neither `migrate-delivery` nor `enroll` is needed for an existing v2 catalog.
+can stay at v2. No catalog migration is needed for an existing v2 installation.
+
+These steps apply only to local v2 projects without a registry. Generate replacement
+files with **0.11.0**, then update them in place with 0.13.0. A fresh 0.13.0
+`init` writes `registryFormat: 3` into the project manifest. Copying that manifest
+into an unbound local project blocks updates and local writes with `INIT_REQUIRED`.
 
 ### 1. Preserve and check the old installation
 
@@ -203,7 +204,7 @@ Stop writers and finish interrupted operations with 0.6.1. Save a complete snaps
 outside the checkout, including untracked files, local edits, settings, plans, assets,
 receipts, evidence, client instructions, manifests, the old package and lockfile.
 Work in a disposable copy. Set `OLD` to the absolute path of the 0.6.1 executable
-and [install 0.12.1 separately](#install-the-cli-separately) as `PF`.
+and [install 0.13.0 separately](#install-the-cli-separately) as `PF`.
 
 Check `.planstage/manifest.json` (or `.planflow/manifest.json`) and each client
 directory reported by `agent list` for `.planstage.json`. Skip components that were
@@ -224,7 +225,17 @@ Run the last two checks only for installed components. Record the project previe
 `selected` settings. Stop on errors, unexpected changes or conflicts. Save customizations
 separately and compare them with the original 0.6.1 files before proceeding.
 
-### 2. Generate clean replacements
+### 2. Generate clean replacements with 0.11.0
+
+Set `ARCHIVE_0110` to the absolute path of a verified PlanStage 0.11.0 archive.
+Install it separately and check that `BRIDGE` reports `0.11.0`.
+
+```sh
+BRIDGE_TOOLS=$(mktemp -d)
+npm install --prefix "$BRIDGE_TOOLS" --ignore-scripts --omit=peer "$ARCHIVE_0110"
+BRIDGE="$BRIDGE_TOOLS/node_modules/.bin/planstage"
+"$BRIDGE" --version
+```
 
 Use an empty Git project outside both the backup and the working copy. Match the old
 schema, language, project type, provider, target branch and configured agents.
@@ -238,8 +249,8 @@ FRESH=$(mktemp -d)
 git init -q -b main "$FRESH"
 (
   cd "$FRESH" || exit 1
-  "$PF" init --non-interactive --type generic --schema standard --language ru --provider local --branch main --agents codex &&
-  "$PF" agent install --agents codex
+  "$BRIDGE" init --non-interactive --type generic --schema standard --language ru --provider local --branch main --agents codex &&
+  "$BRIDGE" agent install --agents codex
 )
 ```
 
@@ -263,9 +274,27 @@ boundaries do not match the intended installation.
 - Keep the original `config.yaml`, local schemas, plan indexes, plans, assets and
   receipts. Do not copy the fresh project's configuration, empty index or Git directory.
 
-### 4. Verify and switch
+### 4. Verify the intermediate installation
 
-From the disposable copy, repeat the applicable previews with the new executable.
+From the disposable copy, check each replaced component with 0.11.0.
+
+```sh
+"$BRIDGE" update --dry-run --json
+"$BRIDGE" agent update --agents codex --dry-run --json
+"$BRIDGE" doctor --json
+"$BRIDGE" check --all --json
+```
+
+Expect empty `dirs`, `files` and `conflicts` in the previews. Check the original
+plan IDs and revisions. Stop if anything differs.
+
+### 5. Update in place and switch to 0.13.0
+
+With `PF` pointing to 0.13.0, follow the [managed installation steps](#managed-installations)
+on the replacement 0.11.0 manifests. Review and apply the project update first,
+then each installed client's update with its own preview revision. Expect changes
+on the first previews, including the [new skill for Codex](#updating-the-agent-skills-from-0110).
+Do not run `init`. Repeat the applicable checks after applying the updates.
 
 ```sh
 "$PF" update --dry-run --json
@@ -411,72 +440,88 @@ adapter and CI rules before switching executables. Check absent files are still 
 Compare hashes and the index, run doctor and repeat both baseline cases. Resolve
 subsequent edits manually. Do not point 0.1.0 at a newer manifest.
 
-## Registry protocol 2
+## Registry format 3
 
-Run `"$PF" migration-report --json` first. Review each reported path and action.
-Existing v2 and v3 plans can stay in their current format. Upgrade every writer
-before enabling v4. Finish open operations and release assignments first.
-For a new local project, follow [enrollment](coordination.md) before upgrading.
-In declared mode, actor IDs are self-declared. Use a trusted authority for verified identities.
+**Breaking changes in 0.13.0.** `initProject` is asynchronous. Remove `enroll` and
+`upgrade-registry` calls and their API equivalents. The `authority` option, including
+`currentActor`, is rejected. Back up files, settings, manifests, the index, registry,
+bindings and worktree journals together. Use a single compatible writer generation.
+
+| Initial state | Supported path |
+| --- | --- |
+| New Git project | Run `"$PF" init --non-interactive --json`. Expect `registry.status: READY` and protocol 3. A named branch and an initial commit are required to create a plan. Repeating init reuses the binding. |
+| Outside Git | Only project files are configured. Run init again after creating Git in an empty installation. |
+| Existing local v2 without a registry | Keep configuration 2, local edits, `complete --preview-digest` and ordinary managed file updates. No automatic migration or registry is added. |
+| Older registry, declared or verified | Document reads and diagnostics only. Use the original client with its original registry for writes. No registry history migration or downgrade is provided. Older clients must reject the new binding. |
+| Incomplete or damaged installation | Stop writes. Inspect the manifest, binding, snapshot and journals. Recover with the original source. After an interrupted initialization repeat the same init, preserving all files. Never remove state to force a new registry. |
+| New clone of a format 3 installation | Run init if empty. With plans, connect to the shared source through the API or explicitly approve a separate start below. |
+
+The tracked installation manifest remains format 1 with `registryFormat: 3` on new
+installations. Configuration version is 2. New plans are v4. The registry snapshot
+and binding format is 3. A trusted external adapter supplied to both
+`await initProject(root, {registry, projectId})` and `createPlanStage({root, registry})`
+must support adapter protocol 1 and `supportsV3Snapshot: true`. Supply a stable,
+explicit project ID. Linked Git worktrees share a local registry. Separate clones
+do not share local assignments.
+
+### Independent start
+
+Use only in a new clone with no previous local registry or pending operations.
+Confirm that an isolated history is intended. This cannot detect work in other clones.
 
 ```sh
-"$PF" upgrade-registry --actor alice --dry-run --json
+"$PF" init --independent --dry-run --json
+# Compare every ID, path, schemaVersion and revision. Use the top-level revision as REV.
+"$PF" init --independent --revision "$REV" --json
 ```
 
-If the preview returns `POLICY_CONFLICT`, use its `fields` array to find the
-conflicting settings under `composition`. Check `defaults.actors.mode` and
-`presets.<name>.actors.mode` for v3-only actor modes. For example, in the
-[pair preset](coordination.md#управляемые-планы-v3) remove the old `mode: mixed`
-entry and retain `requireAssignment: true`. If `allowed.actors` excludes
-`mixed`, review the permitted values with the project owner. V4 controls
-assignments with `actors.count`, `actors.assignment` and, for `planned`,
-`actors.owners`. Preserve the restrictions stored in existing v3 plans.
-Agree on any policy changes and rerun the preview.
+Only a complete catalog of active v3/v4 drafts without results qualifies. Stages must
+be Group or Pending, checks pending and delivery fields empty. A completed stage,
+receipt, malformed document or changed preview stops the entire operation.
+Resolve `POLICY_CONFLICT` with the project owner if `allowed.actors` excludes mixed or
+`defaults.actors.mode` or `presets.<name>.actors.mode` is set. Only document IDs are
+registered. Markdown, rules and planned owners remain intact. Publish each revision
+before assignment. Existing v3 category restrictions remain in effect.
 
-After a `READY` preview, set DIGEST to its `digest` and save `previousDigest`
-for rollback. Repeat the preview if the registry or settings change.
+### Writes and retries
 
 ```sh
-"$PF" upgrade-registry --actor alice --digest "$DIGEST" --operation-id upgrade-1 --json
+"$PF" create --name Clock --slug clock --issue TASK-1 --json
+# Only after losing a response, find the original identifiers in this worktree.
+"$PF" operations --json
+"$PF" create --name Clock --slug clock --issue TASK-1 --operation-id "$OP" --actor "$ACTOR" --json
 ```
 
-The local adapter saves the old snapshot as `snapshot.json.<previousDigest>.backup`
-beside `snapshot.json` in the project's registry directory under the Git common
-directory. Get the Git common directory with `git rev-parse --path-format=absolute --git-common-dir`
-and locate the backup with the saved `previousDigest` in its name.
-For rollback before any further writes, stop all clients, save the current
-snapshot separately and restore the matching backup as `snapshot.json`.
-After subsequent writes, reconcile them before restoring a consistent project and registry backup.
-External adapters must implement the protocol transition, advertise `supportsV4: true`
-and provide their own recovery procedure.
+Use the full ID and the whole document revision for writes. Save `localRevision`,
+`assignmentVersion`, `actor` and `operationId` when returned. Use `await api.next(id)`,
+`await api.managed.write(...)` and `complete --digest` with the exact `previewDigest`.
+A saved executor overrides the stable Git worktree ID. Explicit `--actor` overrides
+both. It cannot prove identity or approval. Keep the explicit recipient for `assign`
+and `handoff`. Trusted clients or `hooks.verifyChecks` must attest to required reviews
+and acceptance. A missing source can yield UNKNOWN. Only READY allows progress.
 
-For an unassigned v3 plan, preview with
-`"$PF" migrate-composition ID --revision SHA256 --actor alice --schema-version 4 --dry-run --json`.
-Review the removal of category restrictions and the executor count. To apply, replace
-`--dry-run` with `--digest "$DIGEST" --operation-id migrate-1` using this preview.
-For v2, complete the existing v2 to v3 migration first. Upgrade alone preserves v3 rules.
+Each new write without an ID is a new operation. Reads and previews do not allocate
+one. After a lost reply repeat identical inputs and the original ID. Changed inputs
+conflict, including a different executor. For an open write stop the previous writer,
+preserve the journal and use `"$PF" recover ID --operation-id "$OP" --actor "$ACTOR" --json`
+in the original worktree. A pending intent is no proof of success. Stop on uncertainty.
+See [coordination and recovery](coordination.md#доверие-и-восстановление).
 
-Use `"$PF" builder preview --json < input.json` with the same draft as
-`api.builder.preview(input)`. Review the text and file changes. Confirm only
-when the preview returns `status: READY` and `canCreate: true`. A successful
-preview can return `canCreate: false`. Use `restrictions` to resolve the
-obstacles and run a fresh preview. Add its `digest` and a unique `operationId`
-to the original draft and pass it to `"$PF" builder create --json` on stdin.
-For coordinator assignment use
-`"$PF" assign ID --stage ST-01 --actor alice --to bob --operation-id assign-1`.
-After republishing the basis, refresh a stale assignment with the same owner,
-a new operation ID and `--assignment-version N` from `"$PF" assignments ID --json`.
-The stage remains reserved throughout the update. Use `handoff` to change the owner.
+For an unassigned v3 plan preview with
+`"$PF" migrate-composition ID --revision SHA256 --schema-version 4 --dry-run --json`.
+Review category restrictions and executor count before applying with `--digest "$DIGEST"`.
+After changing the process, republish before claiming. For coordinator assignment use
+`"$PF" assign ID --stage ST-01 --to bob`. Refresh a stale assignment for the same owner
+with `--assignment-version N` from `"$PF" assignments ID --json`.
 
 ## Builder example
 
-Use a disposable Git project on `main` with a local commit delivery strategy,
-[alice as a declared actor](coordination.md#управляемые-планы-v3) and
-[registry protocol 2](#registry-protocol-2). Check `"$PF" catalog --json` for the
+Use a disposable Git project on `main` with a local commit delivery strategy and
+[registry format 3](#registry-format-3). Check `"$PF" catalog --json` for the
 `solo-feature` preset, the `standard` schema and the `feature` type. Choose an unused slug.
 Copy [input.json](../examples/builder/input.json) from the source repository into the
 project root. The example supplies the required section bodies in `sections` and
-selects the preset through `composition.preset`. Adjust the actor, base and issue as needed.
+selects the preset through `composition.preset`. Adjust the base and issue as needed. For the built-in solo-feature preset, arrange a trusted source for mandatory review and automated acceptance before starting work.
 
 ```sh
 BUILD_DIR=$(mktemp -d)
@@ -497,9 +542,8 @@ const draft = JSON.parse(fs.readFileSync("input.json", "utf8"));
 const preview = JSON.parse(fs.readFileSync(dir + "/preview.json", "utf8"));
 if (preview.status !== "READY" || preview.canCreate !== true || !preview.digest)
   throw new Error("Preview does not authorize creation");
-const operationId = require("node:crypto").randomUUID();
 fs.writeFileSync(dir + "/request.json",
-  JSON.stringify({ ...draft, digest: preview.digest, operationId }), { flag: "wx" });
+  JSON.stringify({ ...draft, digest: preview.digest }), { flag: "wx" });
 JS
 ```
 
@@ -510,6 +554,5 @@ After the script succeeds, create the plan and verify the returned ID and path.
 "$PF" doctor --json
 ```
 
-Require exit code 0 and `READY` from creation. If the reply is lost, retry the same
-request file with the same operation ID. On `STALE_PREVIEW`, start again with a fresh
+Require exit code 0 and `READY` from creation. If the reply is lost, look up the original actor and operation ID via `operations --json`, add them as `actor` and `operationId` to a copy of the request and retry with that copy. On `STALE_PREVIEW`, start again with a fresh
 preview directory. Creation leaves publication and assignment to the coordinator.

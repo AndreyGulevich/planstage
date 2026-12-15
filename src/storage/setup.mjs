@@ -13,20 +13,22 @@ export function missing(root, dirs) {
 
 // В новом проекте может ещё не быть Git. Общая атомарная замена проверяет
 // байты перед записью. При откате сохраняем конкурентные изменения.
-export function apply(root, folders, files, inputs) {
+export function apply(root, folders, files, inputs, check = () => {}, temporary = undefined) {
   const written = [],
     made = [];
   function guard() {
+    check();
     for (const [path, expected] of inputs) if (read(root, path) !== expected) throw Error("Перечитайте " + path);
   }
   guard();
   try {
     for (const dir of folders) {
+      guard();
       mkdirSync(safe(root, dir));
       made.push(dir);
     }
     for (const file of files) {
-      replace(root, file.path, file.before, file.after, guard);
+      replace(root, file.path, file.before, file.after, guard, temporary?.(file));
       written.push(file);
       inputs.set(file.path, file.after);
     }

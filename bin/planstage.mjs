@@ -26,6 +26,7 @@ const help = [
   ...managedHelp,
   "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
   "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
+  "planstage init --independent (--dry-run | --revision SHA256 | --interactive) [--json]",
   "planstage init | update [--interactive | --non-interactive] [--dry-run] [--revision SHA256] [--json]",
   "planstage verify-delivery-boundary --project URL --mr NUMBER --base SHA --head SHA --approval FILE --old-package FILE --old-package-digest SHA256 [--json]",
   "planstage migrate-delivery (--inventory | --map FILE --dry-run | --map FILE --apply --preview-digest SHA256 | --resume REPORT | --restore REPORT (--dry-run | --preview-digest SHA256)) [--json]",
@@ -101,7 +102,7 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
       agents:string, "client-version":string, revision:string, "dry-run":flag
     } : setup ? {
       interactive: flag, "non-interactive": flag, "dry-run": flag, revision: string,
-      ...(command === "init" && { type:string, schema:string, language:string, provider:string, agents:string, branch:string })
+      ...(command === "init" && { type:string, schema:string, language:string, provider:string, agents:string, branch:string, independent:flag })
     } : history ? {
       ref: { ...string, multiple: true }, ...(command === "contracts" && {from:string,to:string,stage:string})
     } : remote ? Object.fromEntries(
@@ -153,7 +154,8 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
           if (answer.done) throw Error("Диалог прерван");
           return answer.value.trim();
         } : undefined);
-        if (result.conflicts.length) process.exitCode = 1;
+        if (result.registry?.status === "UNKNOWN") process.exitCode = 2;
+        else if (result.conflicts.length || result.registry?.status === "BLOCKED") process.exitCode = 1;
       } finally { if (input) input.close(); }
     } else if (history && positionals.length === 1) {
       const api = createPlanStage({root});
@@ -211,10 +213,12 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && args[1]==
   } catch ({ message, field, file }) {
     if (json) console.log(JSON.stringify({ errors: [{ message, field, file }] }));
     else console.error(message);
-    process.exitCode = 2;
+    process.exitCode = setup && message === "LEGACY_REGISTRY" ? 1 : 2;
   }
 } else if (args.length > 1 || !["--help", "-h", "--version", "-v"].includes(command)) {
-  const message = "Проверьте аргументы с помощью planstage --help";
+  const message = ["enroll", "upgrade-registry"].includes(command)
+    ? `Команда ${command} удалена. В новом Git-проекте выполните planstage init. Для старого реестра используйте прежний клиент.`
+    : "Проверьте аргументы с помощью planstage --help";
   if (json) console.log(JSON.stringify({ errors: [{ message }] }));
   else console.error(message);
   process.exitCode = 2;

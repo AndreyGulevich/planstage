@@ -308,7 +308,7 @@ for (const network of [true, false])
         }
         if (action === "codexPreview")
           return ready({
-            target,
+            target:{ ...target, actor:"alice" },
             head: "main",
             revision: "rev",
             text: "text",
@@ -519,7 +519,7 @@ for (const intent of ["implement", "discuss"]) {
         if (method === "codexCapabilities") return ready({ canDiscuss: true, canImplement: true });
         if (method === "codexHistory") return ready([{ mode: "single", links: [chat(undefined)] }]);
         if (method === "codexPreview") return ready({
-          target: input, head: "main", revision: "rev", text: "exact <task>", requestId: "1",
+          target: { ...input, actor:"alice" }, head: "main", revision: "rev", text: "exact <task>", requestId: "1",
           digest: "hash", permissions: "desktop-current", claim: intent === "implement",
         });
         calls.push([method, input]);
@@ -567,9 +567,9 @@ test("Смена исполнителя сбрасывает историю и �
   p.dispose();
 });
 
-test("Моя работа использует текущий ID, игнорирует запоздалый отчёт и исключает ручной ввод в verified", async (t) => {
+test("Моя работа использует текущий ID, игнорирует запоздалый отчёт и показывает источник", async (t) => {
   const { header, main } = workspaceDOM(t);
-  let options = { mode: "declared", actor: "alice", actors: ["alice"] };
+  let options = { mode: "connected", source:"selected", actor: "alice", actors: ["alice"] };
   const late = Promise.withResolvers();
   const report = (stage) => ({ available: [{ stage }], assigned: [], denied: [], legacy: [] });
   const calls = [];
@@ -579,13 +579,13 @@ test("Моя работа использует текущий ID, игнорир
       if (method === "overview") return { plans: [] };
       if (method === "actorOptions") return options;
       calls.push([method, input]);
-      return input.actor === "alice" ? late.promise : report("ST-02");
+      return options.actor === "alice" ? late.promise : { ...report("ST-02"), actor:options.actor,source:options.source };
     },
   });
   const old = screens.show(5);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, [["work", { actor: "alice" }]]);
-  options = { mode: "verified", actor: "bob", actors: [] };
+  assert.deepEqual(calls, [["work", {}]]);
+  options = { mode: "connected", source:"worktree", actor: "bob", actors: [] };
   await screens.show(5, "", true);
   late.resolve(report("ST-01"));
   await old;
@@ -593,10 +593,11 @@ test("Моя работа использует текущий ID, игнорир
   assert.match(main.innerHTML, /ST-02/);
   assert.doesNotMatch(main.innerHTML, /ST-01|<input/);
   options.actor = null;
+  options.source = "unavailable";
   await screens.show(5, "", true);
-  assert.match(main.innerHTML, /trusted/i);
+  assert.match(main.innerHTML, /could not identify/i);
   assert.doesNotMatch(main.innerHTML, /ST-02|<input/);
-  assert.deepEqual(calls, [["work", { actor: "alice" }], ["work", { actor: "bob" }]]);
+  assert.deepEqual(calls, [["work", {}], ["work", {}]]);
 });
 
 test("Обновлённый в другой вкладке ID отменяет переход к действию прежнего исполнителя", async (t) => {
@@ -607,10 +608,10 @@ test("Обновлённый в другой вкладке ID отменяет 
     main, dlg, esc: String, button: (op) => op, icon: () => "", title: String,
     navigate: (...args) => screens.show(...args),
     api: async (method) => ({
-      actorOptions: { mode: "declared", actor, actors: ["alice", "bob"] },
+      actorOptions: { mode: "connected", source:"selected", actor, actors: ["alice", "bob"] },
       overview: { plans: [{ id: "A", status: "active" }] },
       detail: { ...model.card, acceptanceReasons: [], acceptanceOpenChecks: [] },
-      work: model.report,
+      work: { ...model.report, actor,source:"selected" },
     })[method],
   });
   screens.enableCodex(({ navigate }) => ({
@@ -645,6 +646,30 @@ function workspaceDOM(t) {
   return { header, main, dlg };
 }
 
+test("пустой черновик в обзоре объяснён на обоих языках, ошибки каталога видны отдельно", async (t) => {
+  const { main } = workspaceDOM(t);
+  const overview = { partial: true, draftsOnly: true, plans: [{ id: "A", status: "active", invalid: true, draft: true }] };
+  for (const [lang, draft, hint, warning] of [
+    ["ru", />Черновик</, /Заполните обязательные разделы/, /Список неполный/],
+    ["en", />Draft</, /Fill in the required sections/, /Incomplete list/],
+  ]) {
+    sessionStorage.getItem = () => lang;
+    const screens = workspace({
+      main, esc: String, button: (op) => op, icon: () => "", title: String,
+      api: async (method) => method === "overview" ? overview : { actors: [] },
+    });
+    overview.draftsOnly = true;
+    await screens.show(3);
+    assert.match(main.innerHTML, draft);
+    assert.match(main.innerHTML, hint);
+    assert.doesNotMatch(main.innerHTML, warning);
+    assert.doesNotMatch(main.innerHTML, /Ошибка данных|Invalid data/);
+    overview.draftsOnly = false;
+    await screens.show(3, "", true);
+    assert.match(main.innerHTML, warning);
+  }
+});
+
 test("Опрос одного ID не задерживает другой и не снимает его блокировку поздним ответом", async () => {
   const polls = { alice: Promise.withResolvers(), bob: Promise.withResolvers() };
   const calls = [];
@@ -661,7 +686,8 @@ test("Опрос одного ID не задерживает другой и н�
         await polls[requestId].promise;
         return ready([ready({ ...answered, requestId })]);
       }
-      calls.push("preview " + input.actor);
+      assert.equal(input.actor,undefined);
+      calls.push("preview");
       return { status: "BLOCKED", reasons: ["CONFLICT"] };
     },
   });
@@ -684,13 +710,13 @@ test("Опрос одного ID не задерживает другой и н�
   polls.bob.resolve();
   await Promise.all([bob, first, second]);
   p.dispose();
-  assert.deepEqual(before, ["poll alice", "preview bob", "poll bob"]);
+  assert.deepEqual(before, ["poll alice", "preview", "poll bob"]);
   assert.deepEqual(waiting, before);
-  assert.deepEqual(calls, [...before, "preview bob"]);
+  assert.deepEqual(calls, [...before, "preview"]);
 });
 
-test("Меню и просмотр показывают доверенный источник для verified", async () => {
-  for (const [translate, source] of [[(ru) => ru, /доверенного источника/], [(_, en) => en, /trusted provider/]]) {
+test("Меню и просмотр показывают источник автоматического ID", async () => {
+  for (const [translate, source] of [[(ru) => ru, /рабочей копии/], [(_, en) => en, /worktree ID/]]) {
     let html;
     const p = createCodexPanel({
       translate,
@@ -698,14 +724,37 @@ test("Меню и просмотр показывают доверенный и�
       api: async (method) => {
         if (method === "codexCapabilities") return caps;
         if (method === "codexHistory") return ready([]);
-        return ready({ head: "main", revision: "rev", text: "task" });
+        return ready({ target:{actor:"alice"}, head: "main", revision: "rev", text: "task" });
       },
     });
-    await p.render({ ...model, report: { ...model.report, mode: "verified" } }, () => {});
+    await p.render({ ...model, report: { ...model.report, mode: "connected", source:"worktree" } }, () => {});
     await p.handle("cx-options");
     assert.match(html, source);
     await p.handle("cx-discuss", "", { mode: "split" });
     assert.match(html, source);
+    p.dispose();
+  }
+});
+
+test("Просмотр Codex с другим или отсутствующим исполнителем нельзя подтвердить", async () => {
+  for (const target of [undefined, { actor:"bob" }]) {
+    let html, sends = 0;
+    const p = createCodexPanel({
+      translate: (_,en) => en,
+      dialog: (_,body) => { html = body; },
+      api: async method => {
+        if (method === "codexCapabilities") return caps;
+        if (method === "codexHistory") return ready([]);
+        if (method === "codexPreview") return ready({target,head:"main",revision:"rev",text:"task"});
+        sends++;
+        return {status:"BLOCKED",reasons:["CONFLICT"]};
+      },
+    });
+    await p.render(model,() => {});
+    await p.handle("cx-discuss","",{mode:"split"});
+    await p.handle("cx-send");
+    assert.equal(sends,0);
+    assert.match(html,/ACTOR_CHANGED/);
     p.dispose();
   }
 });

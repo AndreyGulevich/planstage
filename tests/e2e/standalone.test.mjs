@@ -6,7 +6,7 @@ import { mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync 
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
-import { bin, manifest, project } from "../helpers/packed.mjs";
+import { bin, manifest, legacyProject, project } from "../helpers/packed.mjs";
 
 test("Архив содержит руководство и все команды для работы с планом", () => {
   const { run } = project();
@@ -21,7 +21,7 @@ test("Архив содержит руководство и все команд�
 });
 
 test("Изолированный Git-проект без package.json проходит путь от создания до закрытия", () => {
-  const { cwd, git, run, create } = project();
+  const { cwd, git, run, create } = legacyProject();
   const preview = run([...create, "--dry-run"]);
   assert.deepEqual(run(["list"]).plans, []);
   const { id, revision, path } = run(create);
@@ -118,7 +118,7 @@ test("Изолированный Git-проект без package.json прохо
 });
 
 test("Ошибочные аргументы и конфликт создания не меняют файлы", () => {
-  const { run, create, cwd } = project("lightweight");
+  const { run, create, cwd } = legacyProject("lightweight");
   for (const args of [
     [...create, "extra"],
     [...create, "--force"],
@@ -134,7 +134,7 @@ test("Ошибочные аргументы и конфликт создания
 });
 
 test("Профиль enterprise сохраняет 24 раздела и диагностику черновика", () => {
-  const { run, create } = project("enterprise");
+  const { run, create } = legacyProject("enterprise");
   const { id, revision } = run(create);
   assert.equal(run(["read", id, "24", "--links"]).revision, revision);
   assert.equal(run(["next", id]).revision, revision);
@@ -145,7 +145,7 @@ test("Профиль enterprise сохраняет 24 раздела и диаг
 });
 
 test("Правка последнего раздела сохраняет историю переходов и защищает старый журнал", () => {
-  const { run, create, cwd } = project("lightweight");
+  const { run, create, cwd } = legacyProject("lightweight");
   const { id, revision, path } = run(create);
   run(["block", id, "--reason", "Ожидаем ответ", "--revision", revision]);
   const current = run(["read", id, "checks"]).revision;
@@ -169,7 +169,7 @@ test("Правка последнего раздела сохраняет ист
 });
 
 function proofProject(provider) {
-  const { run, create, git, cwd } = project("lightweight", provider);
+  const { run, create, git, cwd } = legacyProject("lightweight", provider);
   const { id, path } = run(create);
   const file = join(cwd, path);
   const projectUrl = "https://git.example.test/team/project";
@@ -273,7 +273,7 @@ test("Переносимый GitLab требует совпадения MR, пр
 
 test("Public package exposes the CLI, API and templates under one name", () => {
   assert.equal(manifest.name, "planstage");
-  const { cwd, run } = project();
+  const { cwd, run } = legacyProject();
   assert.ok(existsSync(join(cwd, ".planstage/config.yaml")));
   assert.ok(!existsSync(join(cwd, ".planflow")));
   assert.equal(run(["schema", "create", "local-test"]).path, ".planstage/schemas/local-test/schema.yaml");
@@ -286,7 +286,7 @@ test("Public package exposes the CLI, API and templates under one name", () => {
 });
 
 test("Existing PlanFlow projects keep their directory and reject ambiguous configuration", () => {
-  const { cwd, run, create } = project();
+  const { cwd, run, create } = legacyProject();
   const { id } = run(create);
   const old = join(cwd, ".planflow"), current = join(cwd, ".planstage");
   renameSync(current, old);
@@ -340,16 +340,16 @@ test("Установленный CLI перепроверяет MR через я
 test("Установленный архив ведёт четыре плана Enterprise через один API до протокола",async()=>{
   const {demonstrate}=await import("../../examples/delivery/enterprise.mjs");
   const {installed}=await import("../helpers/scenario.mjs");
-  const {cwd:root,git}=project("enterprise");
+  const {cwd:root,git}=legacyProject("enterprise");
   const completed=await demonstrate({root,git,library:await installed()});
   assert.equal(completed.length,4);
 });
 
-test("Установленный архив 0.12.1 содержит автономный конструктор и обе точки входа",()=>{
-  assert.equal(manifest.version,"0.12.1");
+test("Установленный архив 0.13.0 содержит автономный конструктор и обе точки входа",()=>{
+  assert.equal(manifest.version,"0.13.0");
   for(const path of ["skills/verify-change/SKILL.md","dist/application/verify-change.js","dist/application/verify-change.d.ts","ui/index.html","ui/app.js","ui/workspace.js","dist/application/workspace.mjs","dist/application/commit-series.js","dist/application/commit-series.d.ts","ui/style.css","dist/cli/ui.mjs","dist/cli/stages.mjs","dist/application/builder.mjs"])
     assert.ok(manifest.files.some(f=>f.path===path),path);
-  const {run}=project("lightweight","local");
+  const {run}=legacyProject("lightweight","local");
   assert.ok(run(["catalog"]).schemas.includes("lightweight"));
   assert.match(run(["--help"]).help,/planstage ui/);
 });
@@ -387,7 +387,9 @@ test("Установленный обычный UI работает без ад�
   assert.equal(session.codex, undefined);
   assert.equal((await post("overview", {}, session.token)).status, 200);
   const actors = async () => (await post("actorOptions", {}, session.token)).json();
-  assert.deepEqual(await actors(), { mode: "local", actors: [], actor: "local" });
+  const selected = await actors();
+  assert.match(selected.actor,/^wt-[0-9a-f]{24}$/);
+  assert.deepEqual(selected, { mode: "connected", actors: [], actor: selected.actor, source:"worktree" });
   assert.equal((await post("selectActor", { actor: "alice" }, session.token)).status, 200);
   assert.equal((await actors()).actor, "alice");
   assert.equal((await post("codexCapabilities", {}, session.token)).status, 404);

@@ -1,8 +1,10 @@
+import { initialize } from "./init-registry.mjs";
+import { guardSetup, readManifest } from "./installation.js";
 import { version } from "../index.mjs";
 import { lines, revision } from "../markdown/entities.mjs";
 import { withSetupLock, read } from "../storage/transactions.mjs";
 import { apply, missing } from "../storage/setup.mjs";
-import { record } from "../schemas/registry.js";
+export { readManifest } from "./installation.js";
 import { settingsDir } from "../storage/profiles.mjs";
 import { blueprint, instructions, start, end, type InitOptions } from "./init.js";
 
@@ -10,55 +12,6 @@ type Settings = { dryRun?: boolean; revision?: string };
 type Conflict = { path: string; diff: string; action: string };
 export function ownership(raw: string | null, file: string, agent?: string): Record<string, string> {
   return raw === null ? {} : readManifest(raw, file, agent).hashes;
-}
-
-export function readManifest(raw: string, file: string, agent?: string): { version: string; hashes: Record<string, string> } {
-  const data = JSON.parse(raw);
-  const alpha = /^0\.1\.0-alpha\.(0|[1-9]\d*)$/;
-  const prior = alpha.exec(data?.version);
-  if (
-    data?.version !== version &&
-    data?.version !== "0.12.0" &&
-    data?.version !== "0.11.1" &&
-    data?.version !== "0.11.0" &&
-    data?.version !== "0.11.0-codex.1" &&
-    data?.version !== "0.11.0-codex.0" &&
-    data?.version !== "0.10.1" &&
-    data?.version !== "0.10.0" &&
-    data?.version !== "0.9.3" &&
-    data?.version !== "0.9.2" &&
-    data?.version !== "0.9.1" &&
-    data?.version !== "0.9.0" &&
-    data?.version !== "0.8.0" &&
-    data?.version !== "0.7.2" &&
-    data?.version !== "0.7.1" &&
-    data?.version !== "0.7.0" &&
-    data?.version !== "0.6.0" &&
-    data?.version !== "0.5.1" &&
-    data?.version !== "0.5.0" &&
-    data?.version !== "0.4.2" &&
-    data?.version !== "0.4.1" &&
-    data?.version !== "0.4.0" &&
-    data?.version !== "0.3.2" &&
-    data?.version !== "0.3.1" &&
-    data?.version !== "0.3.0" &&
-    data?.version !== "0.2.1" &&
-    data?.version !== "0.2.0" &&
-    data?.version !== "0.1.0" &&
-    (!prior || Number(prior[1]) > 24)
-  )
-    throw Error("Несовместимая версия " + file);
-  const keys = agent ? ["format", "version", "hashes", "id"] : ["format", "version", "hashes"];
-  if (
-    data?.id !== agent ||
-    data?.format !== 1 ||
-    typeof data.version !== "string" ||
-    !record(data.hashes) ||
-    Object.keys(data).some((key) => !keys.includes(key)) ||
-    !Object.values(data.hashes).every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))
-  )
-    throw Error("Проверьте формат " + file);
-  return { version: data.version, hashes: data.hashes };
 }
 
 function difference(before: string, after: string) {
@@ -73,14 +26,12 @@ function difference(before: string, after: string) {
   return ["@@ " + (i + 1) + " @@", ...a.slice(i).map((s) => "- " + s), ...b.slice(i).map((s) => "+ " + s)].join("\n");
 }
 
-function setup(root: string, command: "init" | "update", options: InitOptions, settings: Settings) {
-  return withSetupLock(root, (directory: string) => prepareSetup(directory, command, options, settings));
-}
-
-function prepareSetup(root: string, command: "init" | "update", options: InitOptions, settings: Settings) {
+type Original = { inputs: [string, string | null][]; dirs: string[] };
+function prepareSetup(root: string, command: "init" | "update", options: InitOptions, dryRun: boolean, original?: Original, independent = false) {
+  const prior = new Map(original?.inputs);
   const inputs = new Map<string, string | null>();
   function load(path: string): string | null {
-    const text = read(root, path);
+    const text = prior.has(path) ? prior.get(path)! : read(root, path);
     inputs.set(path, text);
     return text;
   }
@@ -88,7 +39,8 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
   const configPath = directory + "/config.yaml", manifest = directory + "/manifest.json";
   const raw = load(manifest),
     config = load(configPath);
-  const hashes = ownership(raw, manifest),
+  const metadata = raw === null ? null : readManifest(raw,manifest);
+  const hashes = metadata?.hashes ?? {},
     installed = raw !== null;
   if (command === "update" && !installed) throw Error("Сначала выполните planstage init");
   if (installed && !config) throw Error("Восстановите " + configPath);
@@ -105,13 +57,11 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
       action: "Сохраните свои изменения, объедините вручную и повторите " + command + " --dry-run",
     });
   }
-  function finish(dirs: string[], selected?: InitOptions) {
-    const stamp = revision(JSON.stringify([command, selected, [...inputs], dirs, changes, version]));
-    if (settings.revision !== undefined && settings.revision !== stamp)
-      throw Error("Редакция изменилась, повторите --dry-run");
-    const dryRun = settings.dryRun === true;
-    if (!dryRun && !conflicts.length && (changes.length || dirs.length)) apply(root, dirs, changes, inputs);
-    return { version, revision: stamp, dryRun, selected, dirs, files: changes.map((c) => c.path), conflicts };
+  function finish(dirs: string[], plan?: ReturnType<typeof blueprint>) {
+    const selected = plan?.selected;
+    const stamp: string = revision(JSON.stringify([command, selected, [...inputs], dirs, changes, plan?.profile, version]));
+    const report = { version, revision: stamp, dryRun, selected, dirs, files: changes.map((c) => c.path), conflicts };
+    return { report, inputs, changes, settings:plan?.settings, installed, metadata };
   }
   if (!installed && config !== null) {
     conflict(configPath, "Существующая конфигурация без манифеста. Перенесите её перед init.");
@@ -119,13 +69,16 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
   }
   const plan = blueprint(root, options, installed);
   const { plans, assets } = plan;
-  const dirs = missing(root, [
+  const folders = [
     directory,
     "docs",
     plans,
     assets,
     ...["active", "verifying", "completed", "cancelled"].map((s) => plans + "/" + s),
-  ]);
+  ];
+  const needed: string[] = missing(root, folders);
+  const dirs = original ? folders.filter(path => original.dirs.includes(path)) : needed;
+  if (needed.some(path => !dirs.includes(path))) throw Error("Изменились каталоги проекта");
   if (plan.config) change(configPath, null, plan.config);
   const index = plans + "/active/README.md";
   const list = load(index);
@@ -167,13 +120,40 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
     }
     if (desired) next[instructions] = revision(desired);
   }
-  change(manifest, raw, JSON.stringify({ format: 1, version, hashes: next }, null, 2) + "\n");
-  return finish(dirs, plan.selected);
+  change(manifest, raw, JSON.stringify({ format: 1, version, registryFormat:installed && !independent ? metadata?.registryFormat : 3, hashes: next }, null, 2) + "\n");
+  return finish(dirs, plan);
 }
 
-export function initProject(root: string, { dryRun, revision, ...options }: InitOptions & Settings = {}) {
-  return setup(root, "init", options, { dryRun, revision });
+export type InitResult = ReturnType<typeof prepareSetup>["report"] & {
+  registry: import("../core/registry.js").Decision & {
+    action: "create" | "attach" | "reuse" | "independent" | "none";
+    project?: string;
+    protocol?: 3;
+    message?: string;
+    plans?: import("./independent-start.js").IndependentPlan[];
+    fields?: string[];
+  };
+};
+
+export async function initProject(root: string, options: InitOptions = {}): Promise<InitResult> {
+  for (const key of ["mode", "authority"]) if (key in options) throw Error("Параметр " + key + " удалён");
+  const { dryRun, revision, registry, projectId, independent, ...files } = options;
+  for (const key of Object.keys(files))
+    if (!["schema","type","provider","agents","branch","language"].includes(key))
+      throw Error("Неизвестный параметр init " + key);
+  if (dryRun !== undefined && typeof dryRun !== "boolean") throw Error("Проверьте dryRun");
+  const selected = structuredClone(files);
+  return initialize(root, {dryRun, revision, registry, projectId, independent},
+    (directory: string, original?: Original) => prepareSetup(directory, "init", selected, dryRun === true, original, independent));
 }
+
 export function updateProject(root: string, settings: Settings = {}) {
-  return setup(root, "update", {}, settings);
+  return withSetupLock(root, (directory: string) => {
+    guardSetup(directory);
+    const {report, changes, inputs} = prepareSetup(directory, "update", {}, settings.dryRun === true);
+    if (settings.revision !== undefined && settings.revision !== report.revision)
+      throw Error("Редакция изменилась, повторите --dry-run");
+    if (!report.dryRun && !report.conflicts.length) apply(directory, report.dirs, changes, inputs);
+    return report;
+  });
 }

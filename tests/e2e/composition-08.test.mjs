@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {setup,connect,request} from "../helpers/managed.mjs";
 import {MemoryRegistry} from "../helpers/registry.mjs";
-import {createPlanStage} from "../../dist/index.js";
+import {emptyProject} from "../helpers/packed.mjs";
+import {createPlanStage,initProject} from "../../dist/index.js";
 import {classifyPlan} from "../../dist/application/enroll.mjs";
 test("Подключение проекта и границы v2",async()=>{
   const registry=new MemoryRegistry();
@@ -17,7 +18,7 @@ test("Подключение проекта и границы v2",async()=>{
   assert.equal((await missing.managed.assignments({plan:old.id})).status,"UNKNOWN");
   assert.notEqual((await api.create(request({slug:"new"}))).status,"READY");
   registry.snapshots.clear();
-  assert.equal((await m.enroll(request({mode:"declared",project:"repo",dryRun:true}))).status,"UNKNOWN");
+  assert.equal((await initProject(root,{registry,projectId:"repo",dryRun:true})).registry.status,"UNKNOWN");
 });
 
 import {sections} from "../helpers/sections.mjs";
@@ -61,18 +62,18 @@ test("Перенос v2 не переписывает ссылки внутри 
 
 test("Обрыв до первого apply позволяет завершить только исходное подключение",async()=>{
   const registry=new MemoryRegistry();
-  const {m}=setup({registry});
-  const input=request({mode:"declared",project:"repo"});
-  const preview=await m.enroll({...input,dryRun:true});
-  const op={...input,digest:preview.digest};
+  const {cwd:root}=emptyProject();
+  const input={registry,projectId:"repo"};
+  const preview=await initProject(root,{...input,dryRun:true});
+  const op={...input,revision:preview.revision};
   const apply=registry.apply.bind(registry);
   registry.apply=async()=>{throw Error("offline")};
-  assert.equal((await m.enroll(op)).status,"UNKNOWN");
+  assert.equal((await initProject(root,op)).registry.status,"UNKNOWN");
   registry.apply=apply;
-  assert.notEqual((await m.enroll({...op,operationId:"other"})).status,"READY");
-  assert.equal((await m.enroll(op)).status,"READY");
+  assert.notEqual((await initProject(root,{...op,projectId:"other"})).registry.status,"READY");
+  assert.equal((await initProject(root,op)).registry.status,"READY");
   registry.snapshots.clear();
-  assert.equal((await m.enroll(op)).status,"UNKNOWN");
+  assert.equal((await initProject(root,op)).registry.status,"UNKNOWN");
 });
 
 test("Команды из руководства сохраняют раздел зарегистрированного v2",async()=>{

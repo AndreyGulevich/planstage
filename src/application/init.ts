@@ -7,6 +7,11 @@ import { renderTemplate } from "../schemas/document.js";
 import { rules, type Data, type Language } from "../schemas/registry.js";
 
 export interface InitOptions {
+  registry?: import("../core/registry.js").Registry;
+  projectId?: string;
+  independent?: boolean;
+  dryRun?: boolean;
+  revision?: string;
   type?: string;
   schema?: string;
   language?: string;
@@ -105,6 +110,8 @@ export function blueprint(root: string, options: InitOptions, installed: boolean
     : "# Активные планы\n\n| Приоритет | План | Следующий шаг | Пересмотр |";
   return {
     selected,
+    settings: config,
+    profile,
     plans,
     assets,
     template,

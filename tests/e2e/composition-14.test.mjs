@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { emptyProject } from "../helpers/packed.mjs";
 import { adapters, edit, fixture, prepare } from "../helpers/managed-write.mjs";
-import { setup, connect, draft, request, ready } from "../helpers/managed.mjs";
+import { coordination } from "../helpers/coordination.mjs";
+import { draft, request, ready } from "../helpers/managed.mjs";
 import { MemoryRegistry } from "../helpers/registry.mjs";
 import * as managed from "../../dist/application/managed-write.mjs";
 
@@ -177,14 +178,13 @@ test("Восстановление сверяет ID плана и локаль�
 
 test("После остановки писателя проверяется родительская схема конкретного плана",async () => {
   const registry = new MemoryRegistry();
-  const {root,m,api} = setup({registry});
+  const {root,m,api} = await coordination({registry});
   const dir = join(root,".planstage","schemas");
   for (const id of ["custom","parent"]) mkdirSync(join(dir,id),{recursive:true});
   const schema = base => "version: 1\nextends: " + base + "\nsections: {}\n";
   const parent = join(dir,"parent","schema.yaml");
   writeFileSync(parent,schema("strict"));
   writeFileSync(join(dir,"custom","schema.yaml"),schema("parent"));
-  await connect(m);
   const doc = await draft(m,{composition:{schema:"custom"}});
   ready(await m.publishBasis(request(doc)));
   const claim = ready(await m.claim(request({...doc,stage:"ST-01"})));

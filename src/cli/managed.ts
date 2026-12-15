@@ -1,10 +1,10 @@
 import { createGitlabProvider, createPlanStage } from "../index.js";
-import { readBinding } from "../storage/git-registry.js";
-import { validActor } from "../application/authority.js";
+import { commandInstallation, installation, localInstallation, refusal } from "../application/installation.js";
+import { actorId as validActor } from "../core/composition.js";
 import { opId } from "../application/enroll.mjs";
 import { parseOptions } from "./plans.mjs";
 
-const actor = "--actor NAME --operation-id ID";
+const actor = "[--actor NAME] [--operation-id ID]";
 const stage = "ID --stage ST " + actor;
 const version = " --assignment-version N";
 const select = "[--schema-version 4] [--preset ID] [--schema ID] [--type ID] [--composition JSON] [--stage-files JSON]";
@@ -13,16 +13,15 @@ const revision = "ID --revision SHA256 " + actor;
 const preview = " (--dry-run | --digest SHA256)";
 const move = revision + " --reason TEXT [--dry-run]";
 const specs: Record<string,string> = {
-  "upgrade-registry":actor + preview,
   assign:stage+" --to NAME [--assignment-version N]" + evidence,
-  enroll: "--mode declared|verified [--project ID] " + actor + preview,
   available: "ID [--actor NAME]" + evidence,
   assignments: "[ID]",
+  operations: "",
   claim: stage + " [--assignment-version N] [--revision SHA256]" + evidence,
   handoff: stage + version + " --to NAME" + evidence,
   release: stage + version + " [--reason TEXT]",
   "publish-basis": revision + evidence,
-  recover: "ID " + actor,
+  recover: "ID [--actor NAME] --operation-id ID [--project HTTPS_URL]",
   "migrate-composition": revision + " " + select + preview,
   create: "--name TITLE --slug SLUG --issue TEXT [--base REF] [--scope NAME] " +
     actor + " " + select + " [--sections JSON] [--dry-run]",
@@ -41,8 +40,7 @@ export function managedCommand(root:string, op:string, args:string[]) {
   if (!Object.hasOwn(specs,op)) return false;
   if (!shared.has(op) || args.some(s=>/^--(actor|operation-id|schema-version|preset|schema|type|composition|stage-files|sections|assignment-version)(=|$)/.test(s)))
     return true;
-  try { return !!readBinding(root); }
-  catch { return true; }
+  return !localInstallation(commandInstallation(root,op));
 }
 
 function object(text:string) {
@@ -55,31 +53,34 @@ function object(text:string) {
 
 export async function runManaged(root:string, op:string, args:string[]):Promise<unknown> {
   if (args.length===1 && ["--help","-h"].includes(args[0]!)) return {help:usage(op)};
-  const {values:v,positionals} = parseOptions(args,specs[op]);
+  const denied = refusal(installation(root));
+  if (denied) return op==="operations" ? {...denied,operations:[]} : denied;
+  // При переносе команды v2 в проект v4 библиотека укажет правильное поле.
+  const strategy = op === "create" ? " --delivery --target --epic --epic-merge" : "";
+  const {values:v,positionals} = parseOptions(args,specs[op]+strategy);
   const [plan,section] = positionals;
-  const count = ["enroll","create","upgrade-registry"].includes(op) || op==="assignments" && !plan ? 0 :
+  const count = ["create","operations"].includes(op) || op==="assignments" && !plan ? 0 :
     op==="write" && !v.entity ? 2 : 1;
   const dryRun = v["dry-run"];
-  const query = op==="assignments" || op==="available";
   const required = (...fields:string[]) => {
     if (fields.some(k=>!v[k])) throw Error(usage(op));
   };
   if (positionals.length!==count || positionals.includes("") || Object.values(v).includes("") ||
-      (!query && !v.actor) || (v.actor && !validActor(v.actor)) ||
-      (!query && !dryRun && !v["operation-id"]) || (v["operation-id"] && !opId(v["operation-id"])))
+      (v.actor && !validActor(v.actor)) ||
+      (op==="recover" && !v["operation-id"]) || (v["operation-id"] && !opId(v["operation-id"])))
     throw Error(usage(op));
   if (specs[op]!.includes("--revision") && op!=="claim" && !(op==="migrate" && dryRun)) required("revision");
   if (v.revision && !/^[0-9a-f]{64}$/.test(v.revision)) throw Error(usage(op));
   if (specs[op]!.includes("--digest") && (!!v.digest===!!dryRun ||
       (v.digest && !/^[0-9a-f]{64}$/.test(v.digest)))) throw Error(usage(op));
-  const provider = op!=="enroll" && v.project ? createGitlabProvider({project:v.project}) : undefined;
+  const provider = v.project ? createGitlabProvider({project:v.project}) : undefined;
   const api = createPlanStage({root,provider});
   const m = api.managed;
   const input = {...v,plan};
   delete input["dry-run"];
   delete input["operation-id"];
   delete input["assignment-version"];
-  if (op!=="enroll") delete input.project;
+  delete input.project;
   if (!plan) delete input.plan;
   if (dryRun) input.dryRun = true;
   if (v["operation-id"]) input.operationId = v["operation-id"];
@@ -89,6 +90,10 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
     if (!/^[1-9]\d*$/.test(v["assignment-version"]) || !Number.isSafeInteger(input.assignmentVersion)) throw Error(usage(op));
   }
   if (op==="create" || op==="migrate-composition") {
+    if (v["epic-merge"]) {
+      input.epicMerge = v["epic-merge"];
+      delete input["epic-merge"];
+    }
     input.composition = v.composition ? object(v.composition) : {};
     for (const key of ["preset","type","schema"]) if (v[key]) {
       if (Object.hasOwn(input.composition,key)) throw Error("Повтор параметра "+key);
@@ -105,16 +110,13 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
     delete input["stage-files"];
   }
   switch (op) {
+    case "operations": return m.operations();
     case "assignments": return m.assignments(input);
     case "available": return m.available(input);
-    case "upgrade-registry": return m.upgrade(input);
     case "assign":
       required("stage","to");
       if(!validActor(v.to))throw Error(usage(op));
       return m.assign(input);
-    case "enroll":
-      if (!["verified","declared"].includes(v.mode)) throw Error(usage(op));
-      return m.enroll(input);
     case "create":
       required("name","slug","issue");
       return m.createComposed(input);
@@ -137,7 +139,7 @@ export async function runManaged(root:string, op:string, args:string[]):Promise<
     case "migrate-composition": return dryRun ? m.previewComposition(input) : m.applyComposition(input);
     case "complete":
       required("file","reason");
-      return m.complete({...input,previewDigest:v.digest});
+      return m.complete({...input,dryRun:!!dryRun,previewDigest:v.digest});
     case "migrate":
       if (!!v.to===!!v.restore) throw Error(usage(op));
       return api.migrate(plan,input);
