@@ -95,10 +95,10 @@ By default `create` saves `workflow.delivery` (commit, mr, pr or manual) and the
 
 **Breaking change for 0.6.1 installations.** Before switching versions, [recreate the managed files and manifests](https://github.com/Krivega/planstage/blob/main/docs/migration.md#from-061). Direct `update` and `agent update` reject 0.6.1 manifests. Existing v2 plans can stay in v2.
 
-Use the [local 0.15.0 archive](#install-from-an-archive) for this candidate. Once your npm registry provides the exact release, you can install it from your Git project root.
+Use the [local 0.15.1 archive](#install-from-an-archive) for this candidate. Once your npm registry provides the exact release, you can install it from your Git project root.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact planstage@0.15.0
+npm install --ignore-scripts --save-dev --save-exact planstage@0.15.1
 npx --offline planstage --version
 ```
 
@@ -119,18 +119,18 @@ To test a local build, build the archive in the source checkout.
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.15.0.tgz"
+ARCHIVE="$PWD/planstage-0.15.1.tgz"
 ```
 
 If you received an archive, verify its SHA-256 and set `ARCHIVE` to its absolute path.
 In the same shell, switch to the root of a trusted Git project with a package.json and
 at least one commit.
-Copy the verified archive to `vendor/planstage-0.15.0.tgz` in the project.
+Copy the verified archive to `vendor/planstage-0.15.1.tgz` in the project.
 Install it by relative path so the dependency works in other checkouts.
 Keep the archive, package.json and package-lock.json together.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.15.0.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.15.1.tgz
 ./node_modules/.bin/planstage --version
 ```
 

@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-In a new Git project [init](coordination.md) connects a format 3 registry. These PlanStage 0.15.0 examples create v4 plans. For older local v2 installations see [catalog migration](migration.md#catalog-migration). Run `node examples/delivery/run.mjs` after building to see three receipts in a temporary Git repository with simulated GitLab responses.
+In a new Git project [init](coordination.md) connects a format 3 registry. These PlanStage 0.15.1 examples create v4 plans. For older local v2 installations see [catalog migration](migration.md#catalog-migration). Run `node examples/delivery/run.mjs` after building to see three receipts in a temporary Git repository with simulated GitLab responses.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |

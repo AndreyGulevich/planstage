@@ -28,7 +28,7 @@ for (const [command, file, managed] of [
   }
   save(file,JSON.stringify({...old,version:"0.11.1"}));
   assert.ok(run([...command,"--dry-run"]).files.includes(file));
-  if (!old.id) for (const version of ["0.12.0","0.12.1","0.13.0","0.13.1","0.14.0"]) {
+  if (!old.id) for (const version of ["0.12.0","0.12.1","0.13.0","0.13.1","0.14.0","0.15.0"]) {
     save(file,JSON.stringify({...old,version}));
     assert.ok(run([...command,"--dry-run"]).files.includes(file));
   }
@@ -156,7 +156,7 @@ test("пять и шесть навыков обновляются до семи
       assert.equal(current.hashes[name],createHash("sha256").update(read(join(directory,name,"SKILL.md"))).digest("hex"));
     return {directory,file,current};
   });
-  for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],[manifest.version,7]]) {
+  for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],["0.15.0",7],[manifest.version,7]]) {
     for(const {file,current,directory} of files) {
       const hashes=Object.fromEntries(names.slice(0,count).map(key=>[key,current.hashes[key]]));
       const raw=JSON.stringify({...current,version,hashes});
