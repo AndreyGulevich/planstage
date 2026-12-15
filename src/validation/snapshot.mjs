@@ -11,7 +11,7 @@ import { redirect } from "../storage/links.mjs";
 import { describe, planRecord } from "../storage/catalog.js";
 import { posix } from 'node:path';
 import { parseDocument, markdown, passport } from '../markdown/parser.mjs';
-import { ids, inspectPlan } from './plan.mjs';
+import { evidence, ids, inspectPlan } from './plan.mjs';
 
 export function documentPaths(storage) {
   const owners = [...storage.owners.values()];
@@ -112,6 +112,34 @@ export function inventory(files, rules) {
   return plans;
 }
 
+// План без строк «Протокол ожидается» сохраняет исходные инструкции.
+// Дописывать результаты можно только в конец 18.6 для перечисленных там CHECK.
+function withoutAppendedResults(raw) {
+  if (!/^CHECK-\d+(?:\.\d+)?\. Пройдено, /m.test(raw)) return raw;
+  const headings = parseDocument(raw).sections;
+  for (let i = headings.length - 1; i >= 0; i--) {
+    const { start, depth } = headings[i];
+    if (depth !== 4 || !raw.startsWith('#### 18.6.', start)) continue;
+    const field = raw.slice(start, headings[i + 1]?.start).trimEnd();
+    const lines = field.split('\n');
+    const results = new Set();
+    while (lines.length > 1) {
+      const line = lines.at(-1);
+      const id = /^(CHECK-\d+(?:\.\d+)?)\. Пройдено, /.exec(line)?.[1];
+      if (!id || results.has(id) || ids(line, 'CHECK').length !== 1 ||
+          !evidence(line, [id]) || !parseDocument(line).urls.length) break;
+      results.add(id);
+      lines.pop();
+    }
+    const instructions = lines.join('\n');
+    if (!results.size || /^CHECK-\d/m.test(instructions)) continue;
+    const listed = new Set(ids(lines.slice(1).join('\n'), 'CHECK'));
+    if ([...results].every(id => listed.has(id)))
+      raw = raw.slice(0, start) + instructions.trimEnd() + raw.slice(start + field.length);
+  }
+  return raw;
+}
+
 // Проекция согласованной части. Не выбрасываем блоки кода из сравнения.
 export function agreement(parts, implementation = false) {
   return parts
@@ -137,6 +165,7 @@ export function agreement(parts, implementation = false) {
           .replace(/^(\| CHECK-\d+ .*?\|[^|\n]*\|[^|\n]*\|[^|\n]*\|)[^|\n]*\|$/gm, '$1');
       if (n === 17)
         return raw.replace(/^(\|\s*ST-[^|\n]+\|(?:[^|\n]*\|){5})[^|\n]*\|[^|\n]*\|$/gm, '$1');
+      if (n === 18 && implementation) raw = withoutAppendedResults(raw);
       if (n === 18)
         return raw
           .replace(/^- \[[xX ]\] /gm, '- ')

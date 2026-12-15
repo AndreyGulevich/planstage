@@ -1,3 +1,8 @@
+import {prepareEdit} from "../../dist/application/stage-edit.js";
+import {revision} from "../../dist/markdown/entities.mjs";
+import {agreement} from "../../dist/validation/snapshot.mjs";
+import {evidence} from "../../dist/validation/plan.mjs";
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import {appendFileSync,readFileSync,existsSync} from "node:fs";
@@ -102,4 +107,54 @@ test("single-owner проверяет GitLab и при повторе запис
   id=42;
   assert.deepEqual(ready(await create()).value,created);
   assert.equal(api.list().length,1);
+});
+
+test("generated stage registry permits only a verified digest of the edited row",()=>{
+  function plan(status,other="Pending",estimate=1) {
+    const table=[
+      "| ID | Result | Dependencies | + | - | Total | MR | Status |",
+      "| ST-01 | First | None | "+estimate+" | 0 | 1 | - | "+status+" |",
+      "| ST-02 | Second | None | 1 | 0 | 1 | - | "+other+" |",
+    ].join("\n");
+    return [
+      "## 17. Registry","","<!-- plan:17 "+revision(table)+" -->",table,"<!-- /plan -->","",
+      "## 18. Details","","### ST-01 First","","#### 18.1. Stage","",
+      "Ветка `first`, "+status+".","","#### 18.2. Scope","","Keep this.","",
+    ].join("\n");
+  }
+  for(const newline of ["\n","\r\n"]) {
+    const format=text=>text.replaceAll("\n",newline);
+    const before=format(plan("Pending"));
+    const start=before.indexOf("| ST-01");
+    const stage={id:"ST-01",start,end:before.indexOf(newline,start),status:"Pending"};
+    const edit=after=>prepareEdit({before,after:format(after),stage,single:true,delivery:"mr"});
+    const updated=plan("In progress");
+    assert.equal(edit(updated).status,"In progress");
+    assert.throws(()=>edit(updated.replace(/[a-f0-9]{64}/,"0".repeat(64))));
+    assert.throws(()=>edit(updated.replace(/[a-f0-9]{64}/,before.match(/[a-f0-9]{64}/)[0])));
+    assert.throws(()=>edit(plan("In progress","Blocked")));
+    assert.throws(()=>edit(plan("In progress","Pending",2)));
+    assert.throws(()=>edit(updated.replace("Keep this.","New scope.")));
+  }
+});
+
+test("legacy stage instructions accept linked results without changing the agreement",()=>{
+  const text="#### 18.6. Checks\n\nRun CHECK-01 and CHECK-02 as specified.";
+  const result=id=>"\n"+id+". Пройдено, [report](report.md)";
+  const section=(raw,implementation=true)=>agreement([{title:"18. Details",raw:raw+"\n\n#### 18.7. Size"}],implementation);
+  const updated=text+result("CHECK-01")+result("CHECK-02");
+  assert.deepEqual(section(updated),section(text));
+  assert.deepEqual(section(text+"\n"+result("CHECK-01")),section(text));
+  assert.notDeepEqual(section(updated+result("CHECK-01")),section(text));
+  const example=body=>"```md\n"+body+"\n```";
+  assert.notDeepEqual(section(example(updated)),section(example(text)));
+  assert.equal(evidence(updated,["CHECK-01","CHECK-02"]),true);
+  assert.equal(evidence(text+result("CHECK-01"),["CHECK-01","CHECK-02"]),false);
+  assert.notDeepEqual(section(updated,false),section(text,false));
+  assert.notDeepEqual(section(updated.replace("Run","Skip")),section(text));
+  assert.notDeepEqual(section(text+result("CHECK-03")),section(text));
+  assert.notDeepEqual(section(text+"\nCHECK-01. Пройдено, no link"),section(text));
+  assert.notDeepEqual(section(updated.replace("18.6.","18.5.")),section(text.replace("18.6.","18.5.")));
+  const canonical="#### 18.6. Checks\n\nCHECK-01. Протокол ожидается.";
+  assert.deepEqual(section(canonical),section(canonical.replace("Протокол ожидается.","Пройдено, [report](report.md)")));
 });

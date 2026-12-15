@@ -2,6 +2,7 @@ import type { Stage } from "../core/model.js";
 import type { PlanStrategy } from "../core/strategy.js";
 import { delivered } from "../core/lifecycle.js";
 import { parseDocument, rows } from "../markdown/parser.mjs";
+import { blocks } from "../markdown/entities.mjs";
 import { range } from "../markdown/sections.mjs";
 
 type EditRequest = {before:string;after:string;stage:Stage;delivery:PlanStrategy["delivery"];single?:boolean};
@@ -32,6 +33,19 @@ export function prepareEdit({before,after,stage,delivery,single}:EditRequest) {
     const status=rows(after.slice(stage.start,after.indexOf("\n",stage.start)))[0]?.[7];
     if (!status) throw Error("Нет статуса этапа");
     before=withStageStatus(before,stage,status);
+  }
+  // Сопоставляем только проверенные SHA-256 одного и того же реестра.
+  // Все остальные байты, включая соседние строки таблицы, проверяются ниже.
+  if (before.includes("<!-- plan:17 ")) {
+    const registry=blocks(before).get("17");
+    if (registry?.kind==="plan" && registry.body<=stage.start && stage.end<registry.to) {
+      const updated=blocks(after).get("17");
+      if (updated?.kind!=="plan" || updated.from!==registry.from)
+        throw Error("Изменения вне этапа");
+      before=before.slice(0,registry.from)+
+        before.slice(registry.from,registry.body).replace(registry.hash,updated.hash)+
+        before.slice(registry.body);
+    }
   }
   const prefix=before.slice(0,stage.start), suffix=before.slice(stage.end);
   const line=after.slice(prefix.length,after.length-suffix.length);
