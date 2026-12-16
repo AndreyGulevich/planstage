@@ -1,59 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="538" viewBox="0 0 900 538" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">План в браузере</title>
-<desc id="desc">Схематичный вид Web UI. План поиска по каталогу связывает этапы API и интерфейса с общим контрактом. Справа можно переключиться с графа на YAML.</desc>
-<defs>
-  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
-    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
-  </radialGradient>
-  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
-    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
-  </pattern>
-</defs>
-<rect width="900" height="538" rx="24" fill="url(#sky)"/>
-<rect width="900" height="538" rx="24" fill="url(#grid)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="599" viewBox="0 0 960 599" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">План в браузере · представление «Доска»</title>
+<desc id="desc">Схематичный вид рабочего пространства Core. API готов, интерфейс в работе, общая проверка в очереди.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="599" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="599" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
-<g transform="translate(49 47) scale(0.8)">
-<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
-</g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">План в браузере</text>
-<text x="862" y="56" text-anchor="end" font-size="22" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">planstage ui</text>
-<rect x="27" y="89" width="846" height="422" rx="18" fill="#f4f5fb" stroke="#c5c6e8" stroke-width="1.5"/>
-<path d="M28 151H872" stroke="#d6dbed" stroke-width="1.5" fill="none"/>
-<path d="M51 118l16 8 16-8v6l-16 8-16-8zM51 127l16 8 16-8v6l-16 8-16-8zM51 115l16-8 16 8-16 8z" stroke="#6244e3" stroke-width="1" fill="#6244e3"/>
-<text x="94" y="129" text-anchor="start" font-size="25" font-weight="700" fill="#1b1e3c">PlanStage</text>
-<text x="341" y="128" text-anchor="middle" font-size="21" font-weight="600" fill="#6244e3">Конструктор</text>
-<path d="M269 150H413" stroke="#6244e3" stroke-width="4" fill="none"/>
-<text x="505" y="128" text-anchor="middle" font-size="21" font-weight="600" fill="#545a77">Каталог</text>
-<text x="650" y="128" text-anchor="middle" font-size="21" font-weight="600" fill="#545a77">Миграция</text>
-<rect x="730" y="103" width="127" height="35" rx="15" fill="#e1f6ee" stroke="none" stroke-width="1.5"/>
-<circle cx="750" cy="121" r="5" fill="#0a8165"/>
-<text x="802" y="128" text-anchor="middle" font-size="18" font-weight="600" fill="#13634f">Локально</text>
-<rect x="45" y="170" width="325" height="321" rx="14" fill="#ffffff" stroke="#dce0f2" stroke-width="1.5"/>
-<text x="65" y="209" text-anchor="start" font-size="25" font-weight="700" fill="#1b1e3c">Поиск в каталоге</text>
-<text x="65" y="246" text-anchor="start" font-size="19" font-weight="600" fill="#596182">Схема плана</text>
-<rect x="64" y="258" width="125" height="43" rx="9" fill="#f0ecff" stroke="#6244e3" stroke-width="1.5"/>
-<text x="126" y="287" text-anchor="middle" font-size="22" font-weight="600" fill="#6244e3">Strict</text>
-<text x="64" y="342" text-anchor="start" font-size="21" font-weight="700" fill="#1b1e3c">Этапы и проверки</text>
-<rect x="64" y="427" width="285" height="45" rx="10" fill="#6244e3" stroke="none" stroke-width="1.5"/>
-<text x="206" y="457" text-anchor="middle" font-size="22" font-weight="600" fill="#fff">Просмотреть</text>
-<rect x="389" y="170" width="466" height="321" rx="14" fill="#1c1e39" stroke="none" stroke-width="1.5"/>
-<rect x="389" y="230" width="466" height="260" rx="14" fill="url(#grid)" stroke="none" stroke-width="1.5"/>
-<text x="408" y="209" text-anchor="start" font-size="23" font-weight="700" fill="#f5f7ff">Предпросмотр</text>
-<rect x="649" y="182" width="89" height="36" rx="9" fill="#444767" stroke="none" stroke-width="1.5"/>
-<text x="693" y="207" text-anchor="middle" font-size="19" font-weight="600" fill="#f5f7ff">Граф</text>
-<text x="793" y="207" text-anchor="middle" font-size="19" font-weight="600" fill="#becae1">YAML</text>
-<path d="M389 229H855" stroke="#363955" stroke-width="2" fill="none"/>
-<path d="M621 325C621 360 509 339 509 383M621 325C621 360 735 339 735 383" stroke="#a499ff" stroke-width="3" fill="none"/>
-<rect x="521" y="250" width="200" height="76" rx="12" fill="#303352" stroke="#686b93" stroke-width="1.5"/>
-<text x="537" y="280" text-anchor="start" font-size="19" font-weight="600" fill="#c3aaff">ST-01 · alice</text>
-<text x="537" y="310" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Контракт</text>
-<rect x="409" y="383" width="200" height="76" rx="12" fill="#303352" stroke="#686b93" stroke-width="1.5"/>
-<text x="425" y="413" text-anchor="start" font-size="19" font-weight="600" fill="#79c7ff">ST-02 · alice</text>
-<text x="425" y="443" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">API</text>
-<rect x="635" y="383" width="200" height="76" rx="12" fill="#303352" stroke="#686b93" stroke-width="1.5"/>
-<text x="651" y="413" text-anchor="start" font-size="19" font-weight="600" fill="#ffca79">ST-03 · bob</text>
-<text x="651" y="443" text-anchor="start" font-size="23" font-weight="600" fill="#f5f7ff">Интерфейс</text>
-<text x="65" y="377" text-anchor="start" font-size="21" font-weight="500" fill="#545a77">3 этапа · 2 исполнителя</text>
-<text x="65" y="406" text-anchor="start" font-size="20" font-weight="600" fill="#6244e3">Параллельно</text>
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">План в браузере · представление «Доска»</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">06 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<rect x="30" y="108" width="900" height="387" rx="16" fill="#f3f5fc" stroke="#374969" stroke-width="1.6"/>
+<rect x="31" y="109" width="220" height="385" rx="16" fill="#151e3b" stroke="none" stroke-width="1.6"/>
+<g transform="translate(67 150) scale(0.8)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="97" y="159" font-size="25" fill="#f6f7ff" font-weight="600" text-anchor="start">PlanStage</text>
+<text x="278" y="159" font-size="32" fill="#242947" font-weight="600" text-anchor="start">Исполнение</text>
+<rect x="722" y="125" width="179" height="49" rx="16" fill="#6346d7" stroke="none" stroke-width="1.6"/>
+<text x="811" y="157" font-size="23" fill="#f6f7ff" font-weight="600" text-anchor="middle">Доска</text>
+<path d="M277 195H901" stroke="#cdd6e6" stroke-width="2" fill="none"/>
+
+<text x="63" y="220" font-size="22" fill="#f6f7ff" font-weight="500" text-anchor="start">Обзор</text>
+
+<text x="63" y="266" font-size="22" fill="#f6f7ff" font-weight="500" text-anchor="start">Моя работа</text>
+
+<text x="63" y="312" font-size="22" fill="#f6f7ff" font-weight="500" text-anchor="start">Планы</text>
+<rect x="44" y="328" width="194" height="41" rx="16" fill="#553caa" stroke="none" stroke-width="1.6"/>
+<text x="63" y="358" font-size="22" fill="#f6f7ff" font-weight="500" text-anchor="start">Исполнение</text>
+
+<text x="63" y="404" font-size="22" fill="#f6f7ff" font-weight="500" text-anchor="start">Проверки</text>
+
+<text x="63" y="450" font-size="22" fill="#f6f7ff" font-weight="500" text-anchor="start">Приёмка</text>
+<text x="278" y="244" font-size="23" fill="#364261" font-weight="600" text-anchor="start">В очереди</text>
+<rect x="278" y="267" width="196" height="156" rx="16" fill="white" stroke="#d7dcea" stroke-width="1.6"/>
+<rect x="279" y="279" width="5" height="129" rx="16" fill="#8b6bf1" stroke="none" stroke-width="1.6"/>
+<text x="299" y="306" font-size="22" fill="#604eb2" font-weight="600" text-anchor="start">T-04</text>
+<text x="299" y="352" font-size="23" fill="#242947" font-weight="600" text-anchor="start">Проверка</text>
+<text x="299" y="396" font-size="21" fill="#53607a" font-weight="400" text-anchor="start">После API</text>
+<text x="491" y="244" font-size="23" fill="#364261" font-weight="600" text-anchor="start">В работе</text>
+<rect x="491" y="267" width="196" height="156" rx="16" fill="white" stroke="#d7dcea" stroke-width="1.6"/>
+<rect x="492" y="279" width="5" height="129" rx="16" fill="#328ada" stroke="none" stroke-width="1.6"/>
+<text x="512" y="306" font-size="22" fill="#604eb2" font-weight="600" text-anchor="start">T-03</text>
+<text x="512" y="352" font-size="23" fill="#242947" font-weight="600" text-anchor="start">Интерфейс</text>
+<text x="512" y="396" font-size="21" fill="#53607a" font-weight="400" text-anchor="start">Агент Б</text>
+<text x="704" y="244" font-size="23" fill="#364261" font-weight="600" text-anchor="start">Готово</text>
+<rect x="704" y="267" width="196" height="156" rx="16" fill="white" stroke="#d7dcea" stroke-width="1.6"/>
+<rect x="705" y="279" width="5" height="129" rx="16" fill="#13a288" stroke="none" stroke-width="1.6"/>
+<text x="725" y="306" font-size="22" fill="#604eb2" font-weight="600" text-anchor="start">T-02</text>
+<text x="725" y="352" font-size="23" fill="#242947" font-weight="600" text-anchor="start">API</text>
+<text x="725" y="396" font-size="21" fill="#53607a" font-weight="400" text-anchor="start">Агент А</text>
+<rect x="30" y="515" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="553" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">planstage ui --core</text>
 </g>
 </svg>

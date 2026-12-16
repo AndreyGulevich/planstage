@@ -2,12 +2,15 @@ import {execFileSync} from "node:child_process";
 import {posix} from "node:path";
 import {read,fingerprint} from "../storage/transactions.mjs";
 import {pathParts} from "../config/roots.mjs";
+import {scopeIds,own,text,hash} from "./decision/common.mjs";
 import {digest,failure} from "./hash.mjs";
 
 export const checkTypes=Object.freeze(["unit","integration","e2e","lint","typecheck","build","contract",
   "documentation","visual","performance","security","accessibility","manual","agent","external","custom"]);
 const tests=new Set(checkTypes.slice(0,3));
-const modes=["plan","focused","affected","stage","full","final"];
+const specialized=new Set(["visual","performance","security","accessibility"]);
+const witnesses=new Set(["manual","agent","external","custom"]);
+const modes=["focused","affected","stage","full","final"];
 const ok=()=>({version:1,status:"READY",reasons:[]});
 
 function matches(glob,path) {
@@ -52,7 +55,13 @@ export async function analyze(input) {
     for(const id of ids) checks.add(id);
     details.push({name,reason,checks:ids});
   };
+  if(!analyzers.length) unknown.push("analyzers");
+  if(analyzers.includes("coverage")&&!input.coverage) unknown.push("coverage");
+  if(analyzers.includes("workspace")&&!Array.isArray(input.packages)) unknown.push("workspace");
+  const usesPaths=analyzers.some(name=>["paths","typescript","dependencies","workspace","coverage"].includes(name));
+  if(usesPaths&&!Array.isArray(input.paths)&&!analyzers.includes("git")) unknown.push("paths");
   const maps=[];
+  const externalInputs=[];
   for(const name of analyzers) {
     try {
       if(name==="git") for(const path of gitPaths(root,input.base)) paths.add(path);
@@ -62,7 +71,8 @@ export async function analyze(input) {
         maps.push(input.dependencies);
       } else if(name==="external") {
         const report=await input.external({paths:[...paths]});
-        if(report.complete!==true) unknown.push(name);
+        if(report.complete!==true || !hash(report.inputDigest)) unknown.push(name);
+        externalInputs.push(report.inputDigest);
         add(name,report.checks,report.reason);
       } else if(name==="requirements") {
         if(!input.requirements) throw Error();
@@ -74,7 +84,7 @@ export async function analyze(input) {
   while(changed) {
     changed=false;
     for(const map of maps) for(const [consumer,dependencies] of Object.entries(map)) {
-      if(!paths.has(consumer) && dependencies.some(path=>paths.has(path))) {
+      if(Array.isArray(dependencies) && !paths.has(consumer) && dependencies.some(path=>paths.has(path))) {
         paths.add(consumer);
         changed=true;
       }
@@ -92,69 +102,143 @@ export async function analyze(input) {
       else add("coverage",input.coverage[path],path);
     }
   }
-  const snapshot={paths:[...paths].sort(),checks:[...checks].sort(),details,unknown:[...new Set(unknown)]};
+  const dependencies={};
+  for(const map of maps) for(const [name,deps] of Object.entries(map)) {
+    if(!Array.isArray(deps)||!deps.every(text)) {unknown.push("dependencies");continue;}
+    Object.defineProperty(dependencies,name,{value:[...new Set([...(own(dependencies,name)??[]),...deps])].sort(),
+      enumerable:true,configurable:true});
+  }
+  const {root:ignored,external,...settings}=input;
+  const snapshot={paths:[...paths].sort(),checks:[...checks].sort(),details,dependencies,
+    settingsDigest:digest({settings,externalInputs}),unknown:[...new Set(unknown)]};
   return {...snapshot,complete:!unknown.length,inputDigest:digest(snapshot)};
 }
 
-export function planChecks({checks=[],rules=[],mode="full",policy="explicit",focus,analysis}) {
-  if(!modes.includes(mode)||!["strict","adaptive","explicit"].includes(policy)) return failure("CHECK_POLICY");
-  const selected=new Map();
-  const affected=new Set(analysis?.checks??[]);
-  const include=(row,explicit)=>{
-    if(!checkTypes.includes(row.type)||!row.id) return failure("INVALID_CHECK");
+/** @param {Pick<import("./types.js").CoreChange,"mode"|"focus"|"unit"|"selectionMode">} input */
+export function verificationScope({mode,focus,unit,selectionMode}) {
+  const explain=mode==="plan";
+  if(!explain && selectionMode!==undefined) throw Error("CHECK_POLICY");
+  if(focus!==undefined && unit!==undefined && focus!==unit) throw Error("CHECK_FOCUS");
+  const target=focus===undefined?unit:focus;
+  const requested=explain?selectionMode:mode;
+  const selection=requested===undefined?(target===undefined?"final":"focused"):requested;
+  if(!modes.includes(selection)) throw Error("CHECK_POLICY");
+  return {mode:selection,focus:target,explain};
+}
+
+/** @param {{plan?:object, checks?:object[], rules?:object[], policy?:string, analysis?:object} &
+ * Pick<import("./types.js").CoreChange,"mode"|"focus"|"selectionMode">} input */
+export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit",focus,analysis,selectionMode}) {
+  if(mode==="plan") {
+    try {mode=verificationScope({mode,focus,selectionMode}).mode;}
+    catch {return failure("CHECK_POLICY");}
+  }
+  if(!modes.includes(mode)||!["strict","adaptive","explicit"].includes(policy) || !Array.isArray(checks) ||
+     !Array.isArray(rules)) return failure("CHECK_POLICY");
+  const bounded=mode==="stage"||mode==="focused";
+  if(!bounded && focus!==undefined) return failure("CHECK_FOCUS");
+  if(bounded && (!text(focus)||plan&&!plan.units.some(u=>u.id===focus&&!u.retired&&(mode!=="stage"||u.kind==="stage"))))
+    return failure("CHECK_FOCUS");
+  const affected=new Set(Array.isArray(analysis?.checks)?analysis.checks:[]);
+  const mandatory=new Set(plan?.requirements?.filter(d=>d.operation==="REMOVED").map(d=>d.absenceCheck));
+  const rows=new Map();
+  const ids=bounded?scopeIds(plan,focus):null;
+  for(const [list,explicit] of [[checks,true],[rules,false]]) for(const row of list) {
+    if(!checkTypes.includes(row?.type)||!text(row.id)||row.unit!=null&&plan&&!plan.units.some(u=>u.id===row.unit)||
+      row.required!=null&&typeof row.required!=="boolean" ||
+      ["files","resources","scenarios"].some(k=>row[k]!=null&&(!Array.isArray(row[k])||!row[k].every(text))))
+      return failure("INVALID_CHECK");
     const required=policy==="strict" || row.required===true || (explicit && row.required!==false) ||
-      (policy==="adaptive" && affected.has(row.id));
-    if((mode==="stage"||mode==="focused") && row.unit && row.unit!==focus) return;
-    if(mode==="affected" && !affected.has(row.id) && !required) return;
-    if(!explicit && !required && !affected.has(row.id)) return;
-    const prev=selected.get(row.id);
-    if(prev && (prev.type!==row.type || prev.unit!==row.unit)) return failure("CHECK_CONFLICT");
-    selected.set(row.id,{...prev,...row,required:required||Boolean(prev?.required),
-      reason:explicit?"explicit":affected.has(row.id)?"affected":"policy"});
-  };
-  for(const row of checks) {const error=include(row,true);if(error) return error;}
-  for(const row of rules) {const error=include(row,false);if(error) return error;}
-  const incomplete=(policy!=="explicit" && analysis?.complete===false) ||
-    [...affected].some(id=>!selected.has(id) && ![...checks,...rules].some(row=>row.id===id));
+      mandatory.has(row.id) || (policy==="adaptive" && affected.has(row.id));
+    const prev=rows.get(row.id);
+    if(prev && ["type","unit","command","environment","files","inputs"].some(k=>digest(prev[k]??null)!==digest(row[k]??null)))
+      return failure("CHECK_CONFLICT");
+    const combined={...prev,...row,required:required||Boolean(prev?.required),
+      reason:explicit?"explicit":prev?.reason??(affected.has(row.id)?"affected":"policy")};
+    if(prev) {
+      for(const field of ["resources","scenarios"]) combined[field]=[...new Set([...(prev[field]??[]),...(row[field]??[])])];
+      combined.fresh=Boolean(prev.fresh||row.fresh);
+    }
+    rows.set(row.id,combined);
+  }
+  const needsAnalysis=policy!=="explicit" || mode==="affected";
+  const incomplete=needsAnalysis && (analysis?.complete!==true || !Array.isArray(analysis.checks) || analysis.unknown?.length) ||
+    policy!=="explicit" && !hash(analysis?.inputDigest) ||
+    [...affected,...mandatory].some(id=>!rows.has(id));
+  const selected=[],excluded=[];
+  for(const row of rows.values()) {
+    const {id,unit,required}=row;
+    if(bounded && unit && !ids.has(unit)) excluded.push({id,unit,required,reason:"outside_focus"});
+    else if(mode==="affected" && !required && !affected.has(id))
+      excluded.push({id,unit,required,reason:incomplete?"coverage_unknown":"unaffected"});
+    else if(mode!=="full" && !required && row.reason==="policy") excluded.push({id,unit,required,reason:"optional"});
+    else selected.push(row);
+  }
   const result=incomplete?failure("COVERAGE_UNKNOWN","UNKNOWN"):ok();
-  return {...result,mode,selected:[...selected.values()],analysis};
+  return {...result,mode,focus,selected,excluded,analysis};
 }
 
 function verified(check,report) {
   if(!report || report.passed!==true || report.revoked || report.complete===false ||
     typeof report.observed!=="string" || !report.observed.trim()) return false;
   if(tests.has(check.type) && !(Number.isSafeInteger(report.selected) && report.selected>0 &&
-      report.executed===report.selected && !report.skipped && !report.failed)) return false;
-  return (check.scenarios??[]).every(s=>report.scenarios?.includes(s));
+      report.executed===report.selected && report.skipped===0 && report.failed===0)) return false;
+  if(specialized.has(check.type) && !text(report.artifact)) return false;
+  if(witnesses.has(check.type) && ![report.performer,report.limitations,report.artifact].every(text)) return false;
+  const {scenarios=[]}=report;
+  return Array.isArray(scenarios) && scenarios.every(text) && (check.scenarios??[]).every(id=>scenarios.includes(id));
 }
-function provenance(check,runner,input) {
-  const files=[...new Set([...(runner.files??[]),...(check.files??[])])].sort();
-  const sources=files.map(name=>[name,fingerprint(input.root,name)]);
-  if(sources.some(([,hash])=>!hash)) return null;
-  if(!runner.version||(!files.length&&!input.inputs)) return null;
-  return digest({check,version:runner.version,environment:runner.environment,inputs:input.inputs,
-    platform:[process.platform,process.arch,process.version],sources,analysis:input.analysis?.inputDigest,
-    scope:input.focus,mode:input.mode??"full",policy:input.policy});
+export function checkInputs(input,check) {
+  const runner=own(input.runners,check.id);
+  const area=scopeIds(input.plan,check.unit);
+  const paths=new Set([...(runner?.files??[]),...(check.files??[]),...(input.analysis?.paths??[])]);
+  for(const item of input.plan?.units??[]) if(area.has(item.id)&&!item.retired)
+    for(const name of item.paths??[]) paths.add(name);
+  for(const name of paths) for(const dependency of own(input.analysis?.dependencies,name)??[]) paths.add(dependency);
+  const files=[...paths].sort(),missing=[],sources=[];
+  if(!files.length&&!text(runner?.noFilesReason)) missing.push("files");
+  if(!text(runner?.version)) missing.push("runner.version");
+  if(input.exactBuild&&!text(input.inputs?.build)) missing.push("build");
+  if(input.analysis?.complete===false) missing.push("analysis");
+  for(const path of files) {
+    let value;
+    try {value=fingerprint(input.root,path);} catch {value=null;}
+    if(!value) missing.push(path);
+    else sources.push([path,value]);
+  }
+  if(missing.length) return {complete:false,files,missing};
+  return {complete:true,files,missing,digest:digest({check,version:runner.version,environment:runner.environment,
+    noFilesReason:runner.noFilesReason,inputs:input.inputs,platform:[process.platform,process.arch,process.version],
+    sources,analysis:input.analysis?.inputDigest,scope:input.focus,mode:input.mode??"full",policy:input.policy})};
+}
+const provenance=(check,input)=>checkInputs(input,check).digest??null;
+
+function reusable(record,key,runner,check) {
+  return key && record && record.key===key && !record.revoked && !runner.revoked && Number.isSafeInteger(record.at) &&
+    Date.now()>=record.at && Date.now()-record.at<Math.min(runner.ttl??Infinity,check.ttl??Infinity) &&
+    record.integrity===digest([key,record.report,record.at]);
 }
 
 // Обработчики передаются доверенной стороной по ID. Из документа не исполняется строка команды.
 export async function runChecks(input) {
   const plan=planChecks(input);
-  if(plan.status!=="READY" || input.mode==="plan") return plan;
+  if(plan.status!=="READY" || input.explain || input.mode==="plan") return plan;
+  const snapshot=new Map(plan.selected.map(check=>[check.id,{check,key:provenance(check,input)}]));
   const run=async check=>{
     const row={id:check.id,type:check.type,required:check.required};
     const runner=Object.hasOwn(input.runners??{},check.id)?input.runners[check.id]:undefined;
     if(typeof runner?.run!=="function") return {...row,status:"UNKNOWN",code:"RUNNER_MISSING"};
     try {
-      const key=provenance(check,runner,input);
+      const {key}=snapshot.get(check.id);
+      if(key!==provenance(check,input)) return {...row,status:"UNKNOWN",code:"INPUT_CHANGED"};
       const old=input.prior?.find(r=>r.id===check.id && r.key===key);
-      if(key && old && old.status==="READY" && !runner.fresh && !check.fresh && !old.revoked &&
-        old.integrity===digest([key,old.report,old.at]) && verified(check,old.report) &&
-        Date.now()>=old.at && Date.now()-old.at<(runner.ttl??Infinity)) return {...old,reused:true};
-      const value=await runner.run({id:check.id,unit:check.unit,scenarios:check.scenarios??[],mode:plan.mode,inputs:input.inputs});
-      if(key!==provenance(check,runner,input)) return {...row,status:"UNKNOWN",code:"INPUT_CHANGED"};
-      const {observed,selected,executed,failed,skipped,passed,scenarios,complete,revoked,artifact,limitations}=value;
-      const report={observed,selected,executed,failed,skipped,passed,scenarios,complete,revoked,artifact,limitations};
+      if(runner.revoked) return {...row,status:"BLOCKED",code:"RUNNER_REVOKED"};
+      if(reusable(old,key,runner,check) && old.status==="READY" && !runner.fresh && !check.fresh &&
+        verified(check,old.report)) return {...old,reused:true};
+      const value=await runner.run({id:check.id,unit:check.unit,scenarios:check.scenarios??[],mode:plan.mode,focus:input.focus,inputs:input.inputs});
+      if(key!==provenance(check,input)) return {...row,status:"UNKNOWN",code:"INPUT_CHANGED"};
+      const {observed,selected,executed,failed,skipped,passed,scenarios,complete,revoked,artifact,limitations,performer}=value;
+      const report={observed,selected,executed,failed,skipped,passed,scenarios,complete,revoked,artifact,limitations,performer};
       const at=Date.now(),valid=verified(check,report);
       return {...row,key,at,report,status:valid?"READY":"BLOCKED",integrity:digest([key,report,at])};
     } catch {return {...row,status:"UNKNOWN",code:"CHECK_UNAVAILABLE"};}
@@ -170,6 +254,12 @@ export async function runChecks(input) {
       pending.splice(pending.indexOf(check),1);
     }
     results.push(...await Promise.all(batch.map(run)));
+  }
+  // Поздний обработчик может изменить вход уже проверенного задания.
+  // В таком случае даже предыдущий успешный отчёт нельзя сохранить для повтора.
+  for(const [index,{id,type,required}] of results.entries()) {
+    const {check,key}=snapshot.get(id);
+    if(key!==provenance(check,input)) results[index]={id,type,required,status:"UNKNOWN",code:"INPUT_CHANGED"};
   }
   const failures=results.filter(row=>row.required && row.status!=="READY");
   return {...plan,results,status:failures.some(r=>r.status==="BLOCKED")?"BLOCKED":failures.length?"UNKNOWN":"READY",
@@ -189,23 +279,24 @@ export function checkSnapshot(input) {
   const view=planChecks(input);
   const keys=(view.selected??[]).map(row=>{
     const runner=input.runners?.[row.id];
-    return {id:row.id,required:row.required,key:runner?provenance(row,runner,input):null};
+    return {id:row.id,required:row.required,key:runner?provenance(row,input):null};
   });
-  return {view,keys,digest:digest(keys)};
+  return {view,keys,digest:digest({mode:view.mode,focus:view.focus,status:view.status,keys})};
 }
 
 export function checkCoverage(input,results) {
   const {view,keys}=checkSnapshot(input);
   if(view.status!=="READY") return view;
+  const passed=[],reasons=[];
   for(const {id,key,required} of keys) {
-    if(!required) continue;
     const record=results?.find(r=>r.id===id);
-    const runner=input.runners?.[id];
-    if(!record || !key || record.key!==key || record.revoked || record.at>Date.now() ||
-        Date.now()-record.at>=(runner.ttl??Infinity) || record.integrity!==digest([key,record.report,record.at]))
-      return failure("CHECK_NOT_CURRENT","UNKNOWN",id);
-    if(record.status!=="READY"||!verified(view.selected.find(c=>c.id===id),record.report))
-      return failure("CHECK_FAILED","BLOCKED",id);
+    const runner=own(input.runners,id);
+    const check=view.selected.find(c=>c.id===id);
+    if(!reusable(record,key,runner,check)) {
+      if(required) reasons.push({status:"UNKNOWN",code:"CHECK_NOT_CURRENT",message:id,target:id});
+    } else if(record.status!=="READY"||!verified(check,record.report)) {
+      if(required) reasons.push({status:"BLOCKED",code:"CHECK_FAILED",message:id,target:id});
+    } else passed.push(id);
   }
-  return ok();
+  return {...ok(),passed,reasons,status:reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":reasons.length?"UNKNOWN":"READY"};
 }

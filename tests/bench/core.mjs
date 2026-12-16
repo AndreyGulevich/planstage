@@ -44,7 +44,44 @@ async function measure(name,count,task) {
   console.log(JSON.stringify({version,node:process.version,count,name,repeats,cold:+cold.toFixed(2),
     median:q(.5),p95:q(.95),bytes:name==="startup"?null:bytes,external:0}));
 }
-for(const [count,stages] of [[0,2],[1000,50]]) {
+// Независимые этапы B08. Считаем вызовы адаптера, включая проверку права чтения.
+async function observations(n) {
+  const root=fs.mkdtempSync(join(tmpdir(),"ps-read-"));
+  try {
+    execFileSync("git",["init","-q"],{cwd:root});
+    let calls=0,groups=0,rows=0;
+    const observe=()=>{calls++;return {};};
+    const observeMany=async ({revision,requests})=>{
+      groups++;
+      rows+=requests.length;
+      return {revision,results:Object.fromEntries(requests.map(({key})=>[key,{}]))};
+    };
+    const sequential=createPlanStageCore({root,observe});
+    const grouped=createPlanStageCore({root,observe,observeMany});
+    const id="timer";
+    const input={id,action:"create",goal:"60",units:Array.from({length:n},(_,i)=>({id:"A"+i,title:"T"+i,kind:"stage"}))};
+    const {digest,operationId}=await sequential.preview(input);
+    assert.equal((await sequential.apply({...input,digest,operationId})).status,"READY");
+    for(const api of [sequential,grouped]) for(const action of ["status","next","context"]) {
+      calls=groups=rows=bytes=0;
+      const start=performance.now();
+      const result=await api.read({id,action});
+      const ms=+(performance.now()-start).toFixed(2);
+      assert.equal(result.status,"READY");
+      assert.equal((result.next??result.unit).id,"A0");
+      if(api===grouped) {
+        assert.equal(groups,1);
+        assert.equal(calls,2);
+        assert.equal(rows,action==="status"?2*n+1:n);
+      }
+      console.log(JSON.stringify({version,node:process.version,n,action,calls,groups,rows,ms,bytes}));
+    }
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+}
+
+if(process.argv[3]==="--observations") {
+  for(const n of [1,2,10,50]) await observations(n);
+} else for(const [count,stages] of [[0,2],[1000,50]]) {
   const root=fs.mkdtempSync(join(tmpdir(),"ps-bench-"));
   const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:root,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
   try {

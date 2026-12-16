@@ -179,7 +179,10 @@ test("одна рабочая копия в UI и CLI",async t=>{
     const command=external?basename(path):"planstage";
     desktop.checkCommand=desktop.planningCommand=command;
     const options={...settings,desktop};
-    const {call}=await session(t,{root,options},client.startUI);
+    const {call:post}=await session(t,{root,options},client.startUI);
+    // Между запросами spawnSync надолго останавливает цикл событий сервера.
+    // Завершаем соединение с ответом, чтобы не использовать просроченный сокет.
+    const call=(action,input)=>post(action,input,200,{connection:"close"});
     const api=client.createPlanStage({root,...options});
     const cli=(args,input,code=0)=>{
       const {capabilities,history,messages,thread}=desktop;

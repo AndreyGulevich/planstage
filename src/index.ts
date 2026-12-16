@@ -1,10 +1,12 @@
+export {resolveExtensionResult} from "./application/core-extension-results.mjs";
+export type {ExtensionByKind,ExtensionValues,ExtensionProvider,ExtensionOptions,ExtensionEvent} from "./kernel/extension-types.js";
 export type * from "./kernel/types.js";
 export { createPlanStageCore } from "./application/core.mjs";
 export * as coreClients from "./kernel/clients.mjs";
 export * as coreDecision from "./kernel/decision/index.mjs";
 export * as corePlanning from "./kernel/planning/index.mjs";
 export * as coreChecks from "./kernel/checks.mjs";
-export * as coreMigration from "./kernel/legacy/index.mjs";
+export * as coreMigration from "./application/core-migration-public.mjs";
 export { createExtensions } from "./kernel/extensions.mjs";
 export type { VerificationReport } from "./application/verify-change.js";
 export { resolveActor, type Actor } from "./application/actor.mjs";

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="429" viewBox="0 0 960 429" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Как считать размер изменения</title>
+<desc id="desc">При лимите в 100 строк 65 добавленных и 40 удалённых дают 105 строк изменений. В жёстком режиме возникает блокировка.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="429" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="429" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">Как считать размер изменения</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">26 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<text x="48" y="150" font-size="26" fill="#f6f7ff" font-weight="600" text-anchor="start">Пример ограничения задачи</text>
+<text x="909" y="150" font-size="24" fill="#ffca79" font-weight="600" text-anchor="end">Лимит 100 строк</text>
+<rect x="48" y="193" width="864" height="62" rx="16" fill="#0c152b" stroke="none" stroke-width="1.6"/>
+<rect x="48" y="193" width="505" height="62" rx="8" fill="#296bab" stroke="none" stroke-width="1.6"/>
+<rect x="553" y="193" width="310" height="62" rx="8" fill="#a75268" stroke="none" stroke-width="1.6"/>
+<text x="295" y="234" font-size="26" fill="#f6f7ff" font-weight="600" text-anchor="middle">+65 добавлено</text>
+<text x="685" y="234" font-size="25" fill="#f6f7ff" font-weight="600" text-anchor="middle">−40 удалено</text>
+<path d="M824 169V279" stroke="#ffca79" stroke-width="4" fill="none"/>
+<text x="48" y="314" font-size="29" fill="#f6f7ff" font-weight="600" text-anchor="start">65 + 40 = 105 строк</text>
+<text x="910" y="314" font-size="25" fill="#ff93aa" font-weight="600" text-anchor="end">Превышение на 5 строк</text>
+<rect x="30" y="345" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="383" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">При неполных данных о размере жёсткий лимит даёт UNKNOWN.</text>
+</g>
+</svg>

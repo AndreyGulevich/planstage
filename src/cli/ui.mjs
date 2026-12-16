@@ -29,11 +29,11 @@ const actions = new Set(["catalog", "sections", "preview", "create", "previewPre
  */
 export async function startUI(root, options = {}) {
   const { desktop, registry, config, trusted, provider, hooks } = options;
-  const core=options.core && createPlanStageCore({...options.core,root});
+  const core=options.core && createPlanStageCore({desktop,...options.core,root});
   const files=core?coreAssets:assets;
   const settings = { root, desktop, registry, config, trusted, provider, hooks };
   if ("authority" in options) throw Error("Параметр authority удалён");
-  const codex = desktop && (await import("./codex.mjs")).codexRoutes(settings);
+  const codex = !core && desktop && (await import("./codex.mjs")).codexRoutes(settings);
   let key = secret(),
     localChoice,
     token,
@@ -149,7 +149,8 @@ export async function startUI(root, options = {}) {
       token = null;
       server.close();
       server.closeAllConnections();
-      codex?.close();
+      codex?.close?.();
+      if(core) (options.core.desktop??desktop)?.close?.();
     },
   };
 }

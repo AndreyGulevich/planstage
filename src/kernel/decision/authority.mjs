@@ -2,7 +2,7 @@ import { current, fresh, own, outcome, text, validTime, hash } from './common.mj
 
 const modes = ['none', 'single-owner', 'self', 'planned', 'coordinator']
 const external = ['gitlab', 'github', 'external']
-const controlled = ['implement', 'resume', 'claim', 'write', 'deliver', 'complete', 'transfer']
+const controlled = ['implement', 'resume', 'claim', 'write', 'deliver', 'complete', 'transfer', 'sync', 'link']
 
 function identify(c, identity, { actor, plan, now }, out) {
   if (!actor || !text(actor.id)) {
@@ -37,7 +37,7 @@ function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out
   if (external.includes(identity)) {
     out.need(owner.source && owner.server && owner.project ? owner.source === identity && owner.server === c.server && owner.project === plan.project : undefined,
       'OWNER_SCOPE', 'Не подтверждены проект и источник владельца')
-  } else if (owner.workspace != null && owner.workspace !== actor.workspace) out.block('OWNER_WORKSPACE', 'Требуется новая локальная привязка')
+  } else if (owner.bindingChanged || owner.workspace != null && owner.workspace !== actor.workspace) out.block('OWNER_WORKSPACE', 'Требуется новая локальная привязка')
   const same = actor.id === owner.id && (!actor.principal || actor.principal === owner.id)
   if (same && actor.kind !== 'agent') {
     if ((external.includes(identity) || c.humanOnly) && actor.kind !== 'human') {
@@ -64,14 +64,21 @@ function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out
   if (!granted) out.block('DELEGATION_DENIED', 'Нет действующей делегации на этот предмет и действие')
 }
 
-export function authority(input, out) {
-  const { policy, action, plan, actor, facts, unit } = input
+export function resolveCoordination(policy) {
   const c = policy.coordination ?? {}
   const mode = c.mode === 'custom' ? c.assignment : c.mode ?? 'none'
   const assigned = ['self', 'planned', 'coordinator'].includes(mode)
   const identity = c.identity ?? (mode === 'none' ? 'none' : 'local')
   const registry = c.registry ?? 'none'
   const exclusivity = c.exclusivity ?? (assigned ? 'task' : 'none')
+  return { ...c, mode, assignment: mode, identity, registry, exclusivity, assigned,
+    delegation: c.delegation ?? 'none', claimRequired: assigned || !['none', 'advisory'].includes(exclusivity) }
+}
+
+export function authority(input, out) {
+  const { policy, action, plan, actor, facts, unit } = input
+  const c = resolveCoordination(policy)
+  const { mode, assigned, registry, identity, exclusivity } = c
   if (!modes.includes(mode) || !['none', 'local', ...external].includes(identity) ||
       !['none', 'agents', 'team', 'explicit'].includes(c.delegation ?? 'none') ||
       !['none', 'local', 'shared', 'external'].includes(registry) ||
@@ -94,7 +101,7 @@ export function authority(input, out) {
   const draftWrite = action === 'write' && plan.status === 'draft' && unit == null
   if (confirmed && mode === 'single-owner' && controlled.includes(action) && !draftWrite) ownerAccess(input, c, identity, out)
   if (action === 'assign' && mode !== 'coordinator') out.block('COORDINATOR_REQUIRED', 'Назначает только координатор')
-  return { ...c, mode, identity, registry, exclusivity, claimRequired: assigned || !['none', 'advisory'].includes(exclusivity) }
+  return c
 }
 
 export function transferOwnership({ plan, policy = {}, facts = {}, actor, successor, reason, now }) {
@@ -112,7 +119,7 @@ export function transferOwnership({ plan, policy = {}, facts = {}, actor, succes
   if (current(transfer, now, out, 'TRANSFER_REQUIRED')) {
     out.need(transfer.authorized, 'TRANSFER_AUTHORITY', 'Не подтверждены полномочия на передачу')
     if (transfer.from !== owner?.id || transfer.to !== successor?.id || transfer.decision !== 'approved' ||
-        transfer.revision !== out.revision || transfer.ownershipGeneration !== generation || transfer.policyDigest !== out.policyDigest) {
+        transfer.revision !== out.revision || transfer.ownershipGeneration !== generation || !out.matchesPolicy(transfer.policyDigest)) {
       out.block('TRANSFER_MISMATCH', 'Не подтверждена передача текущего владения')
     }
     if (c.transfer?.requireMerge || c.transfer?.enterprise) {

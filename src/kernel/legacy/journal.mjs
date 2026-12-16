@@ -15,8 +15,8 @@ const areaOf = root=>safe(localArea(root),"migration");
 const backupName = operationId=>"backup-"+sha256(operationId)+".json";
 export const backupPath = (root,operationId)=>safe(areaOf(root),backupName(operationId));
 
-export function readJournal(root) {
-  const row = migrationRecord(areaOf(root));
+export function readJournal(root,area=localArea(root)) {
+  const row = migrationRecord(safe(area,"migration"));
   if (row) requireThat(row.root===realpathSync(root) && opId(row.operationId),"MIGRATION_JOURNAL_CORRUPT");
   return row;
 }
@@ -25,9 +25,11 @@ export function readJournal(root) {
  * @param {string} root
  * @returns {import("./index.mjs").MigrationDecision & {active:boolean,phase?:string}}
  */
-export function migrationState(root) {
+export function migrationState(root) {return migrationStateAt(root);}
+
+export function migrationStateAt(root,area=undefined) {
   try {
-    const row = readJournal(root);
+    const row = readJournal(root,area);
     if (!row || row.phase==="returned") return ready({active:false});
     const {operationId,project,ids,phase} = row;
     if (phase!=="active") return {...refused("MIGRATION_IN_PROGRESS"),operationId,project,ids,phase,active:false};
@@ -87,7 +89,8 @@ export function verifyModel(root,data,load) {
     requireThat(actual && hash(actual)===hash(original),"MIGRATION_MODEL_CHANGED");
     for (const unit of actual.units) {
       if (!unit.blocked && original.legacy.status!=="verifying") continue;
-      const decision = decide({plan:actual,policy:{coordination:{mode:"none"}},action:"implement",unit:unit.id,
+      const policy={...data.corePolicy,coordination:{...data.corePolicy?.coordination,...actual.coordination}};
+      const decision = decide({plan:actual,policy,action:"implement",unit:unit.id,
         now:"2000-01-01T00:00:00.000Z",facts:{}});
       requireThat(decision.status==="BLOCKED","EXECUTION_RESTRICTION_LOST");
     }

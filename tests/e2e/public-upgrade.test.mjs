@@ -206,7 +206,7 @@ async function checkLegacyRegistry(old,root,run) {
   ready(await api.managed.publishBasis(request(plan)));
   const registry=old.localRegistry(root,"repo");
   const original=hashes(root), snapshot=await registry.read("repo");
-  const denied=run(["create","--slug","denied","--name","Denied","--issue","TASK"],1);
+  const denied=run(["create","--schema-version","4","--slug","denied","--name","Denied","--issue","TASK"],1);
   assert.deepEqual(denied.reasons,["LEGACY_REGISTRY"]);
   assert.match(JSON.stringify(run(["update"],1)),/LEGACY_REGISTRY/);
   assert.match(JSON.stringify(run(["agent","update","--agents","codex"],2)),/LEGACY_REGISTRY/);
@@ -252,7 +252,7 @@ for (const [source, key, digest] of [
   ["0.13.1", "PLANSTAGE_0131_ARCHIVE", "7e6d3af267b691e9a4e925283155dd2d32765a855cad62c9b14a6099a93291fa"],
   ["0.14.0", "PLANSTAGE_0140_ARCHIVE", "242b18c4b6c23a2d9c065a1234b8735ea9465fcd76d0919ede70c04d7119875b"],
   ["0.15.0", "PLANSTAGE_0150_ARCHIVE", "5bbd3c4a04b84e97fc6aac050eae9483cca676fd0d02f7809323a5e46943789d"],
-]) test(`Обновление установленного PlanStage ${source} до 0.16.0-alpha.1`,
+]) test(`Обновление установленного PlanStage ${source} до 0.16.0-alpha.2`,
   {skip:!process.env[key]},async()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
@@ -265,7 +265,7 @@ for (const [source, key, digest] of [
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
-    assert.equal(version(bin),"0.16.0-alpha.1");
+    assert.equal(version(bin),"0.16.0-alpha.2");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     const connected=["0.13.0","0.13.1","0.14.0","0.15.0"].includes(source);
@@ -281,9 +281,31 @@ for (const [source, key, digest] of [
       const text=historical.render({id,title:"Таймер",sections:sections(2,null)});
       writeFileSync(file,text);
       const oldView=historical.locate(id);
-      const migrate=(mode,input={},isolated=false)=>JSON.parse(execFileSync(process.execPath,[bin,"core","migrate",
+      const denied=spawnSync(process.execPath,[bin,"core","migrate","preview","--json"],
+        {cwd:root,input:"{}",encoding:"utf8"});
+      assert.equal(denied.status,2,denied.stdout);
+      assert.equal(JSON.parse(denied.stdout).reasons[0].code,"ADMISSION_UNPROVEN");
+      assert.equal(readFileSync(file,"utf8"),text);
+      // В каждом процессе решение для этапа заново получает установленный
+      // клиент 0.15.0. Адаптер не принимает разрешение из входного JSON.
+      const adapter=join(previousDir,"migration-cli.mjs");
+      writeFileSync(adapter,`
+        import {createPlanStage} from "planstage";
+        import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
+        const previous=createPlanStage({root:process.cwd()});
+        async function legacyAdmission({action,plan,unit,actor}) {
+          if(action==="status") return previous.locate(plan.id)?.revision===plan.legacy.revision?
+            {status:"READY",reasons:[]}:{status:"BLOCKED",reasons:[{code:"STALE_REVISION"}]};
+          if(action!=="begin"||!unit) return {status:"UNKNOWN",reasons:[{code:"UNSUPPORTED_ACTION"}]};
+          return previous.eligibility(plan.id,unit,undefined,{actor:actor.id});
+        }
+        await runCLI(process.argv.slice(2),{core:{legacyAdmission}});
+      `);
+      const migrate=(mode,input={},isolated=false)=>JSON.parse(execFileSync(process.execPath,[adapter,"core","migrate",
         mode,...(isolated?["--isolated-copy"]:[]),"--json"],{cwd:root,input:JSON.stringify(input),encoding:"utf8"}));
       const preview=ready(migrate("preview"));
+      assert.deepEqual(preview.inventory.admissions.checks.filter(row=>row.action==="begin")
+        .map(row=>[row.unit,row.before,row.after]),[["ST-01","READY","READY"],["ST-02","BLOCKED","BLOCKED"]]);
       assert.deepEqual(preview.plans.map(p=>p.id),[id]);
       const request={operationId:"trial-01"};
       ready(migrate("apply",{...request,digest:preview.digest},true));
@@ -323,7 +345,7 @@ for (const [source, key, digest] of [
         const entries=Object.entries(data.hashes);
         assert.ok(entries.length);
         assert.equal(data.registryFormat,connected && !data.id ? 3 : undefined);
-        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.1"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
+        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.2"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
         for (const [name,digest] of entries) {
           const content=read(path(name));
           const input=name==="AGENTS.md" ? managedBlock.exec(content.toString())?.[0] : content;
@@ -341,8 +363,8 @@ for (const [source, key, digest] of [
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.1");
-      checkManifest("0.16.0-alpha.1");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.2");
+      checkManifest("0.16.0-alpha.2");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -392,7 +414,7 @@ test("Чтение и откат к 0.10.0 сохраняют SHA-256 докум
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.16.0-alpha.1");
+    assert.equal(candidate.version, "0.16.0-alpha.2");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));
@@ -428,7 +450,7 @@ composition:
     const current=candidate.createPlanStage({root});
     assert.equal(current.locate(input.plan).revision,input.revision);
     assert.deepEqual((await current.managed.publishBasis(input)).reasons,["LEGACY_REGISTRY"]);
-    assert.deepEqual(run(["create","--slug","denied","--name","Denied","--issue","TASK"],1).reasons,["LEGACY_REGISTRY"]);
+    assert.deepEqual(run(["create","--schema-version","4","--slug","denied","--name","Denied","--issue","TASK"],1).reasons,["LEGACY_REGISTRY"]);
     assert.deepEqual(hashes(root), original);
     assert.equal((await candidate.localRegistry(root, "repo").read("repo")).version, version);
     assert.deepEqual(previous("list"), baseline);
@@ -436,7 +458,7 @@ composition:
     assert.deepEqual(hashes(root), original);
     assert.equal((await registry.read("repo")).version, version);
     const fresh=emptyProject();
-    const project=fresh.run(["init","--non-interactive","--agents","none"]).registry.project;
+    const project=fresh.run(["init","--schema-version","4","--non-interactive","--agents","none"]).registry.project;
     const active=candidate.localRegistry(fresh.cwd,project);
     const snapshot=await active.read(project);
     const files=hashes(fresh.cwd);
@@ -446,3 +468,38 @@ composition:
     assert.deepEqual(hashes(fresh.cwd),files);
     assert.deepEqual(await active.read(project),snapshot);
   });
+
+test("Запуск испытаний требует явного модуля и полных обезличенных результатов",async()=>{
+  const {caseResult,trialExitCode,permitted}=await import("../qualification/run.mjs");
+  const trial={environment:"local",packageDigest:hash("archive")};
+  const row=caseResult(trial,{scenario:"test",client:"api",actorRole:"owner",policy:"local",expected:"READY",actual:"READY"});
+  assert.equal(trialExitCode([row]),0);
+  assert.equal(trialExitCode([{...row,actual:"BLOCKED"}]),1);
+  assert.equal(trialExitCode([{...row,actual:"UNKNOWN"}]),2);
+  assert.equal(trialExitCode([{...row,actual:"UNKNOWN",expected:"UNKNOWN",reasons:["CI_UNAVAILABLE"]}]),0);
+  for(const cases of [[],[{}],[{...row,packageDigest:"x"}],[{...row,effects:"0"}],[{...row,reasons:[{}]}]])
+    assert.equal(trialExitCode(cases),2);
+  assert.equal(permitted({},"apply","here"),false);
+  assert.equal(permitted({allow:[{effect:"apply",target:"here",disposable:true}]},"apply","elsewhere"),false);
+  const module=join(temp,"private-harness.mjs");
+  writeFileSync(module,'export function createTrial() { throw Error(import.meta.url) }');
+  for(const path of ["relative.mjs",module]) {
+    const result=spawnSync(process.execPath,["tests/qualification/run.mjs","consumer",path],{encoding:"utf8"});
+    assert.equal(result.status,2);
+    assert.ok(!result.stdout.includes(path));
+    assert.ok(JSON.parse(result.stdout).cases.length);
+    assert.equal(result.stderr,"");
+  }
+  const copies=[emptyProject(),emptyProject()].map(({cwd:root})=>({root,disposable:true}));
+  for(const [roots,status,reason] of [[copies,2,"ADMISSION_UNPROVEN"],[[copies[0],copies[0]],1,"UNSAFE_COPIES"]]) {
+    const options={...trial,copies:roots};
+    writeFileSync(module,`export function createTrial(name) {
+      if(name!=="consumer") throw Error("wrong scenario");
+      return {...${JSON.stringify(options)}, privateField:import.meta.url};
+    }`);
+    const result=spawnSync(process.execPath,["tests/qualification/run.mjs","consumer",module],{encoding:"utf8"});
+    assert.equal(result.status,status,result.stderr);
+    assert.equal(JSON.parse(result.stdout).cases[0].reasons[0],reason);
+    assert.ok(!result.stdout.includes(temp) && !result.stdout.includes("privateField"));
+  }
+});

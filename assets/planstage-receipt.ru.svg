@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="489" viewBox="0 0 960 489" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Что остаётся после закрытия</title>
+<desc id="desc">Протокол сохраняет решения, поставки и основания приёмки конкретного поколения. Текущая оценка может измениться при отзыве фактов.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="489" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="489" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">Что остаётся после закрытия</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">42 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<rect x="30" y="108" width="444" height="280" rx="16" fill="#172441" stroke="#374969" stroke-width="1.6"/>
+<text x="56" y="152" font-size="28" fill="#c1a8ff" font-weight="600" text-anchor="start">История</text>
+<text x="56" y="192" font-size="23" fill="#f6f7ff" font-weight="400" text-anchor="start">Поколение 1 · принято</text>
+<path d="M54 211h396" stroke="#374969" stroke-width="2" fill="none"/>
+<circle cx="62" cy="248" r="5" fill="#c1a8ff" stroke="none" stroke-width="2.4"/>
+<text x="82" y="256" font-size="24" fill="#c0cce3" font-weight="400" text-anchor="start">Условия на дату решения</text>
+<circle cx="62" cy="299" r="5" fill="#c1a8ff" stroke="none" stroke-width="2.4"/>
+<text x="82" y="307" font-size="24" fill="#c0cce3" font-weight="400" text-anchor="start">Учтённые голоса</text>
+<circle cx="62" cy="350" r="5" fill="#c1a8ff" stroke="none" stroke-width="2.4"/>
+<text x="82" y="358" font-size="24" fill="#c0cce3" font-weight="400" text-anchor="start">Подтверждённые цели</text>
+<rect x="486" y="108" width="444" height="280" rx="16" fill="#172441" stroke="#374969" stroke-width="1.6"/>
+<text x="512" y="152" font-size="28" fill="#62efd2" font-weight="600" text-anchor="start">Сейчас</text>
+<text x="512" y="192" font-size="23" fill="#f6f7ff" font-weight="400" text-anchor="start">Данные проверяют заново</text>
+<path d="M510 211h396" stroke="#374969" stroke-width="2" fill="none"/>
+<circle cx="518" cy="248" r="5" fill="#62efd2" stroke="none" stroke-width="2.4"/>
+<text x="538" y="256" font-size="24" fill="#c0cce3" font-weight="400" text-anchor="start">Отзыв согласования</text>
+<circle cx="518" cy="299" r="5" fill="#62efd2" stroke="none" stroke-width="2.4"/>
+<text x="538" y="307" font-size="24" fill="#c0cce3" font-weight="400" text-anchor="start">Изменения источника</text>
+<circle cx="518" cy="350" r="5" fill="#62efd2" stroke="none" stroke-width="2.4"/>
+<text x="538" y="358" font-size="24" fill="#c0cce3" font-weight="400" text-anchor="start">Новая оценка допуска</text>
+<rect x="30" y="405" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="443" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">Отзыв доказательства не переписывает прошлое решение.</text>
+</g>
+</svg>

@@ -86,3 +86,213 @@ test("Пример из навыка создаёт план, по ID опера
   assert.equal(result.plan.version,5);
   assert.deepEqual(run(calls[2],view),result);
 });
+
+test("Экспорт показывает семь соответствий и сохраняет прежний изменённый навык",t=>{
+  const root=project(t),dir=join(root,".agents/skills/planstage-implement");
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,"SKILL.md"),"Наша инструкция");
+  const input={clients:["codex"]};
+  const view=clients.preview(root,input);
+  assert.equal(view.mappings.length,7);
+  assert.equal(view.conflicts[0].path,".agents/skills/planstage-implement/SKILL.md");
+  assert.equal(view.mappings.find(m=>m.from==="planning").separate,true);
+  assert.equal(clients.apply(root,{...input,digest:view.digest}).status,"READY");
+  assert.equal(readFileSync(join(dir,"SKILL.md"),"utf8"),"Наша инструкция");
+});
+
+const desktopRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"execute",id:"timer",unit:"ST-01"};
+async function desktopProject(t,observe) {
+  const root=project(t);
+  const policy={coordination:{mode:"single-owner",identity:"local"}};
+  const state={profileHash:"local",cwd:root,type:"idle",intent:"implement",enqueueCalls:0};
+  const desktop={
+    probe:async()=>state.incompatible?{profileHash:"",reasons:["CODEX_VERSION"]}:
+      {profileHash:state.profileHash,canOpen:true,canDiscuss:true,canImplement:true,canPlan:false},
+    read:async id=>({id,cwd:state.cwd,status:{type:state.type}}),
+    open:async()=>{},
+    confirmIntent:async(thread,intent)=>thread==="bound"&&state.intent===intent,
+    lookup:async()=>({status:"UNKNOWN"}),
+    enqueue:async()=>{state.enqueueCalls++;return {queueId:"one"};}
+  };
+  const connect=()=>api.createPlanStageCore({root,actor:{id:"alice"},policy,desktop,observe});
+  const core=connect();
+  const change=async input=>{
+    const {operationId,digest}=await core.preview(input);
+    assert.equal((await core.apply({...input,operationId,digest})).status,"READY");
+  };
+  await change({action:"create",id:"timer",goal:"60s",units:[{id:"ST-01",kind:"stage",title:"Timer"}]});
+  return {root,core,connect,state,desktop,change};
+}
+
+for(const [reason,alter] of [
+  ["CODEX_VERSION",({state})=>state.incompatible=true],
+  ["THREAD_NOT_IDLE",({state})=>state.type="notLoaded"],
+  ["THREAD_BINDING",({state})=>state.cwd=tmpdir()],
+  ["THREAD_INTENT",({state})=>state.intent="discuss"],
+  ["NOT_OWNER",({change})=>change({action:"transfer",id:"timer",owner:"bob",reason:"Смена"})],
+  ["DESKTOP_LOOKUP_REQUIRED",({desktop})=>delete desktop.lookup],
+  ["DESKTOP_INTENT_REQUIRED",({desktop})=>desktop.confirmIntent=true]
+]) test("Desktop сохраняет ручной контекст без отправки · "+reason,async t=>{
+  const fixture=await desktopProject(t);
+  const {core,state}=fixture;
+  const {operationId,digest}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  await alter(fixture);
+  const status=()=>core.read({action:"status",id:"timer"});
+  const before=await status();
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
+  assert.equal(state.enqueueCalls,0);
+  assert.notEqual(result.status,"READY");
+  assert.ok(result.reasons.some(r=>r.code===reason),JSON.stringify(result.reasons));
+  assert.ok(result.nextActions.includes("context"));
+  const manual=await core.read({action:"context",id:"timer",unit:"ST-01"});
+  assert.equal(manual.authority.confirmed,false);
+  assert.deepEqual((await status()).revisions,before.revisions);
+  if(reason==="DESKTOP_LOOKUP_REQUIRED"||reason==="DESKTOP_INTENT_REQUIRED") {
+    const {capabilities}=await core.tools({tool:"desktop",mode:"inspect"});
+    assert.equal(capabilities.open.available,true);
+    assert.equal(capabilities.discuss.available,false);
+    assert.equal(capabilities.execute.available,false);
+    assert.equal(capabilities.plan.available,false);
+  }
+});
+
+test("Отзыв намерения между проверкой и очередью отменяет отправку",async t=>{
+  const {core,state,desktop}=await desktopProject(t);
+  const {operationId,digest}=await core.tools(desktopRequest);
+  let confirmations=0;
+  desktop.confirmIntent=async()=>++confirmations<=2;
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(result.reasons[0].code,"THREAD_INTENT");
+});
+
+test("После перезапуска ищем точный ID на всех страницах без повторной отправки",async t=>{
+  const {desktop:provider}=await import("../../dist/providers/codex-desktop.mjs");
+  const {root,core,desktop,connect,state}=await desktopProject(t);
+  const {operationId,digest}=await core.tools(desktopRequest);
+  const request={...desktopRequest,mode:"apply",operationId,digest};
+  desktop.enqueue=async()=>{state.enqueueCalls++;throw Error("Ответ потерян");};
+  assert.equal((await core.tools(request)).status,"UNKNOWN");
+  const page=(data=[],nextCursor=null)=>({data,nextCursor});
+  let queue=[],history=[],calls=0;
+  desktop.lookup=provider(root,{}).lookup;
+  desktop.queue=async(thread,cursor)=>{
+    calls++;
+    return cursor==="next"?page(queue):page([{id:"unrelated",clientUserMessageId:"other"}],"next");
+  };
+  desktop.turns=async(thread,cursor)=>cursor==="older"?page([{id:"past",status:"completed"}]):page([],"older");
+  desktop.items=async(thread,turnId,cursor)=>cursor==="more"?page(history):page([],"more");
+  const pending=await connect().recover({operationId});
+  const lookup=()=>connect().recover({operationId,digest:pending.digest});
+  state.profileHash="other";
+  assert.equal((await lookup()).status,"UNKNOWN");
+  state.profileHash="local";
+  state.cwd=tmpdir();
+  assert.equal((await lookup()).status,"UNKNOWN");
+  assert.equal(calls,0);
+  state.cwd=root;
+  assert.equal((await lookup()).status,"UNKNOWN");
+  const found={id:"queue",clientUserMessageId:operationId};
+  queue=[found,{...found,id:"duplicate"}];
+  assert.equal((await lookup()).status,"UNKNOWN");
+  queue=[found];
+  history=[{turnId:"past",item:{type:"userMessage",clientId:operationId}}];
+  assert.equal((await lookup()).status,"UNKNOWN");
+  assert.equal((await connect().tools(request)).status,"UNKNOWN");
+  assert.equal(calls,6);
+  queue=[];
+  const result=await lookup();
+  assert.equal(result.status,"READY");
+  assert.equal(result.outcome.turnId,"past");
+  assert.equal(result.outcome.queueId,undefined);
+  assert.deepEqual(await connect().tools(request),result);
+  assert.equal(state.enqueueCalls,1);
+  assert.deepEqual(await desktop.lookup("bound",operationId),{status:"READY",turnId:"past"});
+  history=[];
+  queue=[found];
+  assert.deepEqual(await desktop.lookup("bound",operationId),{status:"READY",queueId:"queue"});
+});
+
+test("Адаптер Desktop различает неподдержанную пару и отсутствие подтверждения режима",async t=>{
+  const {server}=await import("../helpers/codex-server.mjs");
+  const {desktop}=await import("../../dist/providers/codex-desktop.mjs");
+  const root=project(t),temp=project(t);
+  for(const fault of ["version",""]) {
+    const fake=server(temp,root,fault);
+    const adapter=desktop(root,fake.installation);
+    t.after(()=>adapter.close());
+    const core=api.createPlanStageCore({root,desktop:adapter});
+    const {capabilities}=await core.tools({tool:"desktop",mode:"inspect"});
+    assert.equal(capabilities.open.available,!fault);
+    assert.equal(capabilities.plan.available,false);
+    for(const action of ["discuss","execute"]) {
+      assert.equal(capabilities[action].available,false);
+      assert.equal(capabilities[action].reasons[0].code,fault?"CODEX_VERSION":"DESKTOP_INTENT_REQUIRED");
+      assert.deepEqual(capabilities[action].nextActions,["context"]);
+    }
+    assert.deepEqual(fake.opened,[]);
+  }
+});
+
+for(const code of ["PERMISSION_DENIED","THREAD_NOT_IDLE","STALE_PREVIEW"]) test("Перед отправкой повторно проверяются права, чат и срок · "+code,async t=>{
+  let granted=true,count=0;
+  const observe=()=>({permissions:{read:true,begin:granted,implement:granted}});
+  const {core,state,desktop}=await desktopProject(t,observe);
+  const {operationId,digest,expiresAt}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  desktop.confirmIntent=async()=>{
+    if(++count===3) {
+      if(code==="PERMISSION_DENIED") granted=false;
+      if(code==="THREAD_NOT_IDLE") state.type="active";
+      if(code==="STALE_PREVIEW") t.mock.method(Date,"now",()=>Date.parse(expiresAt)+1);
+    }
+    return true;
+  };
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
+  assert.equal(count,3);
+  assert.equal(state.enqueueCalls,0);
+  assert.notEqual(result.status,"READY");
+  assert.ok(result.reasons.some(r=>r.code===code),JSON.stringify(result.reasons));
+  assert.deepEqual((await core.read()).pending,[]);
+  if(!granted) assert.equal((await core.read({action:"evaluate",operation:"begin",id:"timer",unit:"ST-01"})).status,"BLOCKED");
+});
+
+test("Ошибка открытия закрывается сверкой без подтверждения доставки и повторного открытия",async t=>{
+  const {core,state,desktop,connect,change}=await desktopProject(t);
+  let opens=0,lookups=0;
+  desktop.open=async()=>{opens++;throw Error("Нет ответа");};
+  desktop.lookup=async()=>{lookups++;return {status:"READY",queueId:"foreign"};};
+  const request={...desktopRequest,intent:"open"};
+  const {operationId,digest}=await core.tools(request);
+  const apply={...request,mode:"apply",operationId,digest};
+  assert.equal((await core.tools(apply)).status,"UNKNOWN");
+  const pending=await connect().recover({operationId});
+  assert.equal(pending.phase,"external");
+  const resolved=await connect().recover({operationId,digest:pending.digest});
+  assert.equal(resolved.status,"UNKNOWN");
+  assert.equal(resolved.reasons[0].code,"DESKTOP_OPEN_UNCONFIRMED");
+  assert.equal(resolved.outcome,undefined);
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual(await connect().recover({operationId}),resolved);
+  assert.equal((await connect().tools(apply)).status,"UNKNOWN");
+  await change({action:"begin",unit:"ST-01",id:"timer"});
+  assert.deepEqual([opens,lookups,state.enqueueCalls],[1,0,0]);
+});
+
+test("Новый просмотр после потери ответа направляет к доступному списку исходных операций",async t=>{
+  const {core,desktop}=await desktopProject(t);
+  desktop.enqueue=async()=>{throw Error("Нет ответа");};
+  const {operationId,digest}=await core.tools(desktopRequest);
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
+  assert.equal(result.operationId,operationId);
+  assert.deepEqual(result.nextActions,["recover"]);
+  const next=await core.tools(desktopRequest);
+  assert.equal(next.reasons[0].code,"RECOVERY_REQUIRED");
+  assert.equal(next.operationId,undefined);
+  assert.deepEqual(next.nextActions,["list"]);
+  assert.ok(JSON.stringify((await core.read()).pending).includes(operationId));
+  const read=await core.read({action:"evaluate",operation:"begin",id:"timer",unit:"ST-01",params:{parent:operationId}});
+  assert.equal(read.status,"UNKNOWN");
+  assert.equal(read.reasons[0].code,"RECOVERY_REQUIRED");
+});

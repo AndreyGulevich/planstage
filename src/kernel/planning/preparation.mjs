@@ -1,4 +1,6 @@
-import {descendants} from '../decision/common.mjs';
+import {semanticPlan} from '../hash.mjs';
+import {templateFor} from './authoring.mjs';
+import {acceptanceScope,sameScope,descendants} from '../decision/common.mjs';
 import {cycles,decision,filled,hash,own,reason} from './common.mjs';
 
 const schemas={
@@ -31,32 +33,100 @@ export function validateDelta(delta, plan) {
   if(!['ADDED','MODIFIED','MOVED','RENAMED','REMOVED'].includes(operation)
     || (operation==='ADDED' ? base!==null : base==null)
     || (operation==='REMOVED' ? proposed!==null : proposed==null)) fail('Некорректная операция или её снимки.');
-  if(operation==='REMOVED' && (!filled(delta.transition) || !filled(delta.absenceCheck))) fail('Укажите переход потребителей и проверку удаления.');
+  if(operation==='REMOVED' && (!filled(delta.transition) || !filled(delta.absenceCheck) ||
+      !Array.isArray(delta.checks) || !delta.checks.includes(delta.absenceCheck)))
+    fail('Укажите переход потребителей и связанную проверку удаления.');
   if(operation==='MOVED' && (!filled(delta.toArea) || delta.toArea===delta.area)) fail('Укажите новую область.');
   if(operation==='RENAMED' && (!filled(delta.toName) || delta.toName===delta.name)) fail('Укажите новое имя.');
   for(const key of ['units','checks']) {
     if(!Array.isArray(delta[key]) || !delta[key].length ||
-      delta[key].some(id=>!filled(id) || (plan && !plan[key]?.some(item=>item.id===id)))) fail('Проверьте ссылки ' + key + '.');
+      delta[key].some(id=>!filled(id) || (plan && !plan[key]?.some(item=>item.id===id&&!item.retired&&item.kind!=='group'))))
+      fail('Проверьте ссылки ' + key + '.');
   }
   return errors;
+}
+
+const sortedSet=values=>Array.isArray(values)?[...new Set(values)].sort():values;
+
+// Включаем вложенные работы выбранной единицы и её зависимостей.
+// У предков учитываем собственные условия, без соседних ветвей.
+export function relatedUnits(units,roots) {
+  if(!roots.length) return [];
+  const byId=new Map(units.map(u=>[u.id,u]));
+  const children=new Map();
+  for(const u of units) {
+    if(!children.has(u.parent)) children.set(u.parent,[]);
+    children.get(u.parent).push(u.id);
+  }
+  const expanded=new Set(roots),included=new Set();
+  for(const root of expanded) {
+    for(const child of children.get(root)??[]) expanded.add(child);
+    for(let u=byId.get(root);u&&!included.has(u.id);u=byId.get(u.parent)) {
+      included.add(u.id);
+      for(const dep of u.dependsOn??[]) expanded.add(dep.id??dep);
+    }
+  }
+  return units.filter(u=>included.has(u.id));
+}
+
+function planningInputs(plan,role,{inputs=[],delta}={}) {
+  const roles=new Set(delta?[]:[role,...inputs]);
+  const documents=Object.fromEntries([...roles].map(id=>[id,own(plan.documents,id)]));
+  const needsRequirements=roles.has('requirements')||roles.has('design');
+  const requirements=delta?[delta]:needsRequirements&&Array.isArray(plan.requirements)?plan.requirements:[];
+  const checkIds=new Set(requirements.flatMap(d=>d?.checks??[]));
+  const checks=(plan.checks??[]).filter(c=>roles.has('checks')||checkIds.has(c.id));
+  const roots=[...requirements.flatMap(d=>d?.units??[]),...checks.map(c=>c.unit).filter(Boolean)];
+  const units=roles.has('tasks')?plan.units:relatedUnits(plan.units??[],roots);
+  return semanticPlan({documents,units,checks:checks.map(c=>({...c,files:sortedSet(c.files),
+    resources:sortedSet(c.resources),scenarios:sortedSet(c.scenarios)})),
+    requirements:requirements.map(d=>({...d,units:sortedSet(d?.units),checks:sortedSet(d?.checks)})),
+    ...(needsRequirements&&{noDeltaReason:plan.noDeltaReason})});
+}
+
+export function deltaRevision(delta,plan,policy) {
+  const mode=delta.sync??plan.sync??policy.requirements?.sync??'complete';
+  return hash({project:plan.project,plan:plan.id,generation:plan.generation,mode,
+    inputs:planningInputs(plan,'requirements',{delta})});
+}
+
+// Участник дельты обязателен для её записи даже при required:false в плане.
+// Для события этапа проверяем также его флажок и обязательных потомков.
+export function syncWorkReady(plan,delta,mode) {
+  const required=new Set(delta.units);
+  if(mode==='stage') required.add(delta.stage);
+  const scope=mode==='stage'?descendants(plan,delta.stage):plan.units;
+  for(const u of scope) {
+    if(u.retired) continue;
+    const participant=required.has(u.id);
+    if(!participant && mode!=='stage') continue;
+    const mustFinish=participant || u.kind!=='group' && u.required!==false;
+    if(u.blocked || mustFinish && u.progress!=='done') return false;
+    required.delete(u.id);
+  }
+  return !required.size;
 }
 
 export function syncStatus(delta,plan,policy,facts) {
   const cfg=policy.requirements??{};
   const mode=delta.sync??plan.sync??cfg.sync??'complete';
   const delivery=policy.delivery??{}, acceptance=policy.acceptance??{};
-  const revision=hash({project:plan.project,plan:plan.id,generation:plan.generation,delta,mode});
+  const revision=deltaRevision(delta,plan,policy);
   const stage=plan.units?.find(u=>u.id===delta.stage && u.kind==='stage');
   const target=delta.target??delivery.target;
-  const bound=stage && !stage.retired && descendants(plan,stage.id)
-    .some(u=>!u.retired && u.kind!=='group' && delta.units?.includes(u.id));
+  const bound=stage && !stage.retired && delta.units.every(id=>descendants(plan,stage.id)
+    .some(u=>!u.retired && u.kind!=='group' && id===u.id));
+  const scope=delta.scope??'plan';
+  const subject=acceptanceScope(plan,scope);
+  const inScope=subject && (subject.kind==='plan' || (subject.kind==='requirement' ? subject.id===delta.id :
+    delta.units.every(id=>descendants(plan,subject.id).some(u=>u.id===id))));
   const options={
     manual:cfg.manual===true,
     stage:Boolean(bound),
-    delivery:!!target && delivery.required!==false && delivery.strategy!=='none' &&
+    delivery:!!target && (!delta.stage||bound) && delivery.required!==false && delivery.strategy!=='none' &&
       (delivery.target===target || delivery.targets?.some(t=>t.id===target && t.required===true)),
-    acceptance:acceptance.mode!=='none' && acceptance.required!==false &&
-      (!acceptance.scope || acceptance.scope===(delta.scope??'plan')),
+    acceptance:inScope && !!acceptance.mode && acceptance.mode!=='none' && acceptance.required!==false &&
+      (!acceptance.scope || sameScope(acceptanceScope(plan,acceptance.scope),subject) || acceptance.scope===subject?.kind),
     complete:policy.complete?.enabled!==false && policy.complete?.verifyBeforeReceipt!==false
   };
   const causes=[];
@@ -74,23 +144,29 @@ export function syncStatus(delta,plan,policy,facts) {
   }
   const event=own(facts.events,delta.id);
   const known=own(facts.synchronized,delta.id);
+  const expected=mode==='acceptance'?scope:['stage','delivery'].includes(mode)?delta.stage??'plan':'plan';
   const state=known?.revision===revision && known.confirmed===true && !known.revoked ? 'synchronized'
-    : event?.mode===mode && event.confirmed===true && event.revision===revision && !event.revoked ? 'due' : 'pending';
+    : event?.mode===mode && event.confirmed===true && event.revision===revision && !event.revoked &&
+      (mode==='acceptance'?sameScope(acceptanceScope(plan,event.subject),subject):event.subject===expected) && event.generation===plan.generation && filled(event.proof) &&
+      (mode!=='stage'||syncWorkReady(plan,delta,mode)) && (mode!=='delivery'||event.target===target) ? 'due' : 'pending';
   return {id:delta.id,mode,revision,state,reasons:causes,
-    ...(mode==='stage'?{stage:delta.stage}:{}),...(mode==='delivery'?{target}:{}),
+    ...(['stage','delivery'].includes(mode)&&delta.stage?{stage:delta.stage}:{}),...(mode==='delivery'?{target}:{}),
     ...(mode==='acceptance'?{scope:delta.scope??'plan'}:{})};
 }
 
-function graph(plan,policy,errors) {
+function graph(plan,policy,errors,extra=[]) {
   const workflow=plan.workflow??policy.workflow??'quick';
   const list=own(workflows,workflow)??own(policy.workflows,workflow)?.nodes;
   const byId=new Map(),edges=new Map();
   function fail(message,detail={}) { errors.push(reason('PLANNING_GRAPH',message,detail)); }
   if(!Array.isArray(list)||!list.length) { fail('Неизвестный или пустой процесс.',{workflow}); return []; }
-  for(const entry of list) {
+  for(const entry of [...list,...extra]) {
     const id=entry?.id;
     const deps=entry?.dependsOn??[];
-    if(!filled(id)||byId.has(id)||!Array.isArray(deps)||!Array.isArray(entry.sections??[])) {
+    if(!filled(id)||byId.has(id)||!Array.isArray(deps)||!Array.isArray(entry.sections??[])||
+      !(entry.sections??[]).every(filled) || !Array.isArray(entry.inputs??[]) ||
+      !(entry.inputs??[]).every(filled) || !filled(entry.role??id) || entry.criterion!=null&&!filled(entry.criterion) ||
+      entry.template!=null&&!filled(own(policy.templates,entry.template))) {
       fail('Неверный или повторный узел.',{id}); continue;
     }
     byId.set(id,{...entry,dependsOn:deps});
@@ -102,7 +178,7 @@ function graph(plan,policy,errors) {
   return [...byId.values()];
 }
 
-function required(plan,policy,errors) {
+function required(plan,policy,errors,pending) {
   const documents=new Map();
   for(const [name,base,extra] of [
     [plan.schema??policy.schema??'lightweight',schemas,policy.schemas],
@@ -123,7 +199,8 @@ function required(plan,policy,errors) {
         }
         documents.set(key,[...new Set([...(documents.get(key)??[]),...(doc.sections??[])])]);
       }
-      if(item.checks && !plan.checks?.length) documents.set('checks',[]);
+      if(item.checks && !plan.checks?.length)
+        pending.push(reason('CHECK_REQUIRED','Нужны структурированные проверки.',{id:'checks'}));
       id=item.extends;
     }
   }
@@ -138,8 +215,9 @@ export function planningStatus({plan,policy={},facts={}}) {
     if(allowed!==undefined && (!Array.isArray(allowed)||!allowed.includes(value)))
       errors.push(reason('PLAN_POLICY','Проект не разрешает такой выбор.',{field,value}));
   }
-  const workflow=graph(plan,policy,errors);
-  const docs=required(plan,policy,errors);
+  const workflow=graph(plan,policy,errors,facts.extensionNodes);
+  const docs=required(plan,policy,errors,pending);
+  for(const id of facts.extensionDocuments??[]) if(!docs.has(id)) docs.set(id,[]);
   const deltas=Array.isArray(plan.requirements)?plan.requirements:[];
   if(plan.requirements!=null && !Array.isArray(plan.requirements)) errors.push(reason('REQUIREMENT_INVALID','Ожидается список дельт.'));
   for(const delta of deltas) {
@@ -167,21 +245,27 @@ export function planningStatus({plan,policy={},facts={}}) {
     const parents=n.dependsOn.map(id=>resolve(workflow.find(w=>w.id===id)));
     const ready=parents.every(p=>p.done);
     const role=n.role??n.id;
-    const revision=hash({node:n,goal:plan.goal,project:plan.project,plan:plan.id,generation:plan.generation,
-      workflow:plan.workflow,schema:plan.schema,type:plan.type,document:own(plan.documents,role),
-      parents:parents.map(p=>p.revision),requirements:role==='requirements'?plan.requirements:undefined,
-      tasks:role==='tasks'?plan.units?.map(({progress,blocked,...task})=>task):undefined});
+    const template=templateFor(n,plan,policy);
+    const inputs=planningInputs(plan,role,{inputs:n.inputs??[]});
+    const revision=hash({node:{...n,inputs:sortedSet(n.inputs),dependsOn:sortedSet(n.dependsOn)},
+      inputs,template,goal:plan.goal,project:plan.project,plan:plan.id,generation:plan.generation,
+      workflow:plan.workflow,schema:plan.schema,type:plan.type,
+      parents:Object.fromEntries(parents.map(p=>[p.id,[p.revision,p.skipped,p.reason]]))});
     const skip=own(facts.skips,n.id),approval=own(facts.approvals,n.id);
-    const skipped=!!n.skipIf && own(facts.conditions,n.skipIf)===true && filled(skip?.reason) && skip.revision===revision;
-    const valid=complete(role,n.sections);
+    const skipped=!!n.skipIf && own(facts.conditions,n.skipIf)===true && filled(skip?.reason) && !skip.revoked && skip.revision===revision;
+    const sections=[...new Set([...(n.sections??[]),...(docs.get(role)??[])])];
+    const valid=complete(role,sections)&&(n.inputs??[]).every(id=>complete(id,docs.get(id)));
+    const criterion=own(facts.criteria,n.criterion);
+    const passed=!n.criterion||criterion?.revision===revision&&criterion.passed===true&&!criterion.revoked&&filled(criterion.proof);
     const approved=!n.approval || (approval?.revision===revision && approval.approved===true && !approval.revoked);
-    const done=ready && (skipped || (valid && approved));
+    const done=ready && (skipped || (valid && approved && passed));
     if(ready && !done) {
       next.push(n.id);
-      pending.push(valid?reason('PLANNING_APPROVAL','Нужно согласование.',{id:n.id,revision}):
+      pending.push(valid&&!passed?reason('PLANNING_CRITERION','Нужно подтверждение результата.',{id:n.id,revision,criterion:n.criterion}):
+        valid?reason('PLANNING_APPROVAL','Нужно согласование.',{id:n.id,revision}):
         reason('PLANNING_DOCUMENT','Требуется заполнить документ.',{id:n.id,role}));
     }
-    const result={...n,role,revision,ready,done,skipped, ...(skipped?{reason:skip.reason}:{})};
+    const result={...n,role,template,sections,revision,ready,done,skipped,valid,approved,passed, ...(skipped?{reason:skip.reason}:{})};
     resolved.set(n.id,result);
     return result;
   }
@@ -191,5 +275,7 @@ export function planningStatus({plan,policy={},facts={}}) {
     pending.push(reason('PLANNING_DOCUMENT','Не заполнены обязательные разделы.',{id,sections}));
     if(!workflow.some(n=>(n.role??n.id)===id)) next.push(id);
   }
-  return decision([...errors,...pending],{structure:decision(errors),next,nodes,sync});
+  const nextNodes=next.map(id=>nodes.find(n=>n.id===id)??{id,role:id,ready:true,done:false,sections:docs.get(id),
+    template:templateFor({id},plan,policy)});
+  return decision([...errors,...pending],{structure:decision(errors),next,nextNodes,nodes,sync});
 }

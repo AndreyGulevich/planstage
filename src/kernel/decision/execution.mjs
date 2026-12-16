@@ -1,9 +1,14 @@
-import { done, own } from './common.mjs'
+import { done, own, outcome } from './common.mjs'
 
 function checkSize({ facts, policy }, item, out) {
   const rule = policy.execution?.size?.[item.kind]
   if (!rule || rule.mode === 'off') return
   const sample = own(facts.sizes, item.id)
+  if (sample) {
+    const { added, deleted, complete, ambiguous, from, to, included, excluded } = sample
+    const row = { unit: item.id, added, deleted, complete, ambiguous, from, to, included, excluded }
+    out.measurements.push(Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined)))
+  }
   const warn = rule.mode === 'warn'
   const measured = [sample?.added, sample?.deleted].every(n => Number.isSafeInteger(n) && n >= 0)
   if (rule.mode === 'custom') {
@@ -17,15 +22,30 @@ function checkSize({ facts, policy }, item, out) {
   }
 }
 
-function prerequisites(input, item, out) {
+function dependency(input, item, dep, out) {
   const { plan, policy, facts } = input
-  for (const dep of item.dependsOn ?? []) {
-    const id = typeof dep === 'string' ? dep : dep.id
-    const condition = dep.condition ?? policy.execution?.dependency ?? 'done'
-    if (id === item.id || !plan.units.some(u => u.id === id)) out.block('DEPENDENCY_INVALID', 'Неверная зависимость', id)
-    else if (condition === 'done') out.need(done(plan, id), 'DEPENDENCY_PENDING', 'Не завершена зависимость', id)
-    else out.need(own(own(facts.dependencies, id), condition), 'DEPENDENCY_CONDITION', 'Не подтверждён требуемый результат', id)
-  }
+  const id = typeof dep === 'string' ? dep : dep.id
+  const condition = dep.condition ?? policy.execution?.dependency ?? 'done'
+  if (id === item.id || !plan.units.some(u => u.id === id)) out.block('DEPENDENCY_INVALID', 'Неверная зависимость', id)
+  else if (condition === 'done') out.need(done(plan, id), 'DEPENDENCY_PENDING', 'Не завершена зависимость', id)
+  else out.need(own(own(facts.dependencies, id), condition), 'DEPENDENCY_CONDITION', 'Не подтверждён требуемый результат', id)
+  return { id, condition }
+}
+
+export function dependencyRows(input, item) {
+  if (!item.dependsOn?.length) return []
+  const out = outcome(input)
+  return item.dependsOn.map(dep => {
+    const offset = out.reasons.length
+    const edge = dependency(input, item, dep, out)
+    const reasons = out.reasons.slice(offset)
+    return { ...edge, status: reasons[0]?.status ?? 'READY', reasons }
+  })
+}
+
+export function prerequisites(input, item, out) {
+  const { plan, policy } = input
+  for (const dep of item.dependsOn ?? []) dependency(input, item, dep, out)
   if (policy.execution?.order === 'sequential') {
     for (const sibling of plan.units) {
       if (sibling.id === item.id) break

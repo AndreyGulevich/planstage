@@ -1,6 +1,6 @@
 import { transfer } from "../../application/transfer.js";
 import { hash, opId } from "../../application/enroll.mjs";
-import { checkRegistryState, validOutcome } from "../../core/registry.js";
+import { cancelledTransfer, checkRegistryState, validOutcome } from "../../core/registry.js";
 import { checkedRegistry } from "../../storage/registry.js";
 import { gitIdentity, readBinding } from "../../storage/git-registry.js";
 import { attempt, isolate, ready, refused, requireThat } from "./decisions.mjs";
@@ -39,16 +39,21 @@ function confirmImport(destination, frozen) {
 
 // Только собственный drain, пока никто не заморожен. Повтор после
 // потери ответа читает фактическую фазу и пропускает снятые остановки.
-async function cancel(request,rows) {
+async function cancel(request,rows,confirmation) {
   for (const [registry,snapshot] of rows) {
-    if (snapshot.state.phase==="active") continue;
+    const id = cancelledTransfer(request.project,snapshot.scope,request.operationId);
+    if (snapshot.operations[id]) {
+      requireThat(snapshot.operations[id].confirmation===confirmation,"OPERATION_CONFLICT");
+      continue;
+    }
     const {transfer:pending,...current} = snapshot.state;
-    const state = {...current,phase:"active",...(pending.previous && {transfer:pending.previous})};
+    const state = current.phase==="active" ? snapshot.state :
+      {...current,phase:"active",...(pending.previous && {transfer:pending.previous})};
     const kind = "transfer:abort", expectedVersion = snapshot.version;
     const {project,operationId} = request;
     const op = {project,kind,expectedVersion,
-      id:"transfer:"+hash([project,registry.source,operationId,"abort:"+expectedVersion]),
-      inputDigest:hash({kind,pending,before:snapshot.digest,state}),payload:{state}};
+      id,inputDigest:hash({kind,operationId,confirmation,before:snapshot.digest,state}),
+      payload:{state,result:{confirmation,cancelled:true}}};
     const outcome = await registry.apply(op);
     if (outcome.status!=="READY") return refused("ABORT_INCOMPLETE","UNKNOWN");
     requireThat(hash((await registry.read(project)).state)===hash(state),"ABORT_INCOMPLETE","UNKNOWN");
@@ -64,8 +69,8 @@ async function cancel(request,rows) {
  * }} RegistryReturnOptions
  * @typedef {import("./index.mjs").MigrationDecision & {cancelled?:boolean,previous?:string,source?:string}} RegistryResult
  * @param {RegistryReturnOptions} options
- * @returns {{preview:()=>Promise<RegistryResult & {clones?:Record<string,string>[],sources?:Record<string,unknown>[],irreversible?:string}>,
- *   forward:()=>Promise<RegistryResult>,rollback:()=>Promise<RegistryResult>}}
+ * @returns {{preview:()=>Promise<RegistryResult & {clones?:Record<string,string>[],sources?:Record<string,unknown>[],irreversible?:string,rollbackDigest?:string}>,
+ *   forward:(input:{digest:string})=>Promise<RegistryResult>,rollback:(input:{digest:string})=>Promise<RegistryResult>}}
  */
 export function createRegistryReturn(options) {
   const {project,sources,participants,target,restored,clones,operationId,returnId,exclusive,compatible} = options;
@@ -77,12 +82,12 @@ export function createRegistryReturn(options) {
     return row;
   }
 
-  async function run(rollback,preview=false) {
+  async function run(rollback,preview=false,digest) {
     requireThat(opId(operationId) && opId(returnId) && operationId!==returnId,"INVALID_OPERATION");
     requireThat(sources.length && participants.length===sources.length &&
       participants.every(id=>sources.some(r=>r.source===id)) &&
       new Set([...participants,target.source,restored.source]).size===sources.length+2,"INVALID_PARTICIPANTS");
-    const context = {project,operationId,returnId,participants,target:target.source,restored:restored.source,
+    const context = {project,operationId,returnId,participants:[...participants].sort(),target:target.source,restored:restored.source,
       clones:clones.map(({root,source})=>({clone:gitIdentity(root).clone,source}))};
     if (!preview) {
       await isolate(exclusive,{...context,action:rollback?"rollback":"forward"});
@@ -119,26 +124,61 @@ export function createRegistryReturn(options) {
       requireThat(!expected.size,"INCOMPLETE_CLONES");
     }
 
-    if (preview) {
-      requireThat(!next.version,"TARGET_IN_USE");
-      bindings();
-      const manifest = {...context,irreversible:"freeze",
+    const leader=frozen[0][1];
+    const key="transfer:"+hash([project,leader.scope,operationId,"prepare"]);
+    const stored=leader.operations[key];
+    const cancelled=leader.operations[cancelledTransfer(project,leader.scope,operationId)];
+    const identity=hash(context);
+    const manifest=stored?.manifest??{...context,irreversible:"freeze",
+        bindings:clones.map(({root})=>hash(readBinding(root))),
+        destinations:[next.digest,back.digest],
         clones:context.clones.map(row=>({...row,target:target.source,restored:restored.source})),
         sources:frozen.map(([source,s])=>({source,version:s.version,digest:s.digest,phase:s.state.phase,
           assignments:s.state.assignments.length,open:Object.keys(s.state.open)}))};
-      return ready({...manifest,digest:hash(manifest)});
+    const forwardDigest=hash({direction:"forward",manifest});
+    const rollbackDigest=hash({direction:"rollback",manifest});
+    if (stored) {
+      requireThat(stored.kind==="transfer:prepare" && stored.identity===identity &&
+        stored.inputDigest===forwardDigest,"OPERATION_CONFLICT");
+    } else {
+      requireThat(!next.version && !back.version && frozen.every(([,row])=>row.state.phase==="active"),
+        "TARGET_IN_USE");
+      bindings();
+    }
+    requireThat(!cancelled || rollback,"TRANSFER_CANCELLED");
+    if (preview) return ready({...manifest,digest:forwardDigest,rollbackDigest});
+    requireThat(digest && digest===(rollback?rollbackDigest:forwardDigest),"STALE_PREVIEW");
+    if (!stored) {
+      const prepared=await checkedRegistry(ordered[0]).apply({project,id:key,kind:"transfer:prepare",
+        expectedVersion:leader.version,inputDigest:forwardDigest,
+        payload:{state:leader.state,result:{identity,manifest}}});
+      requireThat(prepared.status==="READY","PREPARE_INCOMPLETE","UNKNOWN");
+      frozen[0][1]=await snapshot(ordered[0]);
+      requireThat(frozen[0][1].operations[key]?.inputDigest===forwardDigest,"PREPARE_INCOMPLETE","UNKNOWN");
     }
 
     if (rollback && !next.version && !frozen.some(([,s])=>s.state.phase==="freeze")) {
       bindings();
-      return cancel(options,frozen.map(([,row],i)=>[checkedRegistry(ordered[i]),row]));
+      return cancel(options,frozen.map(([,row],i)=>[checkedRegistry(ordered[i]),row]),rollbackDigest);
     }
     // После freeze только продолжение прежнего переноса. При потере
     // ответа activate обязательно проверяем и привязки, и импорт.
     const returning = ["drain","freeze"].includes(next.state.phase);
     let active = next;
     if (!returning) {
-      const result = await move(options);
+      if (!next.version) {
+        bindings();
+        requireThat(hash(manifest.bindings)===hash(clones.map(({root})=>hash(readBinding(root)))),"BINDING_CHANGED");
+      }
+      const guarded=ordered.map((registry,i)=>checkedRegistry(registry,registry.source,row=>{
+        requireThat(!row.operations[cancelledTransfer(project,row.scope,operationId)],"TRANSFER_CANCELLED");
+        if(row.state.phase==="active") {
+          const prior=manifest.sources[i];
+          requireThat(i===0 ? row.version===prior.version+1 && row.operations[key]?.version===row.version :
+            row.digest===prior.digest,"STALE_PREVIEW");
+        }
+      }));
+      const result = await move({...options,sources:guarded});
       if (result.status!=="READY") return result;
       active = await snapshot(target);
       requireThat(hasTransfer(active,operationId,target.source,participants) &&
@@ -177,7 +217,7 @@ export function createRegistryReturn(options) {
   }
   return {
     preview:()=>attempt(()=>run(false,true)),
-    forward:()=>attempt(()=>run(false)),
-    rollback:()=>attempt(()=>run(true)),
+    forward:input=>attempt(()=>run(false,false,input?.digest)),
+    rollback:input=>attempt(()=>run(true,false,input?.digest)),
   };
 }

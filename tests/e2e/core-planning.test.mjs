@@ -78,6 +78,53 @@ test('a published contract in an open plan is usable without implicit closure', 
   assert.equal(run([evidence],{}, {...link,generation:2}).status,'UNKNOWN');
 });
 
+test('выбор редакции предшествует проверке условия и не подменяет закреплённый результат',()=>{
+  const second={...evidence,revision:'v2',proof:'job2',current:true};
+  const run=(facts,edge)=>evaluateWorkspace({projects,links:[{...link,...edge}],subject,evidence:facts});
+  const current={current:true};
+  for(const [a,b,edge,status,value] of [
+    [evidence,{...second,current:undefined},current,'UNKNOWN','DEPENDENCY_AMBIGUOUS'],
+    [evidence,{...second,current:undefined},{},'UNKNOWN','DEPENDENCY_AMBIGUOUS'],
+    [evidence,second,current,'READY','v2'],
+    [evidence,{...second,revoked:true},{revision:'v1'},'READY','v1'],
+    [evidence,second,{...current,revision:'v1'},'BLOCKED','DEPENDENCY_MISMATCH'],
+    [evidence,{...second,published:false},current,'BLOCKED','DEPENDENCY_UNVERIFIED'],
+    [evidence,{...second,available:false},current,'UNKNOWN','DEPENDENCY_UNKNOWN'],
+    [evidence,{...second,integrity:false},current,'BLOCKED','DEPENDENCY_REVOKED'],
+    [evidence,{...second,generation:2,revoked:true},current,'BLOCKED','DEPENDENCY_REVOKED'],
+    [{...evidence,current:true},second,current,'BLOCKED','DEPENDENCY_CONFLICT'],
+    [second,{...second,current:false},current,'BLOCKED','DEPENDENCY_CONFLICT'],
+    [second,{...second,observedAt:'2026-12-01T10:00:00Z'},current,'READY','v2'],
+    [second,{...second,revoked:true},current,'BLOCKED','DEPENDENCY_REVOKED'],
+    [second,{...second,stale:true},current,'UNKNOWN','DEPENDENCY_UNKNOWN'],
+    [second,{...second,verified:false},current,'BLOCKED','DEPENDENCY_UNVERIFIED'],
+    [second,{...second,proof:'job3'},current,'BLOCKED','DEPENDENCY_CONFLICT']
+  ]) {
+    const result=run([a,b],edge);
+    assert.deepEqual(run([b,a],edge),result);
+    assert.equal(result.status,status,JSON.stringify({a,b,edge}));
+    if(status==='READY') assert.equal(result.basis[0].revision,value);
+    else {
+      assert.equal(result.reasons[0].code,value);
+      assert.deepEqual(result.basis,[]);
+    }
+  }
+});
+
+test('недоступность не снимает запрет и сохраняется в причинах выбранной редакции',()=>{
+  const active={...evidence,current:true},offline={...active,available:false};
+  const run=facts=>evaluateWorkspace({projects,links:[{...link,current:true}],subject,evidence:facts});
+  for(const [patch,code] of [[{verified:false},'DEPENDENCY_UNVERIFIED'],[{revoked:true},'DEPENDENCY_REVOKED']]) {
+    const invalid={...active,...patch};
+    assert.equal(run([invalid]).status,'BLOCKED');
+    const result=run([invalid,offline]);
+    assert.deepEqual(run([offline,invalid]),result);
+    assert.equal(result.status,'BLOCKED');
+    assert.deepEqual(result.reasons.map(r=>[r.code,r.unknown]),[[code,false],['DEPENDENCY_UNKNOWN',true]]);
+    assert.deepEqual(result.basis,[]);
+  }
+});
+
 test('a registered root cannot be silently replaced', t => {
   const root=temp(t), local=join(root,'local'), other=join(root,'other');
   mkdirSync(local);
@@ -191,7 +238,8 @@ test('native rule identity survives rename, move and consumer reference rewrite'
   const root=temp(t);
   const api=createRequirements({root,sources:{main:{type:'native',path:'rules.yaml'}},authorize:()=>true});
   async function apply(operation,base,proposed,extra={}) {
-    const input={actor:'alice',operationId:operation,delta:{...delta,operation,base,proposed,...extra}};
+    const input={actor:'alice',operationId:operation,delta:{...delta,operation,base,proposed,...extra},
+      facts:{checks:{status:'READY',passed:['check']}}};
     const view=await api.preview(input);
     assert.equal(view.status,'READY',JSON.stringify(view));
     assert.equal((await api.apply({...input,digest:view.digest})).synchronized,true);
@@ -219,7 +267,7 @@ test('a sync event for another revision never authorizes a plan delta',async t=>
   const input={actor:'alice',operationId:'event',plan:{...plan,requirements:[delta]},delta};
   const {revision}=planningStatus(input).sync[0];
   const {digest}=await api.preview(input);
-  const event={mode:'complete',confirmed:true,revision:'old'};
+  const event={mode:'complete',confirmed:true,revision:'old',subject:'plan',generation:1,proof:'intent'};
   assert.equal((await api.apply({...input,digest,facts:{events:{change:event}}})).status,'BLOCKED');
   event.revision=revision;
   assert.equal((await api.apply({...input,digest,facts:{events:{change:event}}})).synchronized,true);

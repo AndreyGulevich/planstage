@@ -1,8 +1,8 @@
-import {digest,intentOf,failure} from "./hash.mjs";
-import {validatePlan} from "./document.mjs";
+import {digest,intentOf,failure,semanticPlan} from "./hash.mjs";
+import {validatePlan,validId} from "./document.mjs";
 
 export const actions=Object.freeze(["propose","create","activate","revise","layout","begin","finish","block","resume",
-  "claim","release","assign","review","verify","deliver","accept","complete","archive","restore","cancel","reopen","retire",
+  "claim","release","assign","review","verify","deliver","link","accept","complete","archive","restore","cancel","reopen","retire",
   "revert","transfer","sync","supersede","follow-up"]);
 const reasons=["block","resume","cancel","revise","reopen","retire","revert","transfer","supersede"];
 const open=["active","draft"];
@@ -15,6 +15,7 @@ function makeUnits(input,previous=[]) {
   return (input.units??input.tasks??[]).map((row,i)=>{
     const u=typeof row==="string"?{title:row}:row;
     const id=u.id??"T-"+String(i+1).padStart(2,"0");
+    if(id==="plan") throw Error("INVALID_UNIT");
     const prior=previous.find(p=>p.id===id);
     const {progress,blocked,blockReason,blockedBy,assignment,result,retired,...fields}=u;
     return {kind:"task",criterion:u.title,...fields,id,progress:prior?.progress??"pending",
@@ -34,8 +35,57 @@ export function newPlan(input,project,policy) {
 export function actionFor({action,unit}) {
   if(action==="begin"||action==="finish") return "implement";
   if(action==="resume"&&unit) return "resume";
-  if(["claim","assign","release","accept","complete","verify","review","deliver"].includes(action)) return action;
+  if(["claim","assign","release","accept","complete","verify","review","deliver","link","sync"].includes(action)) return action;
   return "write";
+}
+
+function transformUnits(before,plan,{kind,from,to,mapping}) {
+  const valid=ids=>Array.isArray(ids)&&ids.length&&ids.every(validId)&&new Set(ids).size===ids.length;
+  const previous=new Map(before.units.map(row=>[row.id,row]));
+  const next=new Map(plan.units.map(row=>[row.id,row]));
+  if(!valid(from)||!valid(to)||!mapping||Object.keys(mapping).length!==from.length||
+     from.some(id=>!previous.has(id)||previous.get(id).retired||previous.get(id).blocked)||
+     to.some(id=>!next.has(id))) return false;
+  const mapped=new Set();
+  for(const id of from) {
+    if(!Object.hasOwn(mapping,id)||!valid(mapping[id])) return false;
+    for(const target of mapping[id]) {
+      if(!to.includes(target)) return false;
+      mapped.add(target);
+    }
+  }
+  if(mapped.size!==to.length) return false;
+  if(kind==="convert") return from.length===1 && to.length===1 && from[0]===to[0] &&
+    previous.get(from[0]).kind!==next.get(to[0]).kind;
+  if(!(kind==="split"&&from.length===1&&to.length>1 || kind==="merge"&&from.length>1&&to.length===1) ||
+    to.some(id=>previous.has(id))) return false;
+  const remains=plan.units.filter(row=>!from.includes(row.id));
+  if(remains.some(row=>from.includes(row.parent)||row.dependsOn?.some(d=>from.includes(d.id??d))) ||
+     plan.checks.some(c=>from.includes(c.unit)) || plan.requirements.some(r=>r.units?.some(id=>from.includes(id)))) return false;
+  const retired=before.units.filter(row=>from.includes(row.id)||row.retired&&!next.has(row.id));
+  plan.units=[...remains,...retired.map(row=>({...row,retired:true,required:false}))];
+  return true;
+}
+
+// При переносе работы меняется состав обеих ветвей. Исходные флажки
+// и назначения не входят в сравнение замысла.
+function resetChangedWork(before,plan) {
+  const prior=new Map(before.units.map(u=>[u.id,u]));
+  const next=new Map(plan.units.map(u=>[u.id,u]));
+  const parents=new Set();
+  const revision=u=>digest(semanticPlan({units:[u]}));
+  for(const row of plan.units) {
+    const old=prior.get(row.id);
+    if(old && revision(old)===revision(row)) continue;
+    if(!row.retired) row.progress="pending";
+    if(old?.parent) parents.add(old.parent);
+    if(row.parent) parents.add(row.parent);
+  }
+  for(const id of parents) {
+    const row=next.get(id);
+    if(row && !row.retired && row.progress==="done") row.progress="pending";
+    if(row?.parent) parents.add(row.parent);
+  }
 }
 
 export function advance(before,input,actor) {
@@ -45,7 +95,7 @@ export function advance(before,input,actor) {
   if(!actions.includes(action)) return failure("INVALID_ACTION");
   if(reasons.includes(action) && !reason?.trim()) return failure("REASON_REQUIRED");
   if(unit!==undefined && !target) return failure("UNKNOWN_UNIT");
-  if(unit!==undefined && !["begin","finish","claim","assign","release","review","block","resume","retire","deliver","verify","accept"].includes(action))
+  if(unit!==undefined && !["begin","finish","claim","assign","release","review","block","resume","retire","deliver","link","verify","accept"].includes(action))
     return failure("UNEXPECTED_UNIT");
   const invalid=()=>failure("INVALID_TRANSITION");
   if(creates(action)) {
@@ -77,15 +127,19 @@ export function advance(before,input,actor) {
   else if(action==="activate" && plan.status==="draft") plan.status="active";
   else if(action==="revise") {
     const patch=input.change;
-    if(!patch || Object.keys(patch).some(k=>![...stableFields,"units"].includes(k))) return failure("INVALID_REVISION");
+    if(!patch || Object.keys(patch).some(k=>![...stableFields,"units","transform"].includes(k))) return failure("INVALID_REVISION");
     Object.assign(plan,changes(patch));
+    if(patch.transform&&!patch.units) return failure("INVALID_TRANSFORM");
     if(patch.units) {
       plan.units=makeUnits(patch,before.units);
+      if(patch.transform&&!transformUnits(before,plan,patch.transform)) return failure("INVALID_TRANSFORM");
       if(before.units.some(u=>!plan.units.some(n=>n.id===u.id))) return failure("RETIRE_REQUIRED");
       for(const row of plan.units) {
         const old=before.units.find(u=>u.id===row.id);
-        if(old && digest(old)!==digest(row)) row.progress="pending";
+        if(old && old.kind!==row.kind && !(patch.transform?.kind==="convert" && patch.transform.from.includes(row.id)))
+          return failure("TRANSFORM_REQUIRED");
       }
+      resetChangedWork(before,plan);
     }
     if(input.returnToWork) {
       if(plan.phase!=="verifying") return invalid();
@@ -98,6 +152,7 @@ export function advance(before,input,actor) {
   } else if(action==="retire" && target) {
     if(plan.units.some(u=>u.parent===unit || u.dependsOn?.some(d=>(d.id??d)===unit))) return failure("UNIT_IN_USE");
     target.retired=true;target.required=false;
+    resetChangedWork(before,plan);
   } else if(action==="review"||action==="transfer") {
     if(action==="transfer" && !input.owner) return failure("OWNER_REQUIRED");
   } else if(plan.status!=="active") return invalid();
@@ -114,11 +169,14 @@ export function advance(before,input,actor) {
       return failure("CHILDREN_PENDING");
     target.progress=action==="finish"?"done":"in_progress";
   } else if(action==="complete") plan.status="completed";
-  else if(!["verify","deliver","accept","claim","assign","sync"].includes(action)) return invalid();
+  else if(!["verify","deliver","link","accept","claim","assign","sync"].includes(action)) return invalid();
   validatePlan(plan);
   if(!["layout","claim","release","assign","verify","sync"].includes(action)) {
     const entry={action,operationId,unit,reason,actor:actor.id,generation:plan.generation,revision:intentOf(plan),
-      reference:input.reference,replacement:input.replacement,decision:input.decision};
+      reference:input.reference,replacement:input.replacement,decision:input.decision,
+      ...(action==="revise"&&input.change.transform&&{transform:input.change.transform}),
+      ...(action==="link"&&{source:input.source,externalId:input.externalId,target:input.target}),
+      ...(["review","accept"].includes(action)&&{type:input.type,subject:input.subject,supersedes:input.supersedes})};
     plan.history=[...(before.history??[]),entry];
   }
   return ok(plan);

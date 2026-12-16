@@ -3,8 +3,29 @@ import assert from "node:assert/strict";
 import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {checkTypes,planChecks,runChecks,analyze,verifyImplementation} from "../../dist/kernel/checks.mjs";
+import {execFileSync} from "node:child_process";
+import {coreChecks,createPlanStageCore} from "../../dist/index.js";
 import {createExtensions,events,kinds} from "../../dist/kernel/extensions.mjs";
+
+const {checkTypes,planChecks,runChecks,analyze,verifyImplementation}=coreChecks;
+const testReport={selected:1,executed:1,skipped:0,failed:0};
+const witness={limitations:"Только локальная копия",artifact:"report.txt"};
+const reports={
+  unit:{...testReport,observed:"Остаток времени равен 60"},
+  integration:{...testReport,observed:"Событие поступило подписчику"},
+  e2e:{...testReport,observed:"Окно закрылось после сигнала"},
+  lint:{observed:"Нет замечаний"},typecheck:{observed:"Нет ошибок типов"},
+  build:{observed:"Собран timer.js"},contract:{observed:"Событие соответствует схеме"},
+  documentation:{observed:"Все ссылки разрешены"},
+  visual:{observed:"Изображение совпадает с эталоном",artifact:"timer.png"},
+  performance:{observed:"12 мс при лимите 16 мс",artifact:"timings.json"},
+  security:{observed:"Условия политики выполнены",artifact:"review.txt"},
+  accessibility:{observed:"Все поля получили названия",artifact:"labels.json"},
+  manual:{...witness,performer:"alice",observed:"Предупреждение видно"},
+  agent:{...witness,performer:"reviewer",observed:"Обработаны все ветви"},
+  external:{...witness,performer:"local-adapter",observed:"Ответ принят"},
+  custom:{...witness,performer:"timer",observed:"Дрейф в пределах допуска"}
+};
 
 test("16 видов CHECK. Просмотр и отказ не запускают команды, пустая выборка не даёт зачёт",async()=>{
   let runs=0;
@@ -13,7 +34,7 @@ test("16 видов CHECK. Просмотр и отказ не запускаю�
     const input={checks:[{id:"A",type,command:"forbidden"}],inputs:{revision:"v1"},mode:"full"};
     assert.equal(planChecks(input).selected.length,1);
     assert.equal((await runChecks(input)).status,"UNKNOWN");
-    const runners={A:{version:"1",run(){runs++;return {passed:true,observed:"ok",selected:1,executed:1}}}};
+    const runners={A:{version:"1",run(){runs++;return {passed:true,...reports[type]}}}};
     assert.equal((await runChecks({...input,mode:"plan",runners})).status,"READY");
     const before=runs;
     assert.equal((await runChecks({...input,runners})).status,"READY",type);
@@ -65,4 +86,212 @@ test("Расширения. Доверенная регистрация всех
     assert.equal((await engine.dispatch(event,context)).status,"READY");
   }
   assert.equal(runs,13);
+});
+test("R05. Без описания входов редакция плана не доказывает актуальность проверки",async()=>{
+  let runs=0;
+  const runner={version:"1",run(){runs++;return {passed:true,observed:"OK"}}};
+  const input={checks:[{id:"A",type:"lint"}],inputs:{revision:"v1"},runners:{A:runner}};
+  const first=await runChecks(input);
+  await runChecks({...input,prior:first.results});
+  assert.equal(runs,2);
+  runner.noFilesReason="Проверяется только модель плана";
+  const allowed=await runChecks(input);
+  await runChecks({...input,prior:allowed.results});
+  assert.equal(runs,3);
+});
+test("R04. Анализ не скрывает конфликт, удаление требует проверки отсутствия",()=>{
+  const checks=[{id:"A",type:"lint",required:false}];
+  const plan={units:[],requirements:[{operation:"REMOVED",absenceCheck:"A"}]};
+  assert.equal(planChecks({plan,checks}).selected[0].required,true);
+  assert.equal(planChecks({checks,policy:"strict",analysis:{complete:true}}).status,"UNKNOWN");
+  assert.equal(planChecks({checks,mode:"focused",focus:"S",rules:[{id:"A",type:"lint",unit:"T"}]}).status,"BLOCKED");
+});
+
+test('R05. TypeScript охватывает транзитивный импорт и отмечает недоступную зависимость', async t => {
+  const root=mkdtempSync(join(tmpdir(),'check-imports-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const files=['timer.ts','interval.ts','base.ts']
+  writeFileSync(join(root,files[0]),"export * from './interval.js'")
+  writeFileSync(join(root,files[1]),"import './base.js'")
+  writeFileSync(join(root,files[2]),'export const base = 1')
+  const analysis=await analyze({root,files,analyzers:['typescript'],paths:[]})
+  assert.equal(analysis.complete,true)
+  const input={root,analysis,checks:[{id:'TS',type:'lint',files:[files[0]]}],
+    runners:{TS:{version:'1',run:()=>({passed:true,observed:'OK'})}}}
+  const first=await runChecks(input)
+  writeFileSync(join(root,files[2]),'export const base = 2')
+  const next=await runChecks({...input,prior:first.results})
+  assert.notEqual(first.results[0].key,next.results[0].key)
+  rmSync(join(root,files[2]))
+  assert.equal((await analyze({root,files,analyzers:['typescript']})).complete,false)
+})
+
+test('R05. Общий ресурс разделяет запуски, независимая проверка выполняется в той же группе', async()=>{
+  const active=new Set(),overlaps=[]
+  const runner={version:'1',async run({id}) {
+    for(const other of active) overlaps.push([other,id])
+    active.add(id)
+    await new Promise(resolve=>setImmediate(resolve))
+    active.delete(id)
+    return {passed:true,observed:'OK'}
+  }}
+  const result=await runChecks({checks:['A','B','C'].map(id=>({id,type:'lint',resources:id==='C'?[]:['db']})),
+    runners:{A:runner,B:runner,C:runner}})
+  assert.equal(result.status,'READY')
+  assert.deepEqual(overlaps,[['A','C']])
+})
+
+test('R04. Пустая конфигурация анализатора и отсутствующая карта покрытия не доказывают полноту',async()=>{
+  for(const analyzers of [[],['workspace'],['coverage']]) {
+    const analysis=await analyze({analyzers,paths:[]})
+    assert.equal(planChecks({policy:'strict',analysis}).status,'UNKNOWN')
+  }
+})
+
+test("Ревью. Отсутствие источника путей для анализа отличается от пустого изменения",async()=>{
+  const config={dependencies:{"app.ts":["foo.ts"]},packages:[],coverage:{},rules:[{glob:"app.ts",checks:["X"]}]};
+  for(const name of ["dependencies","workspace","coverage"]) {
+    const input={...config,analyzers:[name]};
+    const analysis=await analyze(input);
+    assert.equal(analysis.complete,false,name);
+    assert.equal(planChecks({policy:"adaptive",rules:[{id:"X",type:"unit"}],analysis}).status,"UNKNOWN");
+    assert.equal((await analyze({...input,paths:[]})).complete,true);
+  }
+  assert.deepEqual((await analyze({...config,analyzers:["dependencies"],paths:["foo.ts"]})).checks,["X"]);
+});
+
+const timer={id:"timer",action:"create",title:"Таймер",tasks:["Запустить"]};
+async function applyPreview(api,input) {
+  const view=await api.preview(input);
+  assert.equal(view.status,"READY",JSON.stringify(view.reasons));
+  return api.apply({...input,digest:view.digest,operationId:view.operationId});
+}
+
+test("B05. Публичный verify проверяет достаточность отчёта каждого из 16 видов",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-public-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const checks=Object.keys(reports).map(type=>({id:type,type}));
+  assert.deepEqual(checks.map(c=>c.type),checkTypes);
+  let incomplete=false;
+  const runner={version:"1",fresh:true,noFilesReason:"Модель таймера",run({id}) {
+    const report={passed:true,...reports[id]};
+    if(incomplete) {
+      if(report.selected) report.selected=report.executed=0;
+      else if(report.performer) delete report.performer;
+      else if(report.artifact) delete report.artifact;
+      else report.observed="";
+    }
+    return report;
+  }};
+  const api=createPlanStageCore({root,runners:Object.fromEntries(checks.map(c=>[c.id,runner]))});
+  assert.equal((await applyPreview(api,{...timer,checks})).status,"READY");
+  for(const status of ["READY","BLOCKED"]) {
+    incomplete=status==="BLOCKED";
+    const run=await applyPreview(api,{action:"verify",id:timer.id});
+    assert.equal(run.status,status);
+    assert.deepEqual(run.outcome.results.map(r=>[r.id,r.status]),checks.map(c=>[c.id,status]));
+    if(!incomplete) for(const row of run.outcome.results)
+      assert.deepEqual(JSON.parse(JSON.stringify(row.report)),{passed:true,...reports[row.id]});
+    const result=await api.read({action:"status",id:timer.id});
+    assert.equal(result.axes.verified.state,!incomplete);
+  }
+});
+
+test("B05. Восемь анализаторов через публичный API различают известный и неполный вход",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"analysis-public-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith("GIT_")));
+  const git=(...args)=>execFileSync("git",args,{cwd:root,env,encoding:"utf8",input:""}).trim();
+  git("init","-q");
+  const base=git("hash-object","-w","-t","tree","--stdin");
+  writeFileSync(join(root,"base.ts"),"export const seconds=60");
+  writeFileSync(join(root,"app.ts"),"export * from './base.js'");
+  const rules=glob=>[{glob,checks:["C"]}];
+  const paths=["base.ts"];
+  const external=complete=>()=>({complete,inputDigest:"a".repeat(64),checks:["C"],reason:"Таймер"});
+  const cases={
+    paths:[{paths,renames:[["old.ts","base.ts"]],rules:rules("old.ts")},{}],
+    git:[{base,rules:rules("app.ts")},{base:"missing"}],
+    dependencies:[{paths,dependencies:{"app.ts":paths},rules:rules("app.ts")},{paths}],
+    workspace:[{paths:["pkg/code.ts"],packages:[{root:"pkg",checks:["C"]}]},{paths}],
+    typescript:[{paths,files:["base.ts","app.ts"],rules:rules("app.ts")},{paths,files:["app.ts"]}],
+    requirements:[{requirements:[{id:"FR-01",checks:["C"]}]},{}],
+    coverage:[{paths,coverage:{"base.ts":["C"]}},{paths,coverage:{}}],
+    external:[{external:external(true)},{external:external(false)}]
+  };
+  const policy={checks:{policy:"adaptive",rules:[{id:"C",type:"lint"}]}};
+  const client=analysis=>createPlanStageCore({root,policy,analysis});
+  assert.equal((await applyPreview(client({paths:[]}),timer)).status,"READY");
+  for(const [name,[known,partial]] of Object.entries(cases)) {
+    const input={id:timer.id,action:"verify",mode:"plan",selectionMode:"affected"};
+    const api=client({analyzers:[name],...known});
+    const view=await api.preview(input);
+    assert.equal(view.status,"READY",name);
+    assert.deepEqual(view.selection.map(c=>[c.id,c.required]),[["C",true]],name);
+    const {analysis}=await api.read({id:timer.id,action:"checks"});
+    assert.equal(analysis.complete,true,name);
+    assert.match(analysis.inputDigest,/^[a-f0-9]{64}$/,name);
+    const bad=client({analyzers:[name],...partial});
+    for(const result of [await bad.preview(input),await bad.read({id:timer.id,action:"checks"})]) {
+      assert.equal(result.status,"UNKNOWN",name);
+      assert.equal(result.reasons[0].code,"COVERAGE_UNKNOWN",name);
+    }
+  }
+});
+
+for(const type of ["unit","integration","e2e"]) test("B05. Точные ID сценариев и числовые счётчики для "+type,async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-scenarios-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  let report;
+  const runner={version:"1",fresh:true,noFilesReason:"Модель таймера",run:()=>report};
+  const api=createPlanStageCore({root,runners:{C:runner}});
+  const id=timer.id;
+  const checks=[{id:"C",type,scenarios:["S-1"]}];
+  assert.equal((await applyPreview(api,{...timer,checks})).status,"READY");
+  assert.equal((await applyPreview(api,{id,action:"finish",unit:"T-01"})).status,"READY");
+  const base={passed:true,observed:"yes",selected:1,executed:1,scenarios:["S-1"]};
+  const valid={...base,failed:0,skipped:0};
+  const variants={
+    substring:{...valid,scenarios:"S-10"},wrongId:{...valid,scenarios:["S-10"]},
+    mixed:{...valid,scenarios:["S-1",1]},absent:base,nulls:{...valid,failed:null,skipped:""},
+    skipped:{...valid,skipped:false},failed:{...valid,failed:false},valid
+  };
+  const actual={};
+  for(const [name,value] of Object.entries(variants)) {
+    report=value;
+    const run=await applyPreview(api,{id,action:"verify",mode:"final"});
+    const complete=await api.preview({id,action:"complete"});
+    actual[name]=[run.status,complete.status];
+  }
+  const denied=["BLOCKED","BLOCKED"];
+  assert.deepEqual(actual,{substring:denied,wrongId:denied,mixed:denied,absent:denied,nulls:denied,
+    skipped:denied,failed:denied,valid:["READY","READY"]});
+});
+
+test("C03. Замысел сохраняется, для ревью кода нужны известные входы CHECK",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-review-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const policy={review:{rules:[{type:"implementation",source:"user",actions:["complete"]},
+    {type:"code",source:"user"}]}};
+  const runners={C:{version:"1",run:()=>({passed:true,...reports.unit})}};
+  const api=createPlanStageCore({root,policy,runners});
+  const run=async fields=>{
+    const result=await applyPreview(api,{id:timer.id,...fields});
+    assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+    return result;
+  };
+  await run({...timer,checks:[{id:"C",type:"unit",files:["app.js"]}]});
+  const intent=await run({action:"review",type:"implementation"});
+  const code={id:timer.id,action:"review",type:"code"};
+  const unknown=await api.preview(code);
+  assert.equal(unknown.status,"UNKNOWN");
+  assert.equal(unknown.reasons[0].code,"RESULT_UNKNOWN");
+  await run({action:"finish",unit:"T-01"});
+  for(const version of ["v1","v2"]) {
+    writeFileSync(join(root,"app.js"),version);
+    await run({action:"verify"});
+    await run(code);
+  }
+  const {receipt}=await run({action:"complete"});
+  assert.equal(receipt.basis.approvals.find(a=>a.type==="implementation").operationId,intent.operationId);
 });

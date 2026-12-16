@@ -8,17 +8,17 @@ import { bin, emptyProject, legacyProject } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { sections } from "../helpers/sections.mjs";
 
-test("Кандидат 0.16.0-alpha.1 создаёт v4 без ручных ID и возвращает точный протокол",async()=>{
+test("Кандидат 0.16.0-alpha.2 создаёт v4 без ручных ID и возвращает точный протокол",async()=>{
   const { run,cwd,git } = emptyProject();
-  const init = run(["init", "--agents", "none", "--non-interactive"]);
+  const init = run(["init", "--schema-version", "4", "--agents", "none", "--non-interactive"]);
   assert.equal(init.registry.protocol, 3);
-  const create = ["create", "--name", "Clock", "--slug", "clock", "--issue", "TASK-1"];
+  const create = ["create","--schema-version","4", "--name", "Clock", "--slug", "clock", "--issue", "TASK-1"];
   const created = run(create);
   assert.match(created.actor, /^wt-[0-9a-f]{24}$/);
   assert.ok(created.operationId);
   assert.equal(run(["operations"]).operations.some(op => op.operationId === created.operationId), true);
   const pkg=await installed();
-  assert.equal(pkg.version,"0.16.0-alpha.1");
+  assert.equal(pkg.version,"0.16.0-alpha.2");
   const {id,actor,operationId}=created,api=pkg.createPlanStage({root:cwd});
   assert.equal(api.locate(id).schemaVersion,4);
   const retry=[...create,"--operation-id",operationId];
@@ -86,8 +86,8 @@ test("Кандидат 0.16.0-alpha.1 создаёт v4 без ручных ID �
 
 test("Две связанные копии получают разные ID и только одно назначение",async()=>{
   const {cwd,git,run}=emptyProject();
-  run(["init","--non-interactive","--agents","none","--schema","strict"]);
-  const {id,localRevision}=run(["create","--name","Clock","--slug","clock","--issue","TASK-1",
+  run(["init","--schema-version","4","--non-interactive","--agents","none","--schema","strict"]);
+  const {id,localRevision}=run(["create","--schema-version","4","--name","Clock","--slug","clock","--issue","TASK-1",
     "--sections",JSON.stringify(sections(1)),"--stage-files",JSON.stringify({"ST-01":["clock.mjs"]})]);
   git("add",".");
   git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Plan clock");

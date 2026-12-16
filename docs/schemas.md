@@ -1,6 +1,6 @@
 # Configure plan schemas
 
-[Русский](schemas.ru.md) · [Installation](../README.md#quick-start) · [Delivery options](plan-delivery.md)
+[Русский](schemas.ru.md) · [Installation](../README.md#первый-план) · [Delivery options](plan-delivery.md)
 
 A schema defines section headings and which sections a plan must contain. Plans in v2 use the project schema. [Each managed v3 or v4 plan](#two-plans-in-one-project) can select its own schema. Create a local schema to customize sections. To change only how stages ship,
 for portable profiles configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.
@@ -78,15 +78,15 @@ only to that invocation.
 Start on a `main` branch with at least one commit. Preview the changes first.
 
 ```sh
-planstage init --non-interactive --schema team --language en --provider local --branch main --agents none --dry-run --json
+planstage init --schema-version 4 --non-interactive --schema team --language en --provider local --branch main --agents none --dry-run --json
 ```
 
 Review `files` and `dirs`, and make sure `conflicts` is empty. Replace `REV` with the preview's `revision`.
 
 ```sh
-planstage init --non-interactive --schema team --language en --provider local --branch main --agents none --revision REV
+planstage init --schema-version 4 --non-interactive --schema team --language en --provider local --branch main --agents none --revision REV
 planstage config --json
-planstage create --name "Pause timer" --slug timer --issue DEMO-1 --base main
+planstage create --schema-version 4 --name "Pause timer" --slug timer --issue DEMO-1 --base main
 ```
 
 Look for `schema: team` in `.planstage/config.yaml` and at the top of the new plan.
@@ -177,7 +177,7 @@ In v4 the schema defines the base sections, the type adds required sections and 
 Start in a new Git project with an initial commit on `main` and the CLI installed. Creating the drafts runs locally. Verifying the MR later requires a GitLab provider.
 
 ```sh
-planstage init --non-interactive --schema standard --provider local --branch main --agents none
+planstage init --schema-version 4 --non-interactive --schema standard --provider local --branch main --agents none
 ```
 
 Add both blocks at the top level of `.planstage/config.yaml`. The project allows two delivery modes. The `team` preset selects one.
@@ -205,9 +205,9 @@ composition:
 Confirm protocol 3 with `planstage catalog --json`.
 
 ```sh
-planstage create --name Search --slug search --issue SHOP-1 --base main \
+planstage create --schema-version 4 --name Search --slug search --issue SHOP-1 --base main \
   --preset team --json
-planstage create --name Total --slug total --issue SHOP-2 --base main \
+planstage create --schema-version 4 --name Total --slug total --issue SHOP-2 --base main \
   --schema standard --type bugfix \
   --composition '{"actors":{"count":"single"},"strategy":{"delivery":"commit","target":"main"}}' --json
 planstage list --json

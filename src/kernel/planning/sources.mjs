@@ -32,9 +32,9 @@ function validateRuleChange(delta) {
   }
 }
 
-function native(root,source,d) {
+function native(root,source,d,overlay) {
   const {path}=source;
-  const before=read(root,path);
+  const before=overlay?.get(path)??read(root,path);
   check(before!==null || d.operation==='ADDED','SOURCE_MISSING');
   const doc=parseDocument(before??'rules: []\n');
   check(!doc.errors.length,'INVALID_RULE_DOCUMENT');
@@ -50,9 +50,9 @@ function native(root,source,d) {
   const result={current,version:hash(before),references:references.map(r=>({id:r.id,area:r.area})),rules,patches:[]};
   if(!d.operation) return result;
   validateRuleChange(d);
+  if(d.operation==='REMOVED') check(!references.length,'RULE_REFERENCED');
   if(!same(current,d.base)||same(current,d.proposed)) return result;
   if(d.operation==='REMOVED') {
-    check(!references.length,'RULE_REFERENCED');
     doc.deleteIn(['rules',old]);
   } else {
     if(d.operation==='MOVED') {
@@ -82,15 +82,24 @@ function headings(text) {
   });
 }
 
-function markdown(root,source,d) {
-  const path=source.path,before=read(root,path),anchor=own(source.anchors,d.rule);
-  check(before!==null && filled(anchor),'ANCHOR_MISSING');
+function markdown(root,source,d,overlay) {
+  const path=source.path,before=overlay?.get(path)??read(root,path),anchor=own(source.anchors,d.rule);
+  check(before!==null && filled(anchor) && !/[\r\n]/.test(anchor),'ANCHOR_MISSING');
+  check(unique(Object.values(source.anchors)),'ANCHOR_AMBIGUOUS');
   const matches=headings(before).filter(h=>h.title===anchor);
+  if(d.operation==='ADDED' && !matches.length) {
+    check(filled(d.proposed)&&normalize(d.proposed)===d.proposed&&!headings(d.proposed).some(n=>n.depth<=2),'MARKDOWN_OPERATION');
+    const nl=before.includes('\r\n')?'\r\n':'\n';
+    const gap=!before||before.endsWith(nl+nl)?'':before.endsWith(nl)?nl:nl+nl;
+    const after=before+gap+'## '+anchor+nl+d.proposed.replaceAll('\n',nl)+nl;
+    check(headings(after).some(n=>n.title===anchor&&n.depth===2),'ANCHOR_MISSING');
+    return {current:null,version:hash(before),patches:[item(path,before,after)],coverage:'unstructured'};
+  }
   check(matches.length===1,'ANCHOR_AMBIGUOUS');
   const {body,end,depth}=matches[0];
   const raw=before.slice(body,end),current=raw.trim().replaceAll('\r\n','\n');
   const result={current,version:hash(before),patches:[],coverage:'unstructured'};
-  if(!d.operation) return result;
+  if(!d.operation || d.operation==='ADDED') return result;
   check(d.operation==='MODIFIED'&&filled(current)&&filled(d.proposed)&&normalize(d.proposed)===d.proposed&&!headings(d.proposed).some(n=>n.depth<=depth),'MARKDOWN_OPERATION');
   const replacement=d.proposed.replace(/\r?\n/g,before.includes('\r\n')?'\r\n':'\n');
   const start=body+raw.indexOf(raw.trim());
@@ -167,6 +176,7 @@ function openspec(root,source,d) {
 }
 
 function validatePath(root,source) {
+  check(source?.access!==false&&source?.access?.read!==false,'SOURCE_ACCESS');
   if(!source || source.type==='external') return;
   try {
     safe(root,source.path);
@@ -177,8 +187,8 @@ function validatePath(root,source) {
 export async function inspect(root,source,client,d,context) {
   validatePath(root,source);
   switch(source?.type) {
-    case 'native': return native(root,source,d);
-    case 'markdown': return markdown(root,source,d);
+    case 'native': return native(root,source,d,context?.overlay);
+    case 'markdown': return markdown(root,source,d,context?.overlay);
     case 'openspec': return openspec(root,source,d);
     case 'external': {
       check(client?.read,'SOURCE_UNAVAILABLE');
@@ -192,6 +202,7 @@ export async function inspect(root,source,client,d,context) {
           (d.operation==='MOVED' && value.current.area===d.toArea)),'RULE_KEY');
       }
       if(d.operation) validateRuleChange(d);
+      if(d.operation==='REMOVED') check(!value.references?.length,'RULE_REFERENCED');
       return {current:value.current,version:value.version,patches:[],references:value.references??[]};
     }
     default: check(false,'SOURCE_UNKNOWN');

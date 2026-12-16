@@ -301,7 +301,7 @@ export function desktop(root, installation = system) {
       check(Buffer.byteLength(string(text)) <= 32768);
       return connected(async (call, cap) => {
         check(cap.canDiscuss || cap.canImplement, "CODEX_UNQUALIFIED");
-        await metadata(call, threadId);
+        check((await metadata(call, threadId)).status.type === "idle", "CODEX_BUSY");
         const input = [{ type: "text", text, text_elements: [] }];
         const { queuedSubmission: q } = await call("thread/queue/add", {
           threadId,
@@ -316,6 +316,14 @@ export function desktop(root, installation = system) {
         );
         return { queueId: string(q.id) };
       });
+    },
+    async lookup(threadId, operationId) {
+      const { observation } = await import("../application/codex-observe.mjs");
+      const { view, queueId, turnId } = await observation(this,
+        { phase: "sending", clientUserMessageId: operationId, linkId: threadId }, { linkId: threadId, threadId });
+      // Неполное наблюдение может содержать частичный ID. Он не подтверждает доставку.
+      if (view.reason || (!queueId && !turnId) || (queueId && turnId)) return { status: "UNKNOWN" };
+      return queueId ? { status: "READY", queueId } : { status: "READY", turnId };
     },
     queue: (id, cursor) => page("thread/queue/list", id, cursor, {}, submission),
     turns: (id, cursor) =>
