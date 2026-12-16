@@ -2,6 +2,7 @@ import {readdirSync} from 'node:fs';
 import {safe,stat} from '../../config/roots.mjs';
 import {parseDocument} from 'yaml';
 import {fromMarkdown} from 'mdast-util-from-markdown';
+import {privateKey,storedText} from '../store.mjs';
 import {read} from '../../storage/transactions.mjs';
 import {filled,own,hash,same} from './common.mjs';
 
@@ -168,13 +169,101 @@ export function scenarios(text) {
   return names;
 }
 
-function openspec(root,source,d) {
-  const name=own(source.names,d.rule);
+function activeRenames(text) {
+  const pairs=[];
+  const used=new Set();
+  if(!text) return pairs;
+  for(const section of headings(text).filter(h=>h.depth===2&&h.title==='RENAMED Requirements')) {
+    let from;
+    for(const line of text.slice(section.body,section.end).split('\n')) {
+      const match=line.match(/^\s*[-*+]?\s*(FROM|TO):\s*`?###\s*Requirement:\s*(.+?)`?\s*$/);
+      if(!match) continue;
+      const [,kind,name]=match;
+      check(filled(name)&&((kind==='FROM')===!from),'OPENSPEC_STRUCTURE');
+      if(kind==='FROM') from=name;
+      else {
+        check(from!==name&&!used.has(from)&&!used.has(name),'RULE_AMBIGUOUS');
+        used.add(from);
+        used.add(name);
+        pairs.push({operation:'RENAMED',from,name});
+        from=undefined;
+      }
+    }
+    check(!from,'OPENSPEC_STRUCTURE');
+  }
+  return pairs;
+}
+
+function directories(root,path) {
+  const dir=safe(root,path);
+  return !stat(dir)?[]:readdirSync(dir,{withFileTypes:true}).filter(d=>d.isDirectory()&&validId(d.name)).map(d=>d.name).sort();
+}
+
+// Одна локальная карта на источник, независимо от редакции names в настройках.
+// Изменения попадают сюда только при сверке с действующими спецификациями.
+function ruleNames(root,source,id) {
   check(source.version==='2.4.1','OPENSPEC_VERSION');
-  check(unique(Object.values(source.names??{}))&&filled(name)&&!/[\r\n]/.test(name)&&validId(d.area) && (!d.toArea||validId(d.toArea)),'OPENSPEC_KEY');
-  const paths=area=>source.path+'/specs/'+area+'/spec.md';
-  const base=read(root,paths(d.area));
+  const binding={id,path:source.path,version:source.version};
+  const key=privateKey('openspec',binding),raw=storedText(root,key);
+  const {checksum,...history}=raw===null?{version:1,binding,entries:[]}:JSON.parse(raw);
+  check(history.version===1&&same(history.binding,binding)&&Array.isArray(history.entries)&&
+    (raw===null||checksum===hash(history)),'OPENSPEC_HISTORY');
+  const names=new Map();
+  for(const [rule,name] of Object.entries(source.names??{})) {
+    check(filled(name)&&!/[\r\n]/.test(name),'OPENSPEC_KEY');
+    const address=resolveRuleName(source,rule,history.entries);
+    check(!names.has(address.name),'RULE_AMBIGUOUS');
+    names.set(address.name,{...address,id:rule});
+  }
+  check(unique(Object.values(source.names??{})),'RULE_AMBIGUOUS');
+  return {key,raw,history,names};
+}
+
+function resolveRuleName(source,rule,history) {
+  const name=own(source.names,rule);
+  const entries=history.filter(entry=>entry.rule===rule);
+  const previous=entries.map(entry=>entry.from);
+  const current=entries.at(-1)?.to??{name};
+  check(current.name===name||previous.some(p=>p.name===name),'OPENSPEC_KEY');
+  return {...current,previous};
+}
+
+// Несколько сверок в одном complete могут пополнять одну карту.
+export function stageRuleName({files,expected},{key,raw,after}) {
+  if(Object.hasOwn(files,key)) {
+    check(expected[key]===raw,'STALE_PREVIEW');
+    const {checksum,...updated}=JSON.parse(files[key]);
+    const entry=JSON.parse(after).entries.at(-1);
+    check(!updated.entries.slice(raw?JSON.parse(raw).entries.length:0)
+      .some(previous=>previous.rule===entry.rule||same(previous.to,entry.to)),'RULE_AMBIGUOUS');
+    updated.entries.push(entry);
+    after=JSON.stringify({...updated,checksum:hash(updated)});
+  }
+  expected[key]=raw;
+  files[key]=after;
+}
+
+export function openspec(root,source,d) {
+  validatePath(root,source);
+  const {key,raw,history,names}=ruleNames(root,source,d.source);
+  const address=resolveRuleName(source,d.rule,history.entries);
+  check(filled(address.name)&&validId(d.area)&&(!d.toArea||validId(d.toArea)),'OPENSPEC_KEY');
   const moved=d.operation==='MOVED',renamed=d.operation==='RENAMED';
+  const area=d.operation?d.area:address.area??d.area;
+  if(!d.operation&&area!==d.area) check(address.previous.some(p=>p.area===d.area),'OPENSPEC_KEY');
+  const name=renamed?requirementsIn(d.base)[0]?.name:address.name;
+  const from={area,name},to={area:moved?d.toArea:area,name:renamed?d.toName:name};
+  const atOrigin=address.name===name&&(!address.area||address.area===area);
+  const atTarget=address.name===to.name&&(!address.area||address.area===to.area);
+  // При первой сверке настройки могли уже перейти на новое имя. После
+  // фиксации истории сверяем оба конца последнего перехода.
+  check(filled(name)&&(atOrigin||atTarget&&(!address.area||same(address.previous.at(-1),from))),'OPENSPEC_KEY');
+  if(renamed) {
+    check(name!==to.name&&!/[\r\n`]/.test(name+to.name),'OPENSPEC_KEY');
+    check([name,to.name].every(n=>!names.has(n)||names.get(n).id===d.rule),'RULE_OCCUPIED');
+  }
+  const paths=area=>source.path+'/specs/'+area+'/spec.md';
+  const base=read(root,paths(area));
   const dest=moved?read(root,paths(d.toArea)):base;
   function find(text,id) {
     if(text===null) return null;
@@ -186,9 +275,27 @@ function openspec(root,source,d) {
   }
   const old=find(base,name),target=moved||renamed?find(dest,renamed?d.toName:name):null;
   check(!old||!target,'RULE_OCCUPIED');
+  if(!address.area) {
+    // Без зафиксированной области ID из names должен иметь единственное
+    // действующее правило, даже если вызывающий указал фильтр по области.
+    for(const scope of directories(root,source.path+'/specs')) {
+      if(scope===area||moved&&scope===d.toArea) continue;
+      const other=requirementsIn(read(root,paths(scope)));
+      check(!other.some(r=>r.name===address.name),'RULE_AMBIGUOUS');
+    }
+  }
   const current=old??target;
-  const result={current,version:hash([base,dest]),patches:[],exportOnly:true};
-  if(!d.operation) return result;
+  const specification=hash([source,base,dest]);
+  const result={current,version:hash([specification,raw]),specification,patches:[],exportOnly:true,name:address.name};
+  if(!d.operation) return {...result,current:current===null?null:{id:d.rule,area,name,block:current}};
+  if(moved||renamed) {
+    check(!old||atOrigin,'OPENSPEC_KEY');
+    if(!old&&target===d.proposed&&(!address.area||!atTarget)) {
+      const updated={...history,entries:[...history.entries,{rule:d.rule,from,to}]};
+      result.record={key,raw,after:JSON.stringify({...updated,checksum:hash(updated)})};
+      result.name=to.name;
+    }
+  }
   check(validId(d.id)&&d.id!=='archive','OPENSPEC_CHANGE');
   const previous=scenarios(d.base),after=scenarios(d.proposed);
   if(d.operation==='MODIFIED') {
@@ -266,20 +373,58 @@ export async function searchRules(root,source,client,input) {
       matches.push({id,area,anchor,text:markdown(root,source,{rule:id}).current});
     }
   } else if(source?.type==='openspec') {
-    const directories=path=>{
-      const dir=safe(root,path);
-      return !stat(dir)?[]:readdirSync(dir,{withFileTypes:true}).filter(d=>d.isDirectory() && validId(d.name)).map(d=>d.name).sort();
+    const {names}=ruleNames(root,source,input.source);
+    const byName=(scope,name)=>{
+      const row=names.get(name);
+      return !row?.area||row.area===scope?row?.id:undefined;
     };
-    const byName=new Map(Object.entries(source.names??{}).map(([id,name])=>[name,id]));
+    const physical=new Map();
     function scan(path,change) {
-      for(const scope of directories(path+'/specs')) {
-        if(area && area!==scope) continue;
+      const removed=[],added=[];
+      for(const scope of directories(root,path+'/specs')) {
         const text=read(root,path+'/specs/'+scope+'/spec.md');
-        for(const {name,block} of requirementsIn(text)) matches.push({id:byName.get(name)??null,area:scope,name,block,change});
+        const blocks=requirementsIn(text);
+        check(unique(blocks.map(row=>row.name)),'RULE_AMBIGUOUS');
+        const sections=change&&text?headings(text).filter(h=>h.depth===2):[];
+        for(const {name,block,from} of blocks) {
+          const row={id:byName(scope,name)??null,area:scope,name,block,change};
+          matches.push(row);
+          if(!change) {
+            physical.set(hash([scope,name]),block);
+            const address=names.get(name);
+            if(address&&!address.previous.length) {
+              check(!address.area,'RULE_AMBIGUOUS');
+              address.area=scope;
+            }
+          } else {
+            const section=sections.find(h=>h.from<from&&h.end>from)?.title;
+            if(section==='REMOVED Requirements') removed.push(row);
+            if(section==='ADDED Requirements') added.push(row);
+          }
+        }
+        if(change) for(const pair of activeRenames(text)) {
+          const before=byName(scope,pair.from),after=byName(scope,pair.name);
+          check(!before||!after||before===after,'RULE_OCCUPIED');
+          check(!physical.has(hash([scope,pair.from]))||!physical.has(hash([scope,pair.name])),'RULE_OCCUPIED');
+          matches.push({id:before??after??null,area:scope,...pair,change});
+        }
+      }
+      // Перенос в OpenSpec — только парные REMOVED и ADDED в одном
+      // изменении с точным указанием области и сохранённым поведением.
+      for(const old of removed) {
+        const destination=old.block.match(/^\*\*Migration\*\*: See ([A-Za-z0-9._-]+)$/m)?.[1];
+        const target=added.find(row=>row.area===destination&&row.name===old.name);
+        if(!target||target.area===old.area) continue;
+        const original=physical.get(hash([old.area,old.name]));
+        const current=physical.get(hash([target.area,target.name]));
+        check(!original||!current,'RULE_OCCUPIED');
+        check(target.block===(original??current),'MOVE_BEHAVIOR');
+        check(!old.id||!target.id||old.id===target.id,'RULE_AMBIGUOUS');
+        target.id=old.id=old.id??target.id;
       }
     }
     scan(source.path);
-    if(active) for(const change of directories(source.path+'/changes')) {
+    if(active) for(const change of directories(root,source.path+'/changes')) {
       if(change!=='archive') scan(source.path+'/changes/'+change,change);
     }
   } else check(false,'SOURCE_UNKNOWN');

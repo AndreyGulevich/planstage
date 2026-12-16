@@ -371,8 +371,15 @@ test('closure proof must match its project, plan, generation, checksum and actua
   assert.equal(run({proof:undefined}).status,'UNKNOWN');
   assert.equal(run({proof:null}).status,'BLOCKED');
   assert.equal(run({proof:{...proof,revoked:true}}).status,'BLOCKED');
+  assert.equal(run({proof:{...proof,files:[{...receipt.files[0],after:'c'.repeat(64)}]}}).status,'BLOCKED');
+  assert.equal(run({proof:{...proof,preview:'c'.repeat(64)}}).status,'BLOCKED');
   assert.equal(run({receipt:{...receipt,generation:2}}).status,'BLOCKED');
   assert.equal(run({plan:{...producer,id:'other'}}).status,'BLOCKED');
+  const to={...contract,kind:'plan',id:producer.id};
+  const closed=revision=>evaluateWorkspace({projects,links:[{...link,to,condition:'closed'}],
+    policy:{independentClosure:true},evidence:[{...evidence,...to,revision,closed:true,closure}]});
+  assert.equal(closed(receipt.revision).status,'READY');
+  assert.equal(closed('other').status,'BLOCKED');
 });
 
 test('same documents in a different plan do not inherit approval and invalid schema cannot be selected',()=>{

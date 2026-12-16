@@ -1,4 +1,4 @@
-import { validApprovalFields, decisionPolicyDigest, acceptanceScope, sameScope, requestScope, current, scopeIds, outcome, own, publicApproval, publicEvidence, text, validTime } from './common.mjs'
+import { changeApproval, matchesChange, validApprovalFields, decisionPolicyDigest, acceptanceScope, sameScope, requestScope, current, scopeIds, outcome, own, publicApproval, publicEvidence, text, validTime } from './common.mjs'
 import { digest, failure, intentOf } from '../hash.mjs'
 import { resultRevision } from './result.mjs'
 import { deliveryDecision } from './delivery.mjs'
@@ -25,7 +25,7 @@ export function reviewImpact({ mode = 'full', changed = [], before, after, selec
 }
 
 // «implementation» — согласование плана реализации, до написания кода.
-const byResult = type => ['code', 'compliance', 'acceptance'].includes(type)
+export const byResult = type => ['code', 'compliance', 'acceptance'].includes(type)
 
 function voteResult(ctx, scope, acceptance, type) {
   if (acceptance) return resultRevision(ctx, scope)
@@ -49,9 +49,13 @@ function matchesResult(ctx, rule, record) {
   return impact.status === 'READY' && !impact.subjects.includes('plan') && !impact.subjects.includes(subjectId(rule.subject))
 }
 
+export function approvalRevision(rule, subjectRevisions, planRevision) {
+  return rule.acceptance ? planRevision : own(subjectRevisions, subjectId(rule.subject)) ?? planRevision
+}
+
 function verifyRecord(record, rule, input, out, subject) {
   const { facts, now } = input
-  const revision = rule.acceptance ? out.revision : own(facts.subjectRevisions, subject) ?? out.revision
+  const revision = approvalRevision(rule, facts.subjectRevisions, out.revision)
   if (!current(record, now, out, 'APPROVAL_INVALID', subject)) return false
   if (!validApprovalFields(record)) {
     out.unknown('APPROVAL_INVALID', 'Неверный формат полномочий или замечаний', subject)
@@ -69,12 +73,11 @@ function verifyRecord(record, rule, input, out, subject) {
   }
   // Сохранённая ссылка добавляется к снимку после чтения клиента. На момент
   // приёмки голос должен относиться именно к выбранному MR или PR.
-  if ((record.scope ?? record.subject)?.kind === 'change' && record.target &&
-      ['gitlab', 'github'].includes(record.source) && ['accept', 'complete'].includes(input.action)) {
+  if (changeApproval(record) && ['accept', 'complete'].includes(input.action)) {
     const delivery = deliveryDecision(input)
     const matches = r => r.target === record.target && r.id === subject
     const chosen = delivery.selected?.some(matches) && facts.deliveries.find(r => !r.superseded && matches(r))
-    if (chosen) out.need(chosen.input === record.input && chosen.output === record.output,
+    if (chosen) out.need(matchesChange(record, chosen),
       'APPROVAL_STALE', 'Согласована другая редакция изменения', subject)
     else out.need(delivery.status === 'UNKNOWN' ? undefined : false,
       'APPROVAL_DELIVERY', 'Согласование не относится к выбранной поставке', subject)
@@ -106,6 +109,13 @@ function verifyRecord(record, rule, input, out, subject) {
       'REVIEW_ORDER', 'Не подтверждён порядок согласования', subject)
   }
   return true
+}
+
+/** @param {{mode?:string,approvals?:object[]}} [rule] */
+export function acceptanceRules({ mode, approvals } = {}) {
+  const sources = { manual: ['user'], independent: ['user', 'gitlab', 'github', 'external'], agent: ['agent'], external: ['external', 'gitlab', 'github'] }
+  if (mode === 'combined') return approvals ?? []
+  return sources[mode] ? [{ sources: sources[mode], independent: mode === 'independent' }] : []
 }
 
 export function ruleSources(rule) {
@@ -141,9 +151,9 @@ export function quorum(input, out, rule, records) {
 }
 
 const types = ['requirements', 'architecture', 'implementation', 'code', 'compliance', 'acceptance']
-const subjectId = subject => subject?.kind === 'plan' ? 'plan' : subject?.id ?? subject ?? 'plan'
+export const subjectId = subject => subject?.kind === 'plan' ? 'plan' : subject?.id ?? subject ?? 'plan'
 
-function sameSubject(record, rule, plan) {
+export function sameSubject(record, rule, plan) {
   if (rule.acceptance) {
     const expected = rule.subject
     const scope = acceptanceScope(plan, record.scope ?? record.subject)

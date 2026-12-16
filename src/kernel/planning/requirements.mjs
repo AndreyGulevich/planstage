@@ -6,7 +6,7 @@ import {recover,transact} from '../store.mjs';
 import {decision,filled,hash,own,same,failure} from './common.mjs';
 import {validateDelta,planningStatus} from './preparation.mjs';
 import {rootIdentity} from './workspace.mjs';
-import {check,inspect,searchRules} from './sources.mjs';
+import {check,inspect,openspec,searchRules} from './sources.mjs';
 import {deltaCoverage} from './coverage.mjs';
 
 function unavailable(e) {
@@ -62,7 +62,7 @@ export function createRequirements({root,sources={},clients={},authorize,project
     const result={base,current,proposed,capability,sourceRevision:version,patches:synchronized?[]:patches,
       references:references??[],synchronized,coverage,revision:sync?.revision??hash(delta)};
     const mapping=source.names??source.anchors;
-    if(mapping) result.mapping={[delta.rule]:own(mapping,delta.rule)};
+    if(mapping) result.mapping={[delta.rule]:state.name??own(mapping,delta.rule)};
     result.implementation=deltaCoverage(delta,plan,{policy,type:capability.type,implementation:own(facts.implementations,delta.id),
       checks:facts.checks,now:new Date().toISOString()});
     if(synchronized && delta.operation==='REMOVED' && result.implementation.status!=='READY')
@@ -71,11 +71,37 @@ export function createRequirements({root,sources={},clients={},authorize,project
     return decision([],result);
   }
 
-  async function reconcile(input) {
+  async function reconcile(raw) {
     try {
+      const input=structuredClone(raw);
       const result=await snapshot(input);
-      if(result.status!=='READY'||result.synchronized) return result;
-      return {...result,...failure('SYNC_PENDING','Действующее правило ещё не совпадает с предложенным.')};
+      if(result.status!=='READY') return result;
+      if(!result.synchronized)
+        return {...result,...failure('SYNC_PENDING','Действующее правило ещё не совпадает с предложенным.')};
+      const {delta,plan,actor}=input;
+      if(!result.capability.exportOnly||!['RENAMED','MOVED'].includes(delta.operation)) return result;
+      guard();
+      const {record,version}=openspec(root,sourceFor(delta),delta);
+      check(version===result.sourceRevision,'STALE_PREVIEW');
+      if(!record||!actor||!authorize) return result;
+      // Подтверждение внешнего результата меняет только локальную карту.
+      // Отдельный ID сохраняет исход и возможность точного повтора экспорта.
+      const {key,raw:before,after}=record;
+      const request={project:project??plan?.project??identity,actor,action:'openspec-reconcile',
+        operationId:'openspec:'+hash([key,before,after,actor,version])};
+      const prepare=()=>({files:{[key]:after},expected:{[key]:before},snapshot:{version},
+        recheck:async()=>{
+          check(await authorize(structuredClone(input))===true,'WRITE_DENIED');
+          guard();
+          check(openspec(root,sourceFor(delta),delta).version===version,'STALE_PREVIEW');
+          return decision();
+        }});
+      const view=await transact(root,request,prepare,true);
+      if(view.status!=='READY') return view;
+      const saved=await transact(root,{...request,digest:view.digest},prepare);
+      if(saved.status!=='READY') return saved;
+      guard();
+      return await snapshot(input);
     } catch(e) { return unavailable(e); }
   }
 
@@ -109,6 +135,13 @@ export function createRequirements({root,sources={},clients={},authorize,project
         return {result,snapshot:{identity,policy:input.policy,plan,markdown},
           effect:view.synchronized?undefined:async()=>{
             if(await authorize?.(structuredClone(input))!==true) return failure('WRITE_DENIED','Нет права изменить правило.');
+            if(view.capability.exportOnly) {
+              try {
+                guard();
+                const current=openspec(root,sourceFor(delta),delta);
+                check(current.version===view.sourceRevision&&same(current.patches,view.patches),'STALE_PREVIEW');
+              } catch(e) {return unavailable(e);}
+            }
             if(markdown) {
               guard();
               if(markdownRevision(sourceFor(delta))!==markdown ||

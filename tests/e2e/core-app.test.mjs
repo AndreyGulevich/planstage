@@ -1,4 +1,5 @@
 import test from "node:test";
+import {receiptPreview} from "../../dist/kernel/decision/basis.mjs";
 import assert from "node:assert/strict";
 import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -1644,4 +1645,255 @@ for(const mode of ["external","combined"]) test("Перед фиксацией �
   const final=ready(await api.recover({operationId}));
   ready(await api.recover({operationId,digest:final.digest}));
   assert.equal(calls.length,3);
+});
+
+function reseal(receipt) {
+  const {checksum,...data}=receipt.basis;
+  receipt.basis.checksum=coreDecision.decisionPolicyDigest(data);
+  receipt.preview=receiptPreview(receipt);
+  return {receipt,checksum:coreDecision.decisionPolicyDigest(receipt)};
+}
+
+async function localClosure(t,options={}) {
+  const {root,api}=fixture(t,options);
+  await execute(api,create);
+  for(const unit of ["A","B"]) await execute(api,{action:"finish",unit});
+  if(options.policy?.acceptance?.mode==="manual") await execute(api,{action:"accept"});
+  const {plan,receipt}=await execute(api,{action:"complete"});
+  function verify(change=()=>{},extra={}) {
+    const copy=structuredClone(receipt);
+    change(copy);
+    if(copy.basis) {
+      const {checksum,...data}=copy.basis;
+      copy.basis.checksum=coreDecision.decisionPolicyDigest(data);
+    }
+    return coreDecision.verifyClosure({plan,policy:options.policy,receipt:copy,
+      checksum:coreDecision.decisionPolicyDigest(copy),...extra});
+  }
+  ready(verify());
+  return {api,root,plan,receipt,verify};
+}
+
+test("C10. Протокол с пересчитанной суммой сохраняет стратегию политики",async t=>{
+  const {verify}=await localClosure(t);
+  assert.equal(verify(r=>r.strategy="stage").status,"BLOCKED");
+});
+
+test("C10. Суммы не подтверждают другую область или состав основания",async t=>{
+  const {root,api,verify}=await localClosure(t);
+  const path=join(root,".planstage/receipts/timer/1.json");
+  const bytes=readFileSync(path,"utf8");
+  for(const change of [
+    r=>r.basis.scope.id="other",r=>r.basis.scope.kind="task",r=>delete r.basis,
+    r=>r.basis.conditions.pop(),r=>r.basis.conditions.push({condition:"implementation"}),
+    r=>r.basis.deliveries.push({id:"unselected"}),r=>r.basis.approvals.push({id:"other"}),
+    r=>r.exceptions.push({id:"other"}),r=>r.basis.workspace.push({project:"other"}),
+    r=>r.files[0].after="f".repeat(64),r=>r.preview="0".repeat(64)
+  ]) assert.equal(verify(change).status,"BLOCKED",String(change));
+  await execute(api,{action:"reopen",reason:"Доработка"});
+  ready(await api.read({action:"compare",id:"timer",baseKind:"accepted"}));
+  ready(await api.read({action:"receipt",id:"timer",generation:1}));
+  assert.equal(readFileSync(path,"utf8"),bytes);
+});
+
+test("C10. В основании остаются выбранные объекты обеих целей",async t=>{
+  const policy={delivery:{strategy:"plan",provider:"git",target:"main",targets:[{id:"stable",required:true}]}};
+  const {verify}=await localClosure(t,{policy,observe:({plan})=>({
+    deliveries:["main","stable"].map(target=>({id:"same",units:["A","plan"],source:"git",target,
+      project:plan.project,plan:plan.id,revision:coreDecision.decisionRevision(plan),input:"src",output:target,
+      policyDigest:coreDecision.decisionPolicyDigest(policy),author:"alice",integrated:true,authorized:true,
+      complete:true,revoked:false,observedAt:"2026-03-10T12:00:00Z",preserved:true}))
+  })});
+  for(const change of [r=>r.basis.deliveries.pop(),r=>r.basis.deliveries[0].target="stable",
+    r=>r.basis.deliveries[1].units.pop(),r=>r.basis.deliveries[1].id="other",
+    r=>r.basis.deliveries[0].policyDigest="f".repeat(64)])
+    assert.equal(verify(change).status,"BLOCKED",String(change));
+});
+
+test("C10. Независимое подтверждение воспроизводит просмотр и обе редакции каждого файла",async t=>{
+  const {receipt,verify}=await localClosure(t);
+  const {project,plan,generation,revision,policyDigest,strategy,preview,decision,from,to,files}=receipt;
+  const proof={id:"outside",checksum:coreDecision.decisionPolicyDigest(receipt),authorized:true,
+    independent:true,revoked:false,reproduced:true,project,plan,generation,revision,policyDigest,
+    strategy,preview,decision,from,to,files};
+  const check=patch=>verify(undefined,{proof:patch,requireIndependent:true});
+  ready(check(proof));
+  assert.equal(check(undefined).status,"UNKNOWN");
+  assert.equal(check(null).status,"BLOCKED");
+  for(const patch of [{revoked:true},{superseded:true},{files:[]},{preview:"a".repeat(64)},{decision:"rejected"},
+    {from:"other"},{to:"other"},{project:"other"},{generation:2},{strategy:"plan"},{policyDigest:"b".repeat(64)},
+    ...["before","after","path"].map(key=>({files:[{...files[0],[key]:"f".repeat(64)},...files.slice(1)]}))])
+    assert.equal(check({...proof,...patch}).status,"BLOCKED",JSON.stringify(patch));
+  assert.equal(check({...proof,files:undefined}).status,"UNKNOWN");
+});
+
+test("C10. Без ответственного закрытие не пишет протокол, с ответственным сохраняет предмет и продолжение",async t=>{
+  const policy={acceptance:{require:["release"],exceptions:{release:["defer"]}}};
+  let responsible;
+  const {root,api}=fixture(t,{policy,observe:({plan})=>({release:{status:"BLOCKED"},exceptions:[{
+    id:"approver",kind:"defer",condition:"release",reason:"Нет окна",responsible,followUp:"NEXT",
+    scope:{kind:"plan",id:plan.id},decision:"approved",authorized:true,expiresAt:"2099-01-01T00:00:00Z",
+    revision:coreDecision.decisionRevision(plan),policyDigest:coreDecision.decisionPolicyDigest(policy)
+  }]})});
+  await execute(api,create);
+  for(const unit of ["A","B"]) await execute(api,{action:"finish",unit});
+  assert.equal((await api.preview({action:"complete",id:"timer"})).status,"BLOCKED");
+  assert.throws(()=>readFileSync(join(root,".planstage/receipts/timer/1.json")),{code:"ENOENT"});
+  responsible="alice";
+  const {plan}=await execute(api,{action:"complete"});
+  const data=ready(await api.read({action:"receipt",id:"timer"}));
+  const [saved]=data.receipt.basis.exceptions;
+  assert.equal(saved.responsible,"alice");
+  assert.equal(saved.followUp,"NEXT");
+  assert.deepEqual(saved.scope,{kind:"plan",id:"timer"});
+  ready(coreDecision.verifyClosure({...data,plan,policy,now:"2098-01-01T00:00:00Z"}));
+  assert.equal(coreDecision.verifyClosure({...data,plan,policy,now:saved.expiresAt}).status,"BLOCKED");
+  assert.equal(coreDecision.verifyClosure({...data,plan,policy}).status,"UNKNOWN");
+  assert.deepEqual(ready(await api.read({action:"receipt",id:"timer"})),data);
+  const copy=structuredClone(data.receipt);
+  copy.basis.exceptions=[];
+  copy.exceptions=[];
+  delete copy.basis.conditions.find(c=>c.condition==="release").exception;
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(copy)}).status,"BLOCKED");
+});
+
+test("C10. Чтение сохраняет историческую форму и распознаёт удалённое основание локальной операции",async t=>{
+  const {root,api,receipt}=await localClosure(t);
+  const path=join(root,".planstage/receipts/timer/1.json");
+  const read=async r=>{
+    const bytes=JSON.stringify({receipt:r,checksum:coreDecision.decisionPolicyDigest(r)});
+    writeFileSync(path,bytes);
+    const result=await api.read({action:"receipt",id:"timer",generation:1});
+    assert.equal(readFileSync(path,"utf8"),bytes);
+    return result;
+  };
+  const {project,plan,generation,revision,policyDigest,preview,decision,from,to,files}=receipt;
+  const old={version:1,project,plan,generation,revision,policyDigest,preview,decision,from,to,files,strategy:"plan"};
+  assert.equal(ready(await read(old)).historical,true);
+  const {basis,...incomplete}=receipt;
+  assert.equal((await read(incomplete)).status,"BLOCKED");
+});
+
+for(const variant of ["пропуск","редакция"]) test("C10. Ручная приёмка с пересчитанным просмотром, "+variant,async t=>{
+  const policy={acceptance:{mode:"manual"}};
+  const {plan,receipt}=await localClosure(t,{policy});
+  if(variant==="пропуск") {
+    receipt.basis.approvals=[];
+    receipt.approvals=[];
+  } else receipt.basis.approvals[0].revision="f".repeat(64);
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
+});
+
+test("C10. Версия выпуска и среда развёртывания обязательны и при пересчёте просмотра",async t=>{
+  const policy={acceptance:{require:["release","deployment"]}};
+  const {plan,receipt}=await localClosure(t,{policy,observe:({plan})=>{
+    const row={project:plan.project,plan:plan.id,generation:plan.generation,revision:coreDecision.decisionRevision(plan),
+      policyDigest:coreDecision.decisionPolicyDigest(policy),source:"ci",version:"2.0",input:"old",output:"new",
+      authorized:true,complete:true,revoked:false,observedAt:"2026-03-10T12:00:00Z",status:"READY"};
+    return {release:{...row,id:"R"},deployment:{...row,id:"D",environment:"prod"}};
+  }});
+  for(const [condition,patch] of [["release",{version:undefined}],["deployment",{environment:undefined}],
+    ["deployment",{version:"other"}],["release",{authorized:false}],["release",{generation:undefined}]]) {
+    const copy=structuredClone(receipt);
+    Object.assign(copy.basis.conditions.find(c=>c.condition===condition),patch);
+    assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(copy)}).status,"BLOCKED",JSON.stringify(patch));
+  }
+});
+
+for(const variant of ["ID","автор"]) test("C10. Две отдельные поставки одной цели, "+variant,async t=>{
+  const policy={delivery:{strategy:"stage",provider:"git",target:"main"}};
+  const {plan,receipt}=await localClosure(t,{policy,observe:({plan})=>({
+    deliveries:["A","plan"].map(id=>({id,units:[id],source:"git",target:"main",
+      project:plan.project,plan:plan.id,revision:coreDecision.decisionRevision(plan),input:"src",output:id,
+      policyDigest:coreDecision.decisionPolicyDigest(policy),author:"alice",integrated:true,authorized:true,
+      complete:true,revoked:false,observedAt:"2026-03-10T12:00:00Z",preserved:true}))
+  })});
+  const [first,second]=receipt.basis.deliveries;
+  if(variant==="ID") first.id=second.id;
+  else delete second.author;
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
+});
+
+test("C10. Обязательная по анализу зависимостей проверка сохраняется в условиях закрытия",async t=>{
+  const analysis={analyzers:["typescript"],paths:["lib.ts"],files:["lib.ts","consumer.ts"],
+    rules:[{glob:"consumer.ts",checks:["C"]}]};
+  const policy={checks:{policy:"adaptive",rules:[{id:"C",type:"unit"}]}};
+  const runners={C:{version:"1",run:()=>({passed:true,selected:1,executed:1,skipped:0,failed:0,observed:"60"})}};
+  const {root,api}=fixture(t,{analysis,policy,runners});
+  writeFileSync(join(root,"lib.ts"),"export const value=1");
+  writeFileSync(join(root,"consumer.ts"),"export {value} from './lib'");
+  await execute(api,create);
+  for(const unit of ["A","B"]) await execute(api,{action:"finish",unit});
+  await execute(api,{action:"verify"});
+  const {plan,receipt}=await execute(api,{action:"complete"});
+  ready(coreDecision.verifyClosure({plan,policy,receipt,checksum:coreDecision.decisionPolicyDigest(receipt)}));
+  const checks=receipt.basis.conditions.find(c=>c.condition==="checks");
+  assert.deepEqual(checks.checks.map(r=>r.id),["C"]);
+  receipt.basis.conditions=receipt.basis.conditions.filter(c=>c!==checks);
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
+});
+
+for(const key of ["id","input","output"]) test("C10. Голос относится к выбранному изменению, "+key,async t=>{
+  const subject={kind:"change",id:"m1"};
+  const policy={delivery:{strategy:"plan",provider:"gitlab",target:"main",server:"demo.invalid"},
+    review:{rules:[{type:"code",subject,source:"gitlab"}]}};
+  const {plan,receipt}=await localClosure(t,{policy,observe:({plan})=>{
+    const row={project:plan.project,plan:plan.id,generation:plan.generation,revision:coreDecision.decisionRevision(plan),
+      policyDigest:coreDecision.decisionPolicyDigest(policy),source:"gitlab",server:"demo.invalid",target:"main",
+      authorized:true,revoked:false,input:"src",output:"dest"};
+    return {reviews:[{...row,id:"carol",decision:"approved",subject,type:"code"}],
+      deliveries:[{...row,id:"m1",units:["A","plan"],author:"alice",authorVerified:true,complete:true,
+        integrated:true,preserved:true,observedAt:"2026-03-10T12:00:00Z"}]};
+  }});
+  receipt.basis.deliveries[0][key]="other";
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
+});
+
+async function reviewedClosure(t,subjectRevisions) {
+  const policy={review:{rules:[{type:"code",subject:"plan",source:"user"}]},acceptance:{mode:"manual"}};
+  const {api}=fixture(t,{policy,observe:()=>({result:"v1",subjectRevisions})});
+  await execute(api,create);
+  for(const unit of ["A","B"]) await execute(api,{action:"finish",unit});
+  await execute(api,{action:"review",type:"code"});
+  await execute(api,{action:"accept"});
+  const {plan,receipt}=await execute(api,{action:"complete"});
+  ready(coreDecision.verifyClosure({plan,policy,receipt,checksum:coreDecision.decisionPolicyDigest(receipt)}));
+  return {plan,receipt,policy};
+}
+
+test("C10. Одобрение кода и приёмка относятся к одному результату плана",async t=>{
+  const {plan,policy,receipt}=await reviewedClosure(t);
+  for(const role of ["acceptance","review"]) {
+    const copy=structuredClone(receipt);
+    copy.basis.approvals.find(r=>r.role===role).result="other";
+    assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(copy)}).status,"BLOCKED",role);
+  }
+});
+
+for(const mode of ["impact","manual"]) test("C10. Частичное ревью сохраняет собственный результат, "+mode,async t=>{
+  const policy={review:{mode,rules:[{subject:"A",type:"code",source:"user"}]}};
+  const {root,api}=fixture(t,{policy,observe:()=>({reviewSelection:{authorized:true,reason:"Изменена B",subjects:["B"]}})});
+  const units=create.units.map(u=>({...u,paths:[u.id+".js"]}));
+  for(const u of units) writeFileSync(join(root,u.paths[0]),"v1");
+  await execute(api,{...create,units});
+  for(const unit of ["A","B"]) await execute(api,{action:"finish",unit});
+  await execute(api,{action:"review",unit:"A",type:"code"});
+  writeFileSync(join(root,"B.js"),"v2");
+  const {plan,receipt}=await execute(api,{action:"complete"});
+  const [vote]=receipt.basis.approvals;
+  assert.notEqual(vote.result,receipt.basis.result);
+  ready(coreDecision.verifyClosure({plan,policy,receipt,checksum:coreDecision.decisionPolicyDigest(receipt)}));
+  vote.scope={id:vote.scope.id,kind:vote.scope.kind};
+  ready(coreDecision.verifyClosure({plan,policy,receipt,checksum:coreDecision.decisionPolicyDigest(receipt)}));
+  vote[mode==="impact"?"result":"scopeResult"]="other";
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
+});
+
+test("C10. Редакция наблюдаемого предмета ревью не подменяет редакцию приёмки",async t=>{
+  const {plan,policy,receipt}=await reviewedClosure(t,{plan:"v2"});
+  const review=receipt.basis.approvals.find(r=>r.role==="review");
+  assert.equal(review.revision,"v2");
+  assert.equal(receipt.basis.approvals.find(r=>r.role==="acceptance").revision,receipt.revision);
+  review.revision=receipt.revision;
+  assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
 });

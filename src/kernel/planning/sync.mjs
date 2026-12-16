@@ -8,7 +8,7 @@ import {acceptanceOutcome} from '../decision/acceptance.mjs';
 import {deltaRevision,syncWorkReady} from './preparation.mjs';
 import {applyStep,confirmed} from './requirements.mjs';
 import {decision,own,same} from './common.mjs';
-import {inspect} from './sources.mjs';
+import {inspect,openspec,stageRuleName} from './sources.mjs';
 import {attachWorkspace,rootIdentity} from './workspace.mjs';
 
 const unknown=()=>failure('OUTCOME_UNKNOWN','UNKNOWN');
@@ -100,16 +100,24 @@ export function completionSync(ctx) {
 // Просмотр остаётся чистым, у каждого шага известны точные байты до и после.
 export async function prepareSync(ctx,input,options,root) {
   const {plan,actor,policy}=ctx;
-  const overlay=new Map(),steps=[];
+  const overlay=new Map(),steps=[],mapping={files:{},expected:{}};
   const selected=input.action==='complete'?plan.requirements:plan.requirements.filter(d=>d.id===input.delta);
   for(const delta of selected) {
     const view=ctx.syncViews.get(delta.id);
-    if(input.action==='complete'&&view.synchronized) continue;
+    const source=own(options.sources,delta.source);
+    let record,specification;
+    if(view.synchronized&&view.capability.exportOnly&&['RENAMED','MOVED'].includes(delta.operation)) {
+      const state=openspec(root,source,delta);
+      if(state.version!==view.sourceRevision) return failure('STALE_PREVIEW');
+      record=state.record;
+      specification=state.specification;
+      if(record) stageRuleName(mapping,record);
+    }
+    if(input.action==='complete'&&view.synchronized&&!record) continue;
     const allowed=syncEligibility(ctx,delta,input.action);
     if(allowed.status!=='READY') return allowed;
     const grant=await syncGrant(ctx,delta,options);
     if(grant.status!=='READY') return grant;
-    const source=own(options.sources,delta.source);
     let {patches,sourceRevision}=view;
     if(overlay.has(source.path)) {
       const updated=await inspect(root,source,null,delta,{overlay});
@@ -119,13 +127,28 @@ export async function prepareSync(ctx,input,options,root) {
     }
     for(const patch of patches) overlay.set(patch.path,patch.after);
     steps.push({id:delta.id,operationId:digest([input.operationId,plan.project,plan.id,delta.source,delta.id]),
-      source:digest(source),sourceRevision,patches,event:allowed.event,synchronized:view.synchronized});
+      source:digest(source),sourceRevision,patches,event:allowed.event,synchronized:view.synchronized,
+      ...(record&&{specification})});
   }
   const access={action:input.action,delta:input.delta,plan,policyDigest:digest(policy),workspace:ctx.workspace?.fingerprint,
     config:ctx.config.raw,files:ctx.source.revisions.files,checks:ctx.checkView.digest,syncSteps:steps,root:rootIdentity(root),
     ...(ctx[pendingOwner]&&{ownerDigest:ctx[pendingOwner]})};
   const entry={project:plan.project,operationId:input.operationId,access};
-  return {status:'READY',access,steps,...(steps.length&&syncExecution(root,options,actor,entry,false))};
+  return {status:'READY',access,steps,mapping,...(steps.length&&syncExecution(root,options,actor,entry,false))};
+}
+
+// После последней проверки прав и наблюдения рабочей области до записи
+// сверяем спецификации. Байты самой карты защищены общей транзакцией.
+export function ruleNamesCurrent(root,options,{plan,syncSteps}) {
+  for(const step of syncSteps) if(step.specification) {
+    const delta=plan.requirements.find(d=>d.id===step.id);
+    const source=own(options.sources,delta.source);
+    if(!source||digest(source)!==step.source) return false;
+    try {
+      if(openspec(root,source,delta).specification!==step.specification) return false;
+    } catch {return false;}
+  }
+  return true;
 }
 
 function syncExecution(root,options,actor,entry,resume) {
@@ -184,6 +207,12 @@ function syncExecution(root,options,actor,entry,resume) {
     const fresh=await checkStep(step,delta);
     if(fresh.status!=='READY') return fresh;
     const view=fresh.syncViews.get(step.id);
+    if(view.capability.exportOnly) {
+      const source=own(options.sources,delta.source);
+      if(digest(source)!==step.source) return failure('SOURCE_CHANGED');
+      const current=openspec(root,source,delta);
+      if(current.version!==step.sourceRevision||!same(current.patches,step.patches)) return failure('STALE_PREVIEW');
+    }
     if(view.synchronized) return prior?.status==='absent'?unknown():decision();
     if(prior?.status==='applied'||step.synchronized||initial.syncViews.get(step.id).synchronized) return unknown();
     if(!same(view.sourceRevision,step.sourceRevision)||!same(view.patches,step.patches)) return failure('STALE_PREVIEW');

@@ -2,7 +2,7 @@ import {actions,creates} from "../kernel/lifecycle.mjs";
 import {digest,semanticPlan,failure} from "../kernel/hash.mjs";
 import {savedResults} from "../kernel/store.mjs";
 import {receiptPath} from "../kernel/project.mjs";
-import {validBasis} from "../kernel/decision/basis.mjs";
+import {validHistory} from "../kernel/decision/basis.mjs";
 import {read} from "../storage/transactions.mjs";
 
 const required=(name,when,values)=>({name,required:true,...(when&&{when}),...(values&&{values})});
@@ -90,10 +90,11 @@ export function assignmentOf(ctx,id) {
   return facts.owner?facts.owner.id===actor.id?"mine":"other":"free";
 }
 
-function accepted(root,{plan,receipt,operationId}) {
+function accepted(root,{plan,receipt,operationId,decision}) {
   if(receipt?.version!==1||receipt.decision!=="accepted"||receipt.operationId!==operationId||
     receipt.plan!==plan.id||receipt.project!==plan.project||receipt.generation!==plan.generation||
-    receipt.revision!==plan.history.at(-1).revision||!validBasis(receipt.basis)) return false;
+    receipt.revision!==plan.history.at(-1).revision||!validHistory(receipt)||
+    receipt.basis?.fingerprint!==undefined&&receipt.basis.fingerprint!==decision?.fingerprint) return false;
   try {
     const data=JSON.parse(read(root,receiptPath(plan)));
     return data?.checksum===digest(receipt)&&digest(data.receipt)===data.checksum;

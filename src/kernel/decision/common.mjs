@@ -61,19 +61,34 @@ export function validApprovalFields(record) {
       ['text', 'response', 'author'].every(k => r[k] === undefined || typeof r[k] === 'string')))
 }
 
+export function changeApproval(record) {
+  return (record.scope ?? record.subject)?.kind === 'change' && ['gitlab', 'github'].includes(record.source)
+}
+
+export function matchesChange(record, delivery) {
+  return delivery?.id === (record.scope ?? record.subject).id && delivery.source === record.source &&
+    (record.server == null || record.server === delivery.server) && text(record.target) &&
+    delivery.target === record.target && delivery.input === record.input && delivery.output === record.output
+}
+
 export function publicApproval(record) {
   const subject = typeof record.subject === 'string' ? record.subject : pick(record.subject, ['kind', 'id'])
   const scope = record.scope ? pick(record.scope, ['kind', 'id']) : undefined
   const remarks = Array.isArray(record.remarks) ? record.remarks.map(r =>
     pick(r, ['id', 'text', 'required', 'resolved', 'response', 'author'])) : undefined
-  return { ...pick(record, decisionFields), subject, scope, remarks }
+  const change = changeApproval(record) ? pick(record, ['target', 'input', 'output', 'server']) : {}
+  return { ...pick(record, decisionFields), ...change, subject, scope, remarks }
 }
 
-export function publicEvidence(used) {
+export function publicEvidence(used, reviews = undefined) {
+  const approvals = [...new Set(used.approvals)].map(publicApproval)
   return {
-    approvals: [...new Set(used.approvals)].map(publicApproval),
-    exceptions: used.exceptions.map(e => pick(e, [...decisionFields, 'subject', 'kind', 'condition', 'reason',
-      'responsible', 'followUp', 'revised']))
+    approvals: reviews ? [
+      ...[...new Set(reviews)].map(r => ({ ...publicApproval(r), role: 'review' })),
+      ...approvals.map(r => ({ ...r, role: 'acceptance' }))
+    ] : approvals,
+    exceptions: used.exceptions.map(e => ({ ...pick(e, [...decisionFields, 'subject', 'kind', 'condition', 'reason',
+      'responsible', 'followUp', 'revised']), scope: pick(e.scope, ['kind', 'id']) }))
   }
 }
 

@@ -15,7 +15,7 @@ import {digest,sha256,intentOf,failure} from "../kernel/hash.mjs";
 import {lookupOperation} from "../kernel/operations.mjs";
 import {transact,recover,unfinished} from "../kernel/store.mjs";
 import {attachWorkspace,rootIdentity} from "../kernel/planning/workspace.mjs";
-import {syncEligibility,completionSync,prepareSync} from "../kernel/planning/sync.mjs";
+import {syncEligibility,completionSync,prepareSync,ruleNamesCurrent} from "../kernel/planning/sync.mjs";
 import {proposal,revisionImpact,explore} from "../kernel/planning/authoring.mjs";
 import {planningStatus} from "../kernel/planning/index.mjs";
 import {decide,registerAssignment,deliveryDecision,transferOwnership} from "../kernel/decision/index.mjs";
@@ -24,7 +24,7 @@ import {createExtensions} from "../kernel/extensions.mjs";
 import {dependencyRows} from "../kernel/decision/execution.mjs";
 import {statusAxes} from "../kernel/decision/axes.mjs";
 import {automaticAcceptance,partialDecisions} from "../kernel/decision/acceptance.mjs";
-import {buildBasis,validBasis} from "../kernel/decision/basis.mjs";
+import {basisSummary,buildBasis,receiptPreview,validHistory} from "../kernel/decision/basis.mjs";
 import {deliveryTargets} from "../kernel/decision/delivery.mjs";
 import {candidates,selectLink} from "../kernel/decision/links.mjs";
 import {checkReviews,localApproval,reviewChange} from "../kernel/decision/review.mjs";
@@ -140,10 +140,10 @@ function receipt(plan,ctx,input,manifest,decision) {
   const basis=buildBasis(ctx,decision);
   const scope={project:plan.project,plan:plan.id,generation:plan.generation,revision:intentOf(plan),
     policyDigest:decisionPolicyDigest(policy),strategy:policy.delivery?.strategy??"none",files,evidence,actor:actor.id,operationId:input.operationId};
-  return {version:1,...scope,decision:"accepted",preview:digest({scope,decision:decision.fingerprint}),
+  const record={version:1,...scope,decision:"accepted",
     from:source.revisions.files,to:revisions(plan,Object.fromEntries(Object.entries(manifest).filter(([,v])=>v!==null))).files,
-    basis,approvals:basis.approvals.map(r=>({id:r.id,source:r.source,subject:r.subject,scope:r.scope})),
-    exceptions:basis.exceptions.map(e=>({id:e.id,condition:e.condition,kind:e.kind})),reason:input.reason??""};
+    basis,...basisSummary(basis),reason:input.reason??""};
+  return {...record,preview:receiptPreview(record)};
 }
 
 async function assignment(ctx,input,options,files,expected) {
@@ -350,15 +350,21 @@ async function prepare(ctx,input,options,root) {
   if(action==="complete") {
     const path=receiptPath(plan);
     if(read(root,path)!==null) return failure("RECEIPT_EXISTS");
+    let mapping;
     if(plan.requirements.length) {
       const prepared=await prepareSync(ctx,input,options,root);
       if(prepared.status!=="READY") return prepared;
       result.syncSteps=prepared.steps;
+      mapping=prepared.mapping;
       snapshot.sync=prepared.access;
       effect=prepared.effect;
       validateEffect=prepared.validateEffect;
     }
     const proof=receipt(plan,ctx,input,files,decision);
+    if(mapping) {
+      Object.assign(files,mapping.files);
+      Object.assign(expected,mapping.expected);
+    }
     if(result.syncSteps) proof.syncSteps=result.syncSteps.map(({id,operationId,event})=>({id,operationId,event}));
     result.receipt=proof;
     files[path]=JSON.stringify({receipt:proof,checksum:digest(proof)},null,2)+"\n";
@@ -434,7 +440,8 @@ async function sync(ctx,input,options,root) {
   if(prepared.status!=="READY") return prepared;
   const {version,status,reasons,...view}=ctx.syncViews.get(input.delta);
   return {result:{...view,decision,syncSteps:prepared.steps},snapshot:prepared.access,access:prepared.access,
-    expected:{...ctx.source.files,[configPath]:ctx.config.raw,[ctx.statePath]:ctx.stateRaw},
+    files:prepared.mapping.files,
+    expected:{...ctx.source.files,[configPath]:ctx.config.raw,[ctx.statePath]:ctx.stateRaw,...prepared.mapping.expected},
     effect:prepared.effect,validateEffect:prepared.validateEffect};
 }
 
@@ -705,7 +712,7 @@ export function createPlanStageCore(options) {
       const data=JSON.parse(read(root,receiptPath(plan,generation))??"null");
       if(!data) return failure("RECEIPT_MISSING");
       const r=data.receipt;
-      if(data.checksum!==digest(r)||!validBasis(r.basis)||r.project!==project||r.plan!==plan.id||r.generation!==generation)
+      if(data.checksum!==digest(r)||!validHistory(r)||r.project!==project||r.plan!==plan.id||r.generation!==generation)
         return failure("RECEIPT_MISMATCH");
       return {...ok,...data,historical:true};
     }
@@ -824,6 +831,8 @@ export function createPlanStageCore(options) {
       }
       if(decision.status==="READY" && action==="complete" && entry.phase==="pending" && entry.access.syncSteps &&
          check.planning.sync.some(row=>row.state!=="synchronized")) return failure("SYNC_PENDING","UNKNOWN");
+      if(decision.status==="READY" && entry.phase==="pending" && entry.access.syncSteps &&
+         !ruleNamesCurrent(root,options,entry.access)) return failure("STALE_PREVIEW");
       return decision;
     };
   }

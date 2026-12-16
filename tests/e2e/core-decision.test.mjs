@@ -309,7 +309,7 @@ test('Семь способов приёмки, явные исключения 
   expect(api.decide(closing(policy, { approvals })), 'READY')
   expect(api.decide(closing(policy, { approvals: approvals.slice(1) })), 'BLOCKED')
   const partial = { acceptance: { mode: 'none', require: ['verification'], exceptions: { verification: ['defer'] } } }
-  const exception = signed(partial, { condition: 'verification', kind: 'defer', reason: 'Delayed', expiresAt: until, followUp: 'P2' })
+  const exception = signed(partial, { condition: 'verification', kind: 'defer', reason: 'Delayed', responsible: 'alice', expiresAt: until, followUp: 'P2' })
   const facts = { verification: { status: 'BLOCKED' }, exceptions: [exception] }
   expect(api.decide(closing(partial, facts)), 'READY')
   expect(api.decide(closing(partial, { ...facts, exceptions: [{ ...exception, expiresAt: now }] })), 'BLOCKED')
@@ -616,7 +616,7 @@ test('R04, R16. Неизвестный охват нельзя заменить 
   const policy = { acceptance: { exceptions: { C: ['defer'], checks: ['defer'] } } }
   const input = { ...closing(policy), plan: { ...finished, checks: [{ id: 'C', type: 'lint' }] } }
   const exception = signed(policy, { condition: 'C', revision: api.decisionRevision(input.plan),
-    kind: 'defer', reason: 'Delayed', expiresAt: until, followUp: 'P2' })
+    kind: 'defer', reason: 'Delayed', responsible: 'alice', expiresAt: until, followUp: 'P2' })
   const failed = { status: 'BLOCKED', reasons: [{ code: 'CHECK_FAILED', target: 'C', message: 'C' }] }
   const evaluate = (condition, checks = failed) => api.decide({ ...input,
     facts: { checks, exceptions: [{ ...exception, condition }] } })
@@ -641,7 +641,7 @@ test('Отсрочка не покрывает пропущенную при foc
   const checks = ['C', 'D'].map(id => ({ id, type: 'lint', required: true }))
   const input = { ...closing(policy), plan: { ...finished, checks } }
   const exception = signed(policy, { condition: 'C', revision: api.decisionRevision(input.plan),
-    kind: 'defer', reason: 'Delayed', expiresAt: until, followUp: 'P2' })
+    kind: 'defer', reason: 'Delayed', responsible: 'alice', expiresAt: until, followUp: 'P2' })
   const failed = { status: 'BLOCKED', passed: [], reasons: [{ code: 'CHECK_FAILED', target: 'C', message: 'C' }] }
   expect(api.decide({ ...input, facts: { checks: failed, exceptions: [exception] } }), 'BLOCKED', 'CHECK_REQUIRED')
 })
@@ -875,5 +875,20 @@ test('C08. Активация черновика со связью на снят
   for (const link of [{ parent: 'S' }, { dependsOn: ['S'] }]) {
     const units = [task('S', { kind: 'stage', retired: true, required: false }), task('T', link)]
     expect(advance({ ...plan, status: 'draft', units }, { action: 'activate' }, actor, {}), 'BLOCKED', 'UNIT_RETIRED')
+  }
+})
+
+test('C10. Отсрочку дают ответственному в пределах действующего решения', () => {
+  const policy = { acceptance: { require: ['verification'], exceptions: { verification: ['defer'] } } }
+  const exception = signed(policy, { condition: 'verification', kind: 'defer', reason: 'Delayed',
+    responsible: 'alice', followUp: 'P2', expiresAt: until })
+  const check = patch => api.decide(closing(policy, { verification: { status: 'BLOCKED' },
+    exceptions: [{ ...exception, ...patch }] }))
+  expect(check({}), 'READY')
+  for (const patch of [{ responsible: undefined }, { responsible: ' ' }, { followUp: ' ' }, { revoked: true },
+    { authorized: undefined }, { stale: true }, { unavailable: true }, { superseded: true },
+    { generation: 2 }, { plan: 'other' }, { project: 'other' }, { condition: 'other' }, { expiresAt: now },
+    { scope: { kind: 'plan', id: plan.id }, subject: 'A' }]) {
+    assert.equal(check(patch).status, 'BLOCKED', JSON.stringify(patch))
   }
 })
