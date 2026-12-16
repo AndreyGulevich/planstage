@@ -492,7 +492,7 @@ async function singleHistory(t,{separate=false,review}={}) {
       if (url.endsWith('/raw')) return requests.find(r=>r.sha===query.ref)?.body;
       const iid=Number(url.split('/')[2]);
       const {sha,start,source,author}=requests[iid-1];
-      if (url.endsWith('/approvals')) return {iid,project_id:7,sha,approved:facts.revoked!==iid,approved_by:[{user:{id:facts.reviewers?.[iid]??facts.reviewer??12}}]};
+      if (url.endsWith('/approvals')) return {iid,project_id:7,sha,approved:facts.revoked!==iid,approved_by:[].concat(facts.reviewers?.[iid]??facts.reviewer??12).map(id=>({user:{id}}))};
       if (url.startsWith('/pipelines/')) return {id:iid,sha,source:'merge_request_event',ref:'refs/merge-requests/'+iid+'/head',status:'success',project_id:7};
       return {iid,web_url:project+'/-/merge_requests/'+iid,project_id:7,source_project_id:7,target_project_id:7,
         state:'merged',title:'Таймер',draft:false,sha,source_branch:source,target_branch:'next',author:{id:facts[author]},has_conflicts:false,
@@ -587,6 +587,10 @@ test('Перенос в Epic сохраняет проверенное ревь�
   assert.equal(checked.approver,12);
   assert.equal(checked.approvalHead,first);
   assert.equal(checked.inheritedReview.previous,first);
+  facts.reviewers[1]=[11,12];
+  assert.equal((await inspect(result.deliveryReview)).approver,12);
+  facts.reviewers[1]=[11];
+  await assert.rejects(inspect(result.deliveryReview));
   facts.reviewers[1]=10;
   await assert.rejects(inspect(result.deliveryReview));
   assert.equal((await ready(allow)).readiness,'BLOCKED');

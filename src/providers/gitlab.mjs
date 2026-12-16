@@ -284,7 +284,7 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
 }
 
 // Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Enterprise.
-async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval, receipt) {
+async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval, receipt, expectedReviewer) {
   const identity = await get('');
   known(id(identity?.id));
   same(identity.web_url, project, 'Другой проект GitLab.');
@@ -323,13 +323,16 @@ async function inspectChange(project, get, { number, target, base, head, merged 
       receipt.projectId === projectId && receipt.target === target && receipt.number === number &&
       receipt.head === head && receipt.merged === merged && receipt.planTargetSha === base &&
       receipt.author === mr.author?.id && receipts.get(receipt)();
-    let approver = strictApproval
-      ? (await currentApprovers(get, mr, approval, inherit)).find(user => user !== mr.author.id)
-      : approval.approved_by[0]?.user?.id;
+    let approver = approval.approved_by[0]?.user?.id;
+    if (strictApproval) {
+      const reviewers = await currentApprovers(get, mr, approval, inherit);
+      approver = reviewers.find(user => user !== mr.author.id &&
+        (expectedReviewer === undefined || user === expectedReviewer));
+    }
     if (!approver && inherit) {
       const prior = await inspectChange(project, get, {
         number: receipt.previousNumber, head: receipt.previousHead, merged: receipt.previous, target, base,
-      }, true, true);
+      }, true, true, undefined, receipt.reviewer);
       match(prior.author, receipt.author);
       match(prior.approver, receipt.reviewer);
       approver = prior.approver;
