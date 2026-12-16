@@ -2,6 +2,7 @@ import type { Stage } from "../core/model.js";
 import type { PlanStrategy } from "../core/strategy.js";
 import { delivered } from "../core/lifecycle.js";
 import { parseDocument, rows } from "../markdown/parser.mjs";
+import { blocks } from "../markdown/entities.mjs";
 import { range } from "../markdown/sections.mjs";
 
 type EditRequest = {before:string;after:string;stage:Stage;delivery:PlanStrategy["delivery"];single?:boolean};
@@ -31,6 +32,15 @@ export function prepareEdit({before,after,stage,delivery,single}:EditRequest) {
   if (single) {
     const status=rows(after.slice(stage.start,after.indexOf("\n",stage.start)))[0]?.[7];
     if (!status) throw Error("Нет статуса этапа");
+    // При пересборке меняется и проверенная контрольная сумма таблицы этапов.
+    if (before.includes("<!-- plan:17 ")) {
+      const table=blocks(before).get("17");
+      if (table?.kind==="plan" && table.body<=stage.start && stage.end<table.to) {
+        const updated=blocks(after).get("17");
+        if (updated?.kind!=="plan" || updated.from!==table.from) throw Error("Изменения вне этапа");
+        before=before.slice(0,table.from)+after.slice(updated.from,updated.body)+before.slice(table.body);
+      }
+    }
     before=withStageStatus(before,stage,status);
   }
   const prefix=before.slice(0,stage.start), suffix=before.slice(stage.end);

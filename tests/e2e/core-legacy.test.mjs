@@ -117,7 +117,7 @@ let previousClient;
 async function legacyClient() {
   if(previousClient) return previousClient;
   const archive=process.env.PLANSTAGE_0150_ARCHIVE;
-  if(!archive) return {createPlanStage,transfer};
+  if(!archive) return {createPlanStage,initProject,transfer};
   assert.equal(createHash("sha256").update(readFileSync(archive)).digest("hex"),
     "5bbd3c4a04b84e97fc6aac050eae9483cca676fd0d02f7809323a5e46943789d");
   const dir=join(temp,"previous-0150");
