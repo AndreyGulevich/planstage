@@ -1,21 +1,26 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, posix, sep } from "node:path";
-import ts from "typescript";
 import { profiles } from "./test-suite.mjs";
+
+const require = createRequire(import.meta.url);
 
 export function changedPaths(root,ref) {
   const git = (...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
   const paths = new Set();
   let pathsKnown = true;
-  let onlyAddedOrModified = true;
+  const structuralChanges = [];
+  let mergeBase;
+  let untracked = [];
   function diff(...range) {
     const parts = git("diff","--name-status","--no-ext-diff","--find-renames","-z",...range,"--").split("\0");
     for (let i=0;i<parts.length-1;) {
       const status = parts[i++];
-      if (!["A","M"].includes(status)) onlyAddedOrModified = false;
-      paths.add(parts[i++]);
-      if (/^[RC]/.test(status)) paths.add(parts[i++]);
+      const entries = [parts[i++]];
+      if (/^[RC]/.test(status)) entries.push(parts[i++]);
+      for (const path of entries) paths.add(path);
+      if (!["A","M"].includes(status)) structuralChanges.push({status,paths:entries});
     }
   }
   // Ошибка одного сравнения не должна скрывать изменения в других слоях.
@@ -23,14 +28,41 @@ export function changedPaths(root,ref) {
     const target = git("rev-parse","--verify","--end-of-options",ref+"^{commit}").trim();
     const base = git("merge-base","--all","HEAD",target).trim();
     if (!/^[a-f0-9]{40,64}$/.test(base)) throw Error("Нет единой базы");
+    mergeBase = base;
     diff(base,"HEAD");
   } catch { pathsKnown = false; }
   try { diff("--cached","HEAD"); } catch { pathsKnown = false; }
   try { diff(); } catch { pathsKnown = false; }
   try {
-    for (const path of git("ls-files","--others","--exclude-standard","-z").split("\0")) if (path) paths.add(path);
+    untracked = git("ls-files","--others","--exclude-standard","-z").split("\0").filter(Boolean);
+    for (const path of untracked) paths.add(path);
   } catch { pathsKnown = false; }
-  return {changes:[...paths],pathsKnown,complete:pathsKnown && onlyAddedOrModified};
+  return {changes:[...paths],pathsKnown,complete:pathsKnown && !structuralChanges.length,
+    structuralChanges,mergeBase,untracked};
+}
+
+// Чтение через fs и извлечение команд из Markdown не видны в графе импортов.
+// При добавлении потребителя внесите сюда его входы, в том числе из внутренних каталогов.
+const documentationConsumers = [
+  [/^docs\/core-(clients|decisions|planning)\.ru\.md$/, ["core-docs"]],
+  [/^docs\/core-migration\.ru\.md$|^docs\/schemas(?:\.ru)?\.md$/, ["migration-docs"]],
+  [/^docs\/migration\.md$/, ["delivery-docs", "migration-docs"]],
+  [/^docs\/coordination\.md$/, ["composition-08", "delivery-docs", "migration-docs"]],
+  [/^docs\/(?:plan-delivery(?:\.ru)?|reviewed-plan\.ru)\.md$/, ["delivery-docs"]],
+  [/^examples\/README\.md$/, ["composition-20"]],
+  [/^examples\/builder\/input\.json$/, ["builder-cli"]],
+  [/^examples\/core\/superpowers\//, ["core-recipes", "core-superpowers-example"]],
+  [/^examples\/core\//, ["core-recipes"]],
+  [/^examples\/delivery\//, ["delivery-docs", "delivery-examples", "standalone"]],
+];
+
+function documentationTests(path) {
+  const entry = documentationConsumers.find(([pattern]) => pattern.test(path));
+  if (entry) return [...entry[1], "document-links"].map(name => "tests/e2e/" + name + ".test.mjs");
+  // Эти документы не поставляются и проверяются как Markdown. Правила поиска
+  // связанных документов в проектах потребителей проверяются на своих данных.
+  if (/^docs\/superpowers\/(?:specs|plans|reviews)\/.+\.md$/.test(path) ||
+      path === "AGENTS.md" || path === "docs/performance.md") return [];
 }
 
 // Разобранные вручную входы в пакет, CLI, UI и внешние испытания.
@@ -62,6 +94,7 @@ const externalModules = new Set([
 ]);
 
 function reverseImports(root,files,onlyTests,changes) {
+  const ts = require("typescript");
   const sources = new Set([...files,...changes]);
   // packed запускает установленный CLI в дочернем процессе, без import.
   const consumers = new Set(["tests/helpers/packed.mjs"]);
@@ -106,16 +139,33 @@ function reverseImports(root,files,onlyTests,changes) {
   return {reverse,consumers};
 }
 
-export function selectTests({files,changes,complete,pathsKnown=complete,root=process.cwd(),graph}) {
+export function selectTests({files,changes,complete,pathsKnown=complete,structuralChanges,root=process.cwd(),graph}) {
   const browser = !pathsKnown || changes.some(path=>/^(ui\/|src\/cli\/ui\.|tests\/browser\/)/.test(path));
   const all = reason=>({files,full:true,reasons:[reason],browser});
   if (!pathsKnown) return all("Не удалось определить все изменения Git, нужен полный набор с Chrome");
-  if (!complete || graph?.complete===false) return all("Неполные данные, удаление или переименование");
+  const docs = new Map(changes.map(path => [path, documentationTests(path)]));
+  const knownDocumentMoves = structuralChanges?.length && structuralChanges.every(({status,paths}) =>
+    /^[DR]/.test(status) && paths.every(path => docs.get(path) !== undefined));
+  if ((!complete && !knownDocumentMoves) || graph?.complete===false)
+    return all("Неполные данные, удаление или переименование за пределами известных документов");
   if (!changes.length) return all("Нет изменений для точного выбора");
   const groups = profiles(files);
   const selected = new Set();
   const reasons = [];
+  const executableChanges = new Set();
+  const documents = [];
   for (const path of changes) {
+    const docTests = docs.get(path);
+    if (docTests !== undefined) {
+      if (docTests.some(file => !files.includes(file))) return all("Не найден профиль проверки документа: " + path);
+      for (const file of docTests) selected.add(file);
+      if (!docTests.length) documents.push(path);
+      reasons.push(docTests.length
+        ? "Профильные проверки документа или примера: " + path
+        : "Только проверка содержимого документа: " + path);
+      continue;
+    }
+    executableChanges.add(path);
     if (files.includes(path)) selected.add(path);
     else if (path.startsWith("src/kernel/") && /\.(mjs|ts)$/.test(path)) {
       for (const file of [...groups.core,...groups.package]) selected.add(file);
@@ -124,14 +174,20 @@ export function selectTests({files,changes,complete,pathsKnown=complete,root=pro
     else return all("Общая или неизвестная зависимость: "+path);
     reasons.push(path);
   }
-  try {
-    const onlyTests = changes.every(path=>files.includes(path));
-    const {reverse,consumers} = reverseImports(root,files,onlyTests,new Set(changes));
-    const affected = new Set(changes);
-    if (!onlyTests) for (const file of consumers) affected.add(file);
-    for (const path of affected) for (const importer of reverse.get(path) ?? []) affected.add(importer);
-    for (const file of files) if (affected.has(file)) selected.add(file);
-  } catch (error) { return all(error.message); }
+  if (executableChanges.size) {
+    try {
+      const onlyTests = [...executableChanges].every(path=>files.includes(path));
+      const {reverse,consumers} = reverseImports(root,files,onlyTests,executableChanges);
+      const affected = new Set(executableChanges);
+      if (!onlyTests) for (const file of consumers) affected.add(file);
+      for (const path of affected) for (const importer of reverse.get(path) ?? []) affected.add(importer);
+      for (const file of files) if (affected.has(file)) selected.add(file);
+    } catch (error) { return all(error.message); }
+  }
+  if (!selected.size && !executableChanges.size) {
+    reasons.push("Программные тесты не требуются");
+    return {files:[],full:false,reasons,browser,documents};
+  }
   if (!selected.size) return all("Нет подтверждённой выборки");
-  return {files:files.filter(f=>selected.has(f)),full:selected.size===files.length,reasons,browser};
+  return {files:files.filter(f=>selected.has(f)),full:selected.size===files.length,reasons,browser,documents};
 }

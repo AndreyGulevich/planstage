@@ -137,7 +137,7 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
+async function main() {
   const args = process.argv.slice(2);
   const all = suiteFiles(process.cwd());
   const groups = profiles(all);
@@ -162,13 +162,21 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
     const base = option("--base");
     const list = flag("--list");
     if (args.length || group || !base) throw Error("Укажите --base REF [--list]");
-    const selection = selectTests({files:all,...changedPaths(process.cwd(),base)});
+    const root = process.cwd();
+    const changes = changedPaths(root,base);
+    const selection = selectTests({files:all,...changes,root});
     if (list) {
       console.log(JSON.stringify(selection,null,2));
-      process.exit(0);
+      return;
     }
     console.log(selection.reasons.join("\n"));
     files = selection.browser ? [...selection.files,...groups.browser] : selection.files;
+    if (selection.documents?.length) {
+      if (output) writeFileSync(output,JSON.stringify({complete:false}));
+      const {checkDocuments} = await import("./check-document-links.mjs");
+      await checkDocuments(root,selection.documents,changes);
+      if (!files.length) return;
+    }
   } else if (group) {
     if (args.length || !Object.hasOwn(groups,group)) throw Error("Проверьте профиль");
     files = groups[group];
@@ -178,3 +186,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   }
   process.exitCode = await runSuite({files,durations,concurrency,profilePath:output && resolve(output),build:true});
 }
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) await main();
