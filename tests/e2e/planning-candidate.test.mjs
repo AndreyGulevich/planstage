@@ -221,7 +221,7 @@ test("новый контекст требует пересмотра, смен�
   const f=await setup();
   const first=permitted(await f.preview());
   assert.equal(first.contextChanged,false);
-  f.git("commit","--allow-empty","-m","New HEAD");
+  f.git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-m","New HEAD");
   assert.equal(permitted(await f.preview()).contextChanged,true);
   const catalog=await setup();
   extend(catalog.root,"standard");
