@@ -483,6 +483,7 @@ async function singleHistory(t,{separate=false,review}={}) {
   const requests=[];
   const provider=createGitlabProvider({project,currentUser:async()=>({id:typeof facts.user==='function'?facts.user():facts.user}),
     async get(url,query) {
+      facts.onGet?.(url);
       if (!url) return {id:7,web_url:project};
       if (url==='/repository/branches/epic') return {name:'epic',commit:{id:requests.at(-1).sha}};
       if (url==='/merge_requests') return [{iid:42,state:'opened',project_id:7,source_project_id:7,
@@ -598,6 +599,26 @@ test('Перенос в Epic сохраняет проверенное ревь�
   facts.revoked=1;
   await assert.rejects(inspect(result.deliveryReview));
   assert.equal((await ready(allow)).readiness,'BLOCKED');
+});
+
+test('Перенос в Epic проверяет разрешение после последней проверки владельца',async t=>{
+  const {ready,facts}=await switchDelivery(t);
+  let calls=0;
+  facts.user=()=>{ calls++; return 10; };
+  const result=await ready(()=>calls<2);
+  assert.equal(calls,2);
+  assert.equal(result.readiness,'BLOCKED');
+});
+
+test('Перенос в Epic учитывает отзыв при проверке пайплайна корректировки',async t=>{
+  const {ready,facts,provider,merged}=await switchDelivery(t);
+  let allowed=true;
+  const result=await ready(()=>allowed);
+  assert.equal(result.readiness,'READY');
+  facts.onGet=url=>{ if (url==='/pipelines/2') allowed=false; };
+  await assert.rejects(provider.inspect({number:2,head:merged,merged,target:'next',base:merged},
+    true,true,result.deliveryReview),Blocked);
+  assert.equal(allowed,false);
 });
 
 test('Перенос в Epic не разрешает менять содержание шага',async t=>{

@@ -151,7 +151,7 @@ function stageAgreement(info,id) {
 }
 
 // Одни и те же ограничения действуют при запуске, зачёте поставки и приёмке.
-export async function verifyEnterprise(storage, plan, info, provider, options) {
+export async function verifyEnterprise(storage, plan, info, provider, options, guards=[]) {
   const {root} = storage;
   const {stage,delivered,final,evidence} = options;
   const {strategy} = info;
@@ -337,6 +337,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   storage.checkRules();
   if (!verifyTransitions.every(verify=>verify()) || !equal(first,second) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
       (!delivered && initial.revision !== plan.revision)) throw Error();
+  guards.push(...verifyTransitions);
   return {project,projectId,target,stageTarget,targetSha,planTargetSha,baseSha,sources,
     ...(inherited && {deliveryReview:recordReview(inherited)}),
     approvedRevision:revision(first.planText),deletions:first.deletions,checks,history,measurements,
@@ -365,15 +366,17 @@ export async function readiness(storage, plan, options, provider, resume=false) 
       resume && info.ownership && step.status==='Blocked'),
       'План или шаг вне доступного состояния.');
     check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
+    const guards=[];
     const facts = await verifyEnterprise(storage,plan,info,provider,{
       stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,
       'target-branch':options['target-branch'],
-    });
+    },guards);
     if (info.ownership) {
       const changed=await denied();
       if (changed) return changed;
       storage.checkRules();
       if (revision(currentPlan(storage.root,plan.path))!==plan.revision) throw Error();
+      check(guards.every(verify=>verify()),'Не подтверждён переход плана.');
     }
     return {...result,...facts,readiness:'READY'};
   } catch (error) {

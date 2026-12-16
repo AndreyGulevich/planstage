@@ -365,5 +365,7 @@ async function inspectChange(project, get, { number, target, base, head, merged 
   const branch = await get('/repository/branches/' + encodeURIComponent(target));
   match(branch.name, target);
   match(branch.commit?.id, base);
+  if (result.inheritedReview)
+    requireEvidence(receipts.get(receipt)(), 'Разрешение на перенос в Epic отозвано.');
   return result;
 }
