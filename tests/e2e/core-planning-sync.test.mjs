@@ -1015,8 +1015,58 @@ test('замкнутая синхронизация через приёмку и
   await execute(api,{...create,action:'propose',requirements:[{...delta,sync:'manual'}]});
   blocked(await api.preview({action:'revise',id:'A',reason:'Change event',change:{requirements:[delta]}}),cycle);
   ready(await api.preview({action:'activate',id:'A'}));
-  const other=createPlanStageCore({root:join(path,'..'),policy:{requirements:{manual:true,events:{
-    manual:{require:['complete']}}},complete:{require:['sync']}}});
-  blocked(await other.preview({action:'activate',id:'A'}),['manual','complete','sync','manual']);
+  const other=fixture(t);
+  await execute(other.api,{...create,action:'propose',requirements:[delta]});
+  const config=join(other.root,'.planstage/core.yaml');
+  writeFileSync(config,readFileSync(config,'utf8')+'\ncomplete: {require: [sync]}\n');
+  blocked(await other.api.preview({action:'activate',id:'A'}),['complete','sync','complete']);
   assert.equal(readFileSync(path,'utf8'),before);
 });
+
+test('doctor отклоняет настройки без доступного события ещё до создания дельты',async t=>{
+  const doctor=requirements=>fixture(t,{policy:{acceptance:{mode:'none'},requirements}}).api.read({action:'doctor'});
+  for(const settings of [{allowed:['acceptance']},{sync:'acceptance'},{allowed:['manual']},{verify:false}]) {
+    const report=await doctor(settings);
+    assert.equal(report.status,'BLOCKED');
+    assert.ok(report.issues.some(r=>r.code==='SYNC_UNREACHABLE'));
+  }
+  ready(await doctor({allowed:['acceptance','stage']}));
+  ready(await doctor({allowed:['manual'],manual:true}));
+});
+
+for(const mode of ['acceptance','complete']) {
+  const acceptance={mode:'manual',require:['delivery']};
+  const requirements={allowed:[mode],sync:mode};
+  const request={...create,requirements:[delta]};
+  const enabled={strategy:'manual',provider:'manual',target:'main',required:true};
+  test(mode+' недостижимо без обязательной поставки до создания плана',async t=>{
+    for(const delivery of [{strategy:'none'},undefined,{...enabled,required:false}]) {
+      const {api,path,before}=fixture(t,{policy:{acceptance,requirements,delivery}});
+      const report=await api.read({action:'doctor'});
+      const view=await api.preview(request);
+      assert.deepEqual([report.status,view.status],['BLOCKED','BLOCKED']);
+      for(const result of [report,view]) {
+        const issue=result.reasons.find(r=>r.code==='SYNC_UNREACHABLE'&&r.mode===mode);
+        assert.deepEqual(issue?.path,mode==='complete'?['complete','acceptance','delivery']:['acceptance','delivery']);
+      }
+      assert.equal(view.reasons.find(r=>r.code==='SYNC_UNREACHABLE').id,'D');
+      assert.deepEqual(ready(await api.read({action:'list'})).plans,[]);
+      assert.equal(readFileSync(path,'utf8'),before);
+    }
+  });
+  test(mode+' доступно с обязательной поставкой в main, при её отключении остаётся manual',async t=>{
+    const {api,path}=fixture(t,{policy:{acceptance,requirements,delivery:enabled}});
+    ready(await api.read({action:'doctor'}));
+    await execute(api,{...request,sync:mode});
+    await execute(api,{action:'finish',unit:'T'});
+    await execute(api,{action:'deliver',reference:'main',reason:'released'});
+    await execute(api,{action:'accept'});
+    if(mode==='acceptance') await execute(api,sync);
+    await execute(api,complete);
+    assert.match(readFileSync(path,'utf8'),/Wait 60/);
+    const alternative=fixture(t,{policy:{acceptance,delivery:{strategy:'none'},
+      requirements:{...requirements,allowed:[mode,'manual'],manual:true}}});
+    ready(await alternative.api.read({action:'doctor'}));
+    ready(await alternative.api.preview({...create,requirements:[{...delta,sync:'manual'}]}));
+  });
+}

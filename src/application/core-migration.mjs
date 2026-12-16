@@ -7,6 +7,7 @@ import {pendingEntries} from "../kernel/store.mjs";
 import {load} from "../kernel/document.mjs";
 import {configPath,identity,settings} from "../kernel/project.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
+import {syncPolicyIssues} from "../kernel/planning/preparation.mjs";
 import {createMigration} from "../kernel/legacy/index.mjs";
 import {compareAdmissions,originalConstraints} from "../kernel/legacy/parity.mjs";
 import {authorizeCore} from "./core-access.mjs";
@@ -31,25 +32,27 @@ function stage(root,{project,plans,outputs},config) {
 
 function subjects(plan,actor,inventory,comparisonActor) {
   const cases=[{id:plan.id,actor,action:"status"}];
-  if(plan.coordination.mode==="single-owner") cases.push({id:plan.id,actor,action:"owner"});
+  const c=plan.coordination;
+  const people=new Map([[actor.id,actor]]);
+  if(c.mode==="single-owner") {
+    // Явно пустой ID исключает выбор текущего пользователя или рабочей копии.
+    // Контрольный другой ID не удостоверяет реального второго пользователя.
+    const id=String(c.owner)==="1"?"2":"1";
+    const other=comparisonActor??{id,kind:"human",source:"gitlab",project:plan.project,server:actor.server,authorized:true};
+    if(other.id!==actor.id) people.set(other.id,other);
+    people.set("",{id:"",authorized:false});
+    for(const person of people.values()) cases.push({id:plan.id,actor:person,action:"owner"});
+  }
   if(plan.legacy.draftsOnly) cases.push({id:plan.id,actor,action:"activate"});
   if(plan.status!=="active" && !plan.legacy.draftsOnly) return cases;
-  const c=plan.coordination;
   const assigned=["self","planned","coordinator"].includes(c.mode);
+  if(assigned && !plan.legacy.draftsOnly) {
+    for(const id of Object.keys(inventory.configuration.composition?.actors??{}))
+      people.set(id,{id,source:"local"});
+  }
   for(const unit of plan.units) {
     if(unit.retired || unit.kind==="group" || unit.progress==="done") continue;
     const action=assigned?"claim":"begin";
-    const people=new Map([[actor.id,actor]]);
-    if(c.mode==="single-owner") {
-      // Без отдельной личности оставляем контрольный отрицательный пример.
-      // Его отказ не удостоверяет реального второго пользователя.
-      const id=String(c.owner)==="1"?"2":"1";
-      const other=comparisonActor??{id,kind:"human",source:"gitlab",project:plan.project,server:actor.server,authorized:true};
-      if(other.id!==actor.id) people.set(other.id,other);
-    } else if(assigned && !plan.legacy.draftsOnly) {
-      for(const id of Object.keys(inventory.configuration.composition?.actors??{}))
-        people.set(id,{id,source:"local"});
-    }
     for(const person of people.values()) cases.push({id:plan.id,actor:person,unit:unit.id,action});
   }
   return cases;
@@ -75,16 +78,21 @@ async function verifyCandidate(data,options,open) {
         const plan=plans.find(p=>p.id===id);
         // До запуска сравнения equivalence уже проверила currentUser и
         // применимость согласованной редакции на стороне прежнего клиента.
-        if(action==="owner") return ok;
+        if(action==="owner") return actor.id===options.actor.id?ok:denied;
         if(action==="status") return previous.locate(id)?.revision===plan.legacy.revision?ok:denied;
         if(plan.legacy.draftsOnly || plan.legacy.status==="verifying" ||
             plan.units.find(u=>u.id===unit)?.legacyStatus==="Blocked" && action==="begin") return denied;
-        if(plan.coordination.mode==="single-owner" && actor.id!==String(plan.coordination.owner)) return denied;
+        if(plan.coordination.mode==="single-owner" && actor.id!==options.actor.id) {
+          const isolated=createPlanStage({root:options.root,registry,trusted,provider:{type:"gitlab",project:provider.project,
+            ...(actor.id && {currentUser:async()=>({id:Number(actor.id)})})}});
+          return isolated.eligibility(id,unit,undefined,{actor:actor.id});
+        }
         return previous.eligibility(id,unit,undefined,{actor:actor.id});
       },
       core:async({subject:{action,id,actor,unit}})=>{
         if(action==="owner") {
           const owner=plans.find(p=>p.id===id).coordination.owner;
+          if(actor.authorized===false) return denied;
           if(actor.source!=="gitlab" || !actor.authorized || !actor.server || !actor.project)
             return failure("IDENTITY_REQUIRED","UNKNOWN");
           return actor.project===project && actor.id===String(owner) && actor.kind==="human"?ok:denied;
@@ -179,13 +187,14 @@ export async function doctor(root,options,config,actor) {
   const result=legacy?await createMigration({...options.migration,root,project:options.project,actor,
     coreOptions:options,authorizeInventory:data=>authorizeInventory({...options,root,actor},data,"doctor")}).inspect():ok;
   const inventory=result.inventory??{core:{version:3,policyDigest:digest(policy)},documents:[],issues:[]};
-  const issues=[...result.reasons,...migration.reasons];
+  const syncIssues=syncPolicyIssues(policy);
+  const issues=[...result.reasons,...migration.reasons,...syncIssues];
   for(const id of inventory.registry?.open??[]) if(!pending.includes(id)) pending.push(id);
   for(const operation of inventory.registry?.operations??[]) if(operation.state!=="finished" && operation.operationId)
     pending.push(operation.operationId);
   if(migration.phase && !migration.active) pending.push(migration.operationId);
   if(needsRecovery||pending.length) issues.push({code:"RECOVERY_REQUIRED",message:"Сверьте незавершённые операции.",status:"UNKNOWN"});
-  const blocked=[result,migration].some(r=>r.status==="BLOCKED");
+  const blocked=syncIssues.length>0 || [result,migration].some(r=>r.status==="BLOCKED");
   const nextActions=pending.length?["recover","migrate inspect"]:issues.length?["migrate inspect","doctor"]:
     migration.active?["migrate verify"]:legacy?["migrate preview"]:["list"];
   return {version:1,status:blocked?"BLOCKED":issues.length?"UNKNOWN":"READY",project:result.project??project,

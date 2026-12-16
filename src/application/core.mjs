@@ -223,6 +223,11 @@ async function prepare(ctx,input,options,root) {
   if(action==="follow-up"||action==="supersede") {
     const linked=load(root,input.previous??input.replacement);
     if(!linked||linked.plan.project!==plan.project) return failure("RELATED_PLAN_MISSING");
+    if(action==="follow-up") {
+      const access=await authorizeCore(options,{project:plan.project,actor,policy,subject:linked.plan,
+        action:"explore",operation:"explore",phase:"read"});
+      if(access.status!=="READY") return failure("RELATED_PLAN_MISSING");
+    }
   }
   const assignmentAction=["claim","assign","release"].includes(action);
   const updates=!assignmentAction && action!=="verify";
@@ -645,6 +650,41 @@ export function createPlanStageCore(options) {
     return failure("INVALID_TOOL");
   }
   const summaries=new Map();
+  async function searchPlans({project,policy,actor,action},term) {
+    const plans=[],documents=[],paths=new Map();
+    let partial=false;
+    for(const row of catalog(root,summaries,summarize)) {
+      if(row.project!==project) continue;
+      const source=options.observe||action==="explore"?load(root,row.id):undefined;
+      if(options.observe) {
+        if(source?.revisions.files!==row.revisions.files) {partial=true;continue;}
+        const access=await authorizeCore(options,{project,policy,actor,action,subject:source.plan,phase:"read",
+          ...(action==="explore"&&{operation:action})});
+        if(access.status==="UNKNOWN") partial=true;
+        if(access.status!=="READY") continue;
+      }
+      if(action==="explore") {
+        documents.push(source.plan);
+        paths.set(row.id,source.main);
+      }
+      if(!term||[row.id,row.title,row.goal].some(t=>t.toLowerCase().includes(term))) plans.push(row);
+    }
+    return {plans,documents,paths,partial};
+  }
+
+  async function relatedPlans({project,policy,actor},candidate) {
+    const query=(candidate.goal.trim()||candidate.title).toLowerCase();
+    const scope={project,policy,actor,action:"explore"};
+    const access=await authorizeCore(options,{...scope,operation:"explore",phase:"read"});
+    if(access.status!=="READY") return [];
+    const {plans,documents,paths}=await searchPlans(scope,query);
+    // Введённую цель ищем только в локальных планах, без обращения к поставщикам правил.
+    const {decisions}=await explore({root,actor,project,options:{},query,plans:documents});
+    const ids=new Set([...plans.map(p=>p.id),...decisions.map(d=>d.plan)]);
+    return documents.filter(p=>ids.has(p.id) && p.id!==candidate.id && p.status!=="cancelled" &&
+      p.archivedStatus!=="cancelled").map(({id,status})=>({id,status,path:paths.get(id)}));
+  }
+
   async function inspect(input={},includeText=false) {
     let config;
     try {config=settings(root,options);}
@@ -680,20 +720,8 @@ export function createPlanStageCore(options) {
       capabilities:{desktop:Boolean(options.desktop),registry:Boolean(options.registry),requirements:Object.keys(options.sources??{})}};
     if(action==="list"||action==="explore") {
       const term=(input.query??"").toLowerCase();
-      const plans=[],documents=[];
-      let partial=false;
-      for(const row of catalog(root,summaries,summarize)) {
-        if(row.project!==project) continue;
-        const source=options.observe||action==="explore"?load(root,row.id):undefined;
-        if(options.observe) {
-          if(source?.revisions.files!==row.revisions.files) {partial=true;continue;}
-          const access=await authorizeCore(options,{project,policy,actor,action,subject:source.plan,phase:"read"});
-          if(access.status==="UNKNOWN") partial=true;
-          if(access.status!=="READY") continue;
-        }
-        if(action==="explore") documents.push(source.plan);
-        if(!term||[row.id,row.title,row.goal].some(t=>t.toLowerCase().includes(term))) plans.push(row);
-      }
+      const {plans,documents,partial:incomplete}=await searchPlans({project,policy,actor,action},term);
+      let partial=incomplete;
       const findings=action==="explore"?await explore({root,project,actor,options,query:term,plans:documents}):{};
       if(action==="explore") {
         const supplied=await searchRules(extensions,{query:term,project,actor});
@@ -913,6 +941,12 @@ export function createPlanStageCore(options) {
       return prepared;
     }
     let result=await transact(root,request,prepareChange,preview,authorizeReplay(actor),parent);
+    // Подсказка не меняет намерение и не хранится в журнале. Повтор чужих ID
+    // после отзыва прав не должен раскрывать прежние результаты поиска.
+    if(preview && result.plan && ["create","propose"].includes(input.action)) {
+      const matches=await safeCall(()=>relatedPlans({project,policy:config.policy,actor},result.plan));
+      result.related=Array.isArray(matches)?matches:[];
+    }
     if(!preview && ["sync","complete"].includes(input.action) && result.reasons?.[0]?.code==="RECOVERY_REQUIRED") {
       const probe={project,actor,operationId,original:request};
       const found=await recover(root,probe,undefined,authorizeReplay(actor));

@@ -107,6 +107,63 @@ export function syncWorkReady(plan,delta,mode) {
   return !required.size;
 }
 
+// Условия assessment применяются и при завершении без отдельного голосования.
+// Сама запись в complete выполняется до выдачи протокола и не является входом решения.
+function unreachableSyncPath(mode,policy,id) {
+  const {acceptance={},delivery={},complete={},requirements={}}=policy;
+  const needsDelivery=policy.delivery && delivery.required!==false && delivery.strategy!=='none';
+  const approval=acceptance.mode && acceptance.mode!=='none';
+  const gates={
+    complete:[...(approval?['acceptance']:acceptance.require??[]),...(complete.require??[]),
+      ...(mode!=='complete'?['sync']:[])],
+    acceptance:acceptance.require??[],
+    delivery:delivery.require??[]
+  };
+  const visited=new Set();
+  function visit(event,path) {
+    // Условие acceptance.require остаётся обязательным и при выключенной
+    // поставке. В этом случае deliveryDecision не сможет подтвердить его.
+    if(event==='delivery' && !needsDelivery) return [...path,event];
+    if(path.includes(event)) return [...path,event];
+    if(visited.has(event)) return;
+    visited.add(event);
+    const deps=[...(own(gates,event)??[]),...(own(requirements.events,event)?.require??[])];
+    if(needsDelivery && ['complete','acceptance'].includes(event)) deps.push('delivery');
+    for(const dep of deps) {
+      if(dep==='sync'||dep===id && !own(gates,dep)) return [...path,event,dep,mode];
+      const conflict=visit(dep,[...path,event]);
+      if(conflict) return conflict;
+    }
+  }
+  return visit(mode,[]);
+}
+
+function syncOptions({requirements={},delivery={},acceptance={},complete={}}) {
+  return {
+    manual:requirements.manual===true,
+    stage:true,
+    delivery:delivery.required!==false && delivery.strategy!=='none' &&
+      (filled(delivery.target)||delivery.targets?.some(t=>filled(t.id) && t.required===true)),
+    acceptance:!!acceptance.mode && acceptance.mode!=='none' && acceptance.required!==false,
+    complete:complete.enabled!==false && complete.verifyBeforeReceipt!==false
+  };
+}
+
+// Без плана ещё неизвестны этап, область приёмки и выбранная цель поставки.
+export function syncPolicyIssues(policy) {
+  const {allowed,sync,verify}=policy.requirements??{};
+  const modes=allowed??[sync??'complete'];
+  const options=syncOptions(policy);
+  const issues=[];
+  if(Array.isArray(modes)) for(const mode of modes) {
+    const path=unreachableSyncPath(mode,policy);
+    if(verify!==false && own(options,mode) && !path) return [];
+    issues.push(reason('SYNC_UNREACHABLE','Настройки проекта исключают это событие синхронизации.',
+      {mode,...(path&&{path})}));
+  }
+  return issues.length?issues:[reason('SYNC_UNREACHABLE','В проекте нет доступных событий синхронизации.')];
+}
+
 export function syncStatus(delta,plan,policy,facts) {
   const cfg=policy.requirements??{};
   const mode=delta.sync??plan.sync??cfg.sync??'complete';
@@ -120,25 +177,18 @@ export function syncStatus(delta,plan,policy,facts) {
   const subject=acceptanceScope(plan,scope);
   const inScope=subject && (subject.kind==='plan' || (subject.kind==='requirement' ? subject.id===delta.id :
     delta.units.every(id=>descendants(plan,subject.id).some(u=>u.id===id))));
-  const options={
-    manual:cfg.manual===true,
-    stage:Boolean(bound),
-    delivery:!!target && (!delta.stage||bound) && delivery.required!==false && delivery.strategy!=='none' &&
-      (delivery.target===target || delivery.targets?.some(t=>t.id===target && t.required===true)),
-    acceptance:inScope && !!acceptance.mode && acceptance.mode!=='none' && acceptance.required!==false &&
-      (!acceptance.scope || sameScope(acceptanceScope(plan,acceptance.scope),subject) || acceptance.scope===subject?.kind),
-    complete:policy.complete?.enabled!==false && policy.complete?.verifyBeforeReceipt!==false
-  };
+  const options=syncOptions(policy);
+  options.stage=Boolean(bound);
+  options.delivery&&=!!target && (!delta.stage||bound) &&
+    (delivery.target===target || delivery.targets?.some(t=>t.id===target && t.required===true));
+  options.acceptance&&=inScope &&
+    (!acceptance.scope || sameScope(acceptanceScope(plan,acceptance.scope),subject) || acceptance.scope===subject?.kind);
   const causes=[];
-  function reachesSync(event,path=new Set()) {
-    if(path.has(event)||event==='sync'||event===delta.id) return true;
-    const defaults=event==='acceptance'?acceptance:event==='delivery'?delivery:{};
-    const deps=[...(defaults.require??[]),...(own(cfg.events,event)?.require??[])];
-    return deps.some(dep=>reachesSync(dep,new Set([...path,event])));
-  }
+  const path=unreachableSyncPath(mode,policy,delta.id);
   if(!own(options,mode) || (cfg.allowed && !cfg.allowed.includes(mode)) ||
-    cfg.verify===false || reachesSync(mode)) {
-    causes.push(reason('SYNC_UNREACHABLE','Событие синхронизации недостижимо или зависит от собственного результата.',{id:delta.id,mode}));
+    cfg.verify===false || path) {
+    causes.push(reason('SYNC_UNREACHABLE','Событие синхронизации недостижимо или зависит от собственного результата.',
+      {id:delta.id,mode,...(path&&{path})}));
   } else if(own(facts.sources,delta.source)?.available===false) {
     causes.push(reason('SYNC_UNKNOWN','Источник правила недоступен.',{unknown:true,id:delta.id,mode}));
   }

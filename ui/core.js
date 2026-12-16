@@ -581,6 +581,14 @@ async function showPreview(input,{recovery=false,externalReview=false,conflict,c
       pre(Object.fromEntries(Object.keys(input.change).map(k=>[k,current[k]]))),eyebrow(t("Ваша правка","Your change"))),
     pre(input),
     result.plan&&between(title(result.plan.title),badge(result.plan.status)),
+    result.related?.length>0 && stack(eyebrow(t("Похожие планы","Related plans")),
+      ...result.related.map(other=>row(code(other.id),badge(other.status),code(other.path),
+        button(t("Открыть план","Open plan"),()=>run(async()=>{
+          dialog.close();page="overview";filter="";await load(other.id);
+        })),
+        !input.importSource && button(t("Создать продолжение","Create follow-up"),()=>
+          preview({...input,action:"follow-up",previous:other.id})))),
+      muted(t("Подтверждение создаст независимый план.","Confirm to create an independent plan."))),
     result.decision?.warnings?.length>0 && verdict(result.decision),
     result.changes?.length>0 && stack(...result.changes.map(c=>row(code(c.path),muted(!c.before?"+":!c.after?"−":"Δ")))),
     result.capability && stack(eyebrow(result.capability.type),pre(result.current??"—"),pre(result.proposed??"—")),

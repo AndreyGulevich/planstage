@@ -6,6 +6,10 @@ export { deliveryTargets }
 const strategies = ['plan', 'stage', 'group', 'incremental', 'manual']
 const remote = ['gitlab', 'github', 'external']
 
+export function deliveryRoute(rule) {
+  return { stageTarget: rule.stageTarget ?? rule.target, finalTarget: rule.target, integration: rule.epicMerge ?? 'none' }
+}
+
 // Задача поставляется в составе ближайшего обязательного этапа или плана.
 // Зависимость группы распространяется на все её действующие результаты.
 function deliveryScopes(items) {
@@ -87,7 +91,7 @@ function validate(record, rule, input, out) {
   if (['squash', 'rebase'].includes(record.method) || rule.requireContent) {
     out.need(record.contentVerified, 'DELIVERY_CONTENT', 'Не доказана связь с итоговым составом', id)
   }
-  if (rule.epic) out.need(record.epic === rule.epic && record.epicIntegrated === true,
+  if (rule.epic && rule.epicMerge !== 'none') out.need(record.epic === rule.epic && record.epicIntegrated === true,
     'EPIC_TARGET', 'Не подтверждено продвижение из ветки эпика', id)
   const head = own(facts.targetHeads, rule.target) ?? (rule.target === input.policy.delivery.target ? facts.targetHead : undefined)
   if (rule.exactHead) out.need(head ? record.output === head : undefined,
@@ -131,7 +135,7 @@ function choose(records, matching, key, input, out) {
 }
 
 export function linkKey(rule, key, target) {
-  return target === rule.target ? key : JSON.stringify([target, key])
+  return target === deliveryRoute(rule).stageTarget ? key : JSON.stringify([target, key])
 }
 
 export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, target, relevant }) {
@@ -153,6 +157,14 @@ export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, tar
     return out.finish()
   }
   const targets = deliveryTargets(rule)
+  const { stageTarget, finalTarget, integration } = deliveryRoute(rule)
+  if (rule.epicMerge !== undefined ? !['none', 'git', 'mr'].includes(integration) ||
+      !text(stageTarget) || stageTarget !== rule.epic || stageTarget === finalTarget ||
+      rule.integrationRequired !== undefined && rule.integrationRequired !== (integration !== 'none') :
+      stageTarget !== finalTarget || rule.integrationRequired && !rule.epic) {
+    out.block('DELIVERY_POLICY', 'Проверьте цель этапов и способ продвижения эпика')
+    return out.finish()
+  }
   if (target != null && !targets.includes(target) || targets.length > 1 && !targets.every(text)) {
     out.block('DELIVERY_TARGET', 'Цель не входит в обязательные поставки')
     return out.finish()

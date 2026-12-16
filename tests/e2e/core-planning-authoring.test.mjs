@@ -208,3 +208,35 @@ test('C02. Узлы учитывают структурные входы и тр
   assert.notEqual(revision({documents:{...plan.documents,note:'Changed'}}),before);
   assert.notEqual(revision({units:[...plan.units,{id:'U',title:'Second',criterion:'done'}]}),before);
 });
+
+test('перед созданием и предложением видны доступные совпадения, независимый план разрешён',async t=>{
+  const root=temp(t);
+  let privateId,denySearch=false;
+  const api=createPlanStageCore({root,observe:({action,plan})=>({permissions:{
+    read:(!privateId||plan.id!==privateId)&&!(denySearch&&action==='explore')}})});
+  const candidate={...propose,id:'Q',action:'create',goal:'Wait for session'};
+  await execute(api,{...candidate,id:'P',title:'Previously',documents:{decisions:'Wait for session up to 60'}});
+  await execute(api,{id:'P',action:'finish',unit:'T'});
+  await execute(api,{id:'P',action:'complete'});
+  await execute(api,{...candidate,id:'PRIVATE',title:'Secret',layout:'directory'});
+  privateId='PRIVATE';
+  assert.deepEqual(ready(await api.read({action:'explore',query:candidate.goal})).plans.map(p=>p.id),['P']);
+  const view=ready(await api.preview(candidate));
+  assert.deepEqual(view.related?.map(p=>p.id),['P']);
+  assert.equal(view.related[0].status,'completed');
+  assert.equal(view.related[0].path,'docs/plans/P.md');
+  assert.doesNotMatch(JSON.stringify(view),/PRIVATE|Secret/);
+  const draft={...candidate,action:'propose'};
+  assert.deepEqual(ready(await api.preview(draft)).related,view.related);
+  denySearch=true;
+  assert.deepEqual(ready(await api.preview(candidate)).related,[]);
+  denySearch=false;
+  const saved=ready(await api.apply({...candidate,operationId:view.operationId,digest:view.digest}));
+  assert.equal(saved.plan.previous,undefined);
+  assert.equal(saved.plan.goal,candidate.goal);
+  privateId='P';
+  const next=ready(await api.preview({...draft,id:'R'}));
+  assert.deepEqual(next.related.map(p=>p.id),['PRIVATE','Q']);
+  assert.equal(next.related[0].path,'docs/plans/PRIVATE/plan.md');
+  assert.deepEqual(ready(await api.preview({...draft,id:'R',goal:'Another request'})).related,[]);
+});
