@@ -5,7 +5,7 @@ import { currentPlan } from '../markdown/directory.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
 import { git, requireRoot, resolveCommit, resolveBranch } from '../git/snapshot.mjs';
-import { activePath, approvalHistory, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
+import { activePath, approvalHistory, deliveryTransition, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
 import { confirmed, inspectPlan } from '../validation/plan.mjs';
 import { measureChanges } from '../git/size.mjs';
 import { witness } from '../providers/manual.js';
@@ -14,7 +14,7 @@ import {
   inspectContractLinks,
   verifyDeliveryContracts,
 } from '../validation/contracts.mjs';
-import { Blocked, requireEvidence as check } from '../providers/gitlab.mjs';
+import { Blocked, pendingReview, recordReview, requireEvidence as check } from '../providers/gitlab.mjs';
 import { read } from '../storage/transactions.mjs';
 import { markdown, rows } from '../markdown/parser.mjs';
 import { revision } from '../markdown/entities.mjs';
@@ -150,8 +150,91 @@ function stageAgreement(info,id) {
   return {title,deps,added,deleted,total,checks,body,registry,criteria};
 }
 
+// Общая проверка цепочки согласований для допуска и записи. Подтверждение
+// перечитывает все редакции после остальных асинхронных проверок.
+async function planHistory(storage,plan,info,dir,project,ref,capture,first) {
+  const {root}=storage, {strategy}=info;
+  const {target}=strategy;
+  const {targetSha,planTargetSha,projectId}=first;
+  const current=approvalHistory(storage,plan,info,first,dir,undefined,true);
+  const verifyTransitions=[current.verifyTransition];
+  const revisions=new Map();
+  let inherited;
+  async function earlier(approval,snapshot,saved=false) {
+    const historical = await capture([approval]);
+    check(historical.targetSha === targetSha && historical.projectId === projectId &&
+      historical.planTargetSha === planTargetSha,'Изменилась цель прежней редакции.');
+    const source=historical.sources?.[0];
+    if (!source?.approvers?.length || source.mergedSha!==approval.sha ||
+        source.stage!=='plan' || source.target!==target || source.source!==ref.source || source.pipeline?.status!=='success' ||
+        source.pipeline.sha!==source.headSha || !source.pipeline.id) throw Error();
+    if (saved) historicalApproval(root,plan,historical,dir,snapshot.base);
+    let old;
+    try {
+      // Проверенный снимок до миграции приводим к v2 только в памяти.
+      const text = saved ? migrateHeader(historical.planText,storage.profile.id,strategy) : historical.planText;
+      old=inspectPlan({plan:text,mode:'draft'},storage);
+    }
+    catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
+    check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
+      !!old.ownership===!!info.ownership,
+      'Не подтверждена прежняя редакция.');
+    const prior=saved?undefined:approvalHistory(storage,plan,old,historical,dir,snapshot.base,true);
+    if (prior) verifyTransitions.push(prior.verifyTransition);
+    if (!saved && (!equal(old.strategy,snapshot.approvedInfo.strategy) || snapshot.needsReview)) {
+      const {input,verify}=deliveryTransition(storage,plan,dir,prior,snapshot);
+      verifyTransitions.push(verify);
+      if (snapshot.needsReview) inherited={verify,data:{...input,project,projectId,planTargetSha,
+        number:Number(snapshot.source.mr.split('/').at(-1)),author:snapshot.source.author,
+        previousNumber:approval.iid,previousHead:source.headSha,reviewer:source.approvers.find(id=>id!==source.author)}};
+    }
+    return {old,prior,historical,approval};
+  }
+  // Полномочия автора каждой корректировки восстанавливаем до создания,
+  // даже когда в плане ещё нет ни одной поставленной зависимости.
+  if (info.ownership) {
+    let snapshot=current;
+    while (snapshot.operation==='корректировка') {
+      const approval=previousApproval(snapshot,undefined,ref,project);
+      check(approval.sha!==ref.sha && !revisions.has(approval.sha),'Повтор согласования плана.');
+      const entry=await earlier(approval,snapshot);
+      revisions.set(approval.sha,entry);
+      snapshot=entry.prior;
+    }
+  }
+  async function confirm(history) {
+    for (const {historical,approval} of revisions.values()) {
+      if (!equal(historical,await capture([approval]))) throw Error();
+      history.push({id:'plan',source:historical.sources[0],revision:revision(historical.planText)});
+    }
+    if (!equal(first,await capture())) throw Error();
+  }
+  return {current,verifyTransitions,revisions,earlier,inherited,confirm};
+}
+
+export async function capturePlanReview(env,id,request,guards) {
+  const doc=env.api.locate(id);
+  const storage=env.storage.forDocument?.(doc.text)??env.storage;
+  const info=inspectPlan({plan:doc.text,mode:'draft',checkContracts:true},storage);
+  const project=contractProject(storage.root);
+  const ref=reference(info.planning,'plan',storage.branch.replaceAll('{slug}',doc.slug),project);
+  check(info.ownership && !info.errors.length && project===env.provider.project &&
+    equal(request.refs,[ref]) && equal(request.strategy,info.strategy) &&
+    request.planPath===activePath(doc.path),'Изменилось согласование плана.');
+  const dir=storage.owners.get(doc.scope).assets+'/'+doc.slug+'/';
+  const capture=(refs=[ref])=>env.provider.capture({...structuredClone(request),refs,comparePlanHead:true,
+    [pendingReview]:true});
+  const data=await capture();
+  const {current,verifyTransitions,inherited,confirm}=await planHistory(storage,doc,info,dir,project,ref,capture,data);
+  const history=[];
+  await confirm(history);
+  storage.checkRules();
+  guards.push(...verifyTransitions);
+  return {data,history,review:current.needsReview ? inherited?.data : undefined};
+}
+
 // Одни и те же ограничения действуют при запуске, зачёте поставки и приёмке.
-export async function verifyEnterprise(storage, plan, info, provider, options) {
+export async function verifyEnterprise(storage, plan, info, provider, options, guards=[]) {
   const {root} = storage;
   const {stage,delivered,final,evidence} = options;
   const {strategy} = info;
@@ -212,6 +295,7 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const rows = inspectContractLinks(root,info.contracts,{ref:baseSha});
   const planPath = activePath(plan.path);
   const capture = (requests=refs) => provider.capture({
+    ...(info.ownership && strategy.epic && storage.hooks?.deliveryTransition && {[pendingReview]:true}),
     target:stageTarget, strategy, final, refs:requests, planPath,...(reviewStages && {reviewStages}),
     removals:rows.map(r=>r.iid).filter(Boolean),
   });
@@ -223,9 +307,9 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
         s.pipeline?.sha !== s.headSha || s.pipeline?.status !== 'success' || !s.pipeline.id)) throw Error();
   check(baseSha === targetSha,'База шага расходится с целью GitLab.');
   const dir = storage.owners.get(plan.scope).assets+'/'+plan.slug+'/';
-  const current=approvalHistory(storage,plan,info,first,dir);
+  const {current,verifyTransitions,revisions,earlier,inherited,confirm}=
+    await planHistory(storage,plan,info,dir,project,ref,capture,first);
   const {prior,targetPlan,transition}=current;
-  const verifyTransitions=[current.verifyTransition];
   check(prior.contracts.every(row=>info.contracts.some(item=>equal(item,row))),
     'Изменена ссылка на принятый контракт.');
   if (!delivered) for (const snapshot of [targetPlan,prior]) {
@@ -237,42 +321,6 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   const history = [], measurements = [];
   const verifyLogs = () => [...items].flatMap(([id,item])=>logs(root,evidence,plan,info.steps.get(id),item.sha));
   const checks = verifyLogs();
-  const revisions=new Map();
-  async function earlier(approval,snapshot,saved=false) {
-    const historical = await capture([approval]);
-    check(historical.targetSha === targetSha && historical.projectId === projectId &&
-      historical.planTargetSha === planTargetSha,'Изменилась цель прежней редакции.');
-    const source=historical.sources?.[0];
-    if (!source?.approvers?.length || source.mergedSha!==approval.sha ||
-        source.stage!=='plan' || source.target!==target || source.source!==ref.source || source.pipeline?.status!=='success' ||
-        source.pipeline.sha!==source.headSha || !source.pipeline.id) throw Error();
-    if (saved) historicalApproval(root,plan,historical,dir,snapshot.base);
-    let old;
-    try {
-      // Проверенный снимок до миграции приводим к v2 только в памяти.
-      const text = saved ? migrateHeader(historical.planText,storage.profile.id,strategy) : historical.planText;
-      old=inspectPlan({plan:text,mode:'draft'},storage);
-    }
-    catch { throw new Blocked('Не подтверждён формат прежнего согласования.'); }
-    check(old.planId === plan.id && !old.errors.length && old.status==='active' &&
-      (saved || equal(old.strategy,strategy)) && !!old.ownership===!!info.ownership,
-      'Не подтверждена прежняя редакция.');
-    const prior=saved?undefined:approvalHistory(storage,plan,old,historical,dir,snapshot.base);
-    if (prior) verifyTransitions.push(prior.verifyTransition);
-    return {old,prior,historical,approval};
-  }
-  // Полномочия автора каждой корректировки восстанавливаем до создания,
-  // даже когда в плане ещё нет ни одной поставленной зависимости.
-  if (info.ownership) {
-    let snapshot=current;
-    while (snapshot.operation==='корректировка') {
-      const approval=previousApproval(snapshot,undefined,ref,project);
-      check(approval.sha!==ref.sha && !revisions.has(approval.sha),'Повтор согласования плана.');
-      const entry=await earlier(approval,snapshot);
-      revisions.set(approval.sha,entry);
-      snapshot=entry.prior;
-    }
-  }
   for (const [id,item] of items) {
     const step = info.steps.get(id);
     if (['Merged','Committed'].includes(prior.steps.get(id)?.status))
@@ -320,15 +368,13 @@ export async function verifyEnterprise(storage, plan, info, provider, options) {
   }
   for (const id of series ? options.stages : [stage])
     mockups(root,dir,plan,info,id,ref.sha,delivered?{...initial,head:baseSha}:initial);
-  for (const {historical,approval} of revisions.values()) {
-    if (!equal(historical,await capture([approval]))) throw Error();
-    history.push({id:'plan',source:historical.sources[0],revision:revision(historical.planText)});
-  }
-  const second = await capture();
+  await confirm(history);
   storage.checkRules();
-  if (!verifyTransitions.every(verify=>verify()) || !equal(first,second) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
+  if (!verifyTransitions.every(verify=>verify()) || !equal(initial,local()) || !equal(checks,verifyLogs()) ||
       (!delivered && initial.revision !== plan.revision)) throw Error();
+  guards.push(...verifyTransitions);
   return {project,projectId,target,stageTarget,targetSha,planTargetSha,baseSha,sources,
+    ...(inherited && {deliveryReview:recordReview(inherited)}),
     approvedRevision:revision(first.planText),deletions:first.deletions,checks,history,measurements,
     ...(transition && {transitionRevision:transition.revision,sourceRevision:transition.sourceRevision})};
 }
@@ -355,15 +401,17 @@ export async function readiness(storage, plan, options, provider, resume=false) 
       resume && info.ownership && step.status==='Blocked'),
       'План или шаг вне доступного состояния.');
     check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
+    const guards=[];
     const facts = await verifyEnterprise(storage,plan,info,provider,{
       stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,
       'target-branch':options['target-branch'],
-    });
+    },guards);
     if (info.ownership) {
       const changed=await denied();
       if (changed) return changed;
       storage.checkRules();
       if (revision(currentPlan(storage.root,plan.path))!==plan.revision) throw Error();
+      check(guards.every(verify=>verify()),'Не подтверждён переход плана.');
     }
     return {...result,...facts,readiness:'READY'};
   } catch (error) {

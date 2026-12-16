@@ -112,6 +112,10 @@ export interface PlanStageOptions {
     verifyChecks?: import("./application/check-evidence.js").VerifyChecks;
     verifySeries?: import("./application/commit-series.js").SeriesVerifier;
     closure?: (input: {id:string; scope:string; sourceRevision:string; resultRevision:string}) => string | undefined;
+    deliveryTransition?: (input: Readonly<{
+      id:string; path:string; base:string; head:string; merged:string; previous:string;
+      sourceRevision:string; revision:string; epic:string; target:string;
+    }>) => boolean;
     unstarted?: (input: {id:string; path:string; strategy:PlanStrategy; planning:string}) => boolean;
     classify?: (path: string) => string | null;
     transition?: (input: {id:string; scope:string; path:string; base:string}) =>
@@ -160,7 +164,7 @@ export function createPlanStage(options: PlanStageOptions) {
 function createRawPlanStage({ root, config, provider, trusted, hooks = {} }: PlanStageOptions, onStorage?: (storage: unknown) => void) {
   assertNoDeliveryMigration(root);
   const { config: settings, profile, configRevision, portable } = resolveProject(root, config, trusted);
-  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","unstarted","closure","verifySeries","verifyChecks"].includes(name) || typeof fn !== "function"))
+  if (Object.entries(hooks).some(([name, fn]) => !["classify","transition","deliveryTransition","unstarted","closure","verifySeries","verifyChecks"].includes(name) || typeof fn !== "function"))
     throw Error("Проверьте hooks");
   const check = () => checkStrategyRules(root,profile,configRevision);
   const language = (settings.project as Data)?.language as Language | undefined;

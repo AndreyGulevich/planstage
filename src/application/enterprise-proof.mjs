@@ -1,3 +1,4 @@
+import { readHeader } from '../core/diagnostics.js';
 import { git, resolveCommit } from '../git/snapshot.mjs';
 import { requireEvidence as check } from '../providers/gitlab.mjs';
 import { historicalPlan } from '../markdown/directory.js';
@@ -95,7 +96,7 @@ function changed(root, from, to, paths) {
   return list ? list.split('\n') : [];
 }
 
-export function approvalHistory(storage, plan, info, capture, dir, until) {
+export function approvalHistory(storage, plan, info, capture, dir, until, defer=false) {
   const {root} = storage;
   const {planText, sources:[source]} = capture;
   const targetSha=until ?? capture.targetSha;
@@ -139,12 +140,15 @@ export function approvalHistory(storage, plan, info, capture, dir, until) {
   }
   const approvedInfo=inspect(planText);
   check(approvedInfo.status === 'active','Согласованный план неактивен.');
+  let needsReview=false;
   if (info.ownership) {
     check(!transition && operation!=='первое согласование','Перенос не подтверждает владельца плана.');
     const positive=n=>Number.isSafeInteger(n) && n>0;
     if (!positive(source.author) || !Array.isArray(source.approvers) || !source.approvers.every(positive))
       throw Error('Нет сведений об авторе и ревью MR.');
-    check(source.approvers.some(id=>id!==source.author),'Нет независимого ревью плана.');
+    needsReview=!source.approvers.some(id=>id!==source.author);
+    check(!needsReview || (defer && storage.hooks?.deliveryTransition && operation==='корректировка' &&
+      approvedInfo.strategy.epic && source.approvers.includes(source.author)), 'Нет независимого ревью плана.');
     let owner=approvedInfo.ownership.owner;
     if (operation==='корректировка') {
       const before=document(root,base,path);
@@ -166,8 +170,38 @@ export function approvalHistory(storage, plan, info, capture, dir, until) {
   }
   const prior = inspect(document(root,targetSha,path));
   const targetPlan = targetSha === planTargetSha ? prior : inspect(document(root,planTargetSha,path));
-  return {prior,targetPlan,transition,base,operation,approvedInfo,link:fields.get('MR плана'),
+  return {prior,targetPlan,transition,base,operation,approvedInfo,needsReview,source,planText,link:fields.get('MR плана'),
     verifyTransition:()=>equal(transition,storage.hooks?.transition?.(input))};
+}
+
+// The host attests the exact pair, including delivery prose and companion
+// files. Even a permissive hook cannot replace review of a changed stage.
+export function deliveryTransition(storage,plan,dir,previous,current) {
+  const {root}=storage;
+  const path=activePath(plan.path);
+  const old=previous.approvedInfo, next=current.approvedInfo;
+  const {target,epic}=next.strategy;
+  const unstarted=info=>[...info.steps.values()].every(s=>
+    ['Pending','Group'].includes(s.status) && !/!\d+|[a-f0-9]{40}/.test(s.mr));
+  const content=({planText,approvedInfo})=>{
+    const {offset,strategy,composition:{strategy:delivery,...composition},...header}=readHeader(planText,storage.format);
+    const sections=approvedInfo.sections.filter(({title})=>![0,2,20,22,23,24].includes(parseInt(title,10)||0))
+      .map(({raw,title})=>parseInt(title,10)===1 ? raw.replace(/^\| Планирование\s*\|.*/gm,'') : raw);
+    return {header,composition,sections};
+  };
+  check(storage.hooks?.deliveryTransition && old.ownership && previous.operation==='создание' &&
+    current.operation==='корректировка' && previous.source.author===current.source.author &&
+    epic && equal(old.strategy,{target,delivery:'mr'}) && equal(next.strategy,{target,delivery:'mr',epic,epicMerge:'mr'}) &&
+    unstarted(old) && unstarted(next) && document(root,current.base,path)===previous.planText &&
+    equal(content(previous),content(current)) &&
+    !run(root,'diff','--name-only',previous.source.mergedSha,current.source.mergedSha,'--',':(literal)'+dir+'mockups/'),
+    'Не подтверждена прежняя редакция.');
+  const input=Object.freeze({id:plan.id,path,base:current.base,head:current.source.headSha,
+    merged:current.source.mergedSha,previous:previous.source.mergedSha,sourceRevision:revision(previous.planText),
+    revision:revision(current.planText),epic,target});
+  const verify=()=>storage.hooks.deliveryTransition(input)===true;
+  check(verify(),'Не подтверждена смена стратегии поставки.');
+  return {input,verify};
 }
 
 export function stageHistory(root, plan, step, dir, source, tip, head, required, approval, project) {
