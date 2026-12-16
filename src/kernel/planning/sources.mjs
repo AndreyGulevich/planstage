@@ -82,18 +82,57 @@ function headings(text) {
   });
 }
 
-function markdown(root,source,d,overlay) {
+// Проверяем тот же документ, который прочитает следующий шаг. Разбор одной
+// вставки не видит поглощённого заголовка или нового дубликата у соседа.
+function validateMarkdownChange(before,after,{nodes,anchor,anchors,proposed,start,end}) {
+  const shift=after.length-before.length;
+  check(before.slice(0,start)===after.slice(0,start)&&before.slice(end)===after.slice(end+shift),'MARKDOWN_RANGE');
+  const next=headings(after);
+  const matches=next.filter(n=>n.title===anchor);
+  check(matches.length===1,'ANCHOR_AMBIGUOUS');
+  const [target]=matches;
+  check(normalize(after.slice(target.body,target.end))===proposed,'MARKDOWN_OPERATION');
+  const previous=nodes.find(n=>n.title===anchor);
+  if(previous) check(target.from===previous.from && target.end===previous.end+shift,'MARKDOWN_RANGE');
+  else check(target.from>=start && target.depth===2,'ANCHOR_MISSING');
+
+  const mapped=new Set(anchors);
+  const counts=rows=>{
+    const totals=new Map();
+    for(const n of rows) totals.set(n.title,(totals.get(n.title)??0)+1);
+    return totals;
+  };
+  const old=counts(nodes),updated=counts(next);
+  const positions=new Map(next.map(n=>[n.from,n]));
+  for(const n of nodes) {
+    if(n.title===anchor) continue;
+    if(old.get(n.title)===1) check((updated.get(n.title)??0)<=1,'ANCHOR_AMBIGUOUS');
+    // Свободные подзаголовки внутри заменяемого тела принадлежат ему.
+    if(n.from>=start && n.from<end && !mapped.has(n.title)) continue;
+    const neighbor=positions.get(n.from+(n.from>=end?shift:0));
+    check(neighbor?.title===n.title&&neighbor.depth===n.depth,'ANCHOR_MISSING');
+    if(mapped.has(n.title)) {
+      check(updated.get(n.title)===1,'ANCHOR_AMBIGUOUS');
+      check(normalize(before.slice(n.body,n.end))===normalize(after.slice(neighbor.body,neighbor.end)),'MARKDOWN_RANGE');
+    }
+  }
+}
+
+function markdown(root,source,d,overlay,anchors=Object.values(source.anchors??{})) {
   const path=source.path,before=overlay?.get(path)??read(root,path),anchor=own(source.anchors,d.rule);
   check(before!==null && filled(anchor) && !/[\r\n]/.test(anchor),'ANCHOR_MISSING');
   check(unique(Object.values(source.anchors)),'ANCHOR_AMBIGUOUS');
-  const matches=headings(before).filter(h=>h.title===anchor);
+  const nodes=headings(before),matches=nodes.filter(h=>h.title===anchor);
+  function patch(after,start,end) {
+    validateMarkdownChange(before,after,{nodes,anchor,anchors,proposed:d.proposed,start,end});
+    return item(path,before,after);
+  }
   if(d.operation==='ADDED' && !matches.length) {
     check(filled(d.proposed)&&normalize(d.proposed)===d.proposed&&!headings(d.proposed).some(n=>n.depth<=2),'MARKDOWN_OPERATION');
     const nl=before.includes('\r\n')?'\r\n':'\n';
     const gap=!before||before.endsWith(nl+nl)?'':before.endsWith(nl)?nl:nl+nl;
     const after=before+gap+'## '+anchor+nl+d.proposed.replaceAll('\n',nl)+nl;
-    check(headings(after).some(n=>n.title===anchor&&n.depth===2),'ANCHOR_MISSING');
-    return {current:null,version:hash(before),patches:[item(path,before,after)],coverage:'unstructured'};
+    return {current:null,version:hash(before),patches:[patch(after,before.length,before.length)],coverage:'unstructured'};
   }
   check(matches.length===1,'ANCHOR_AMBIGUOUS');
   const {body,end,depth}=matches[0];
@@ -103,7 +142,8 @@ function markdown(root,source,d,overlay) {
   check(d.operation==='MODIFIED'&&filled(current)&&filled(d.proposed)&&normalize(d.proposed)===d.proposed&&!headings(d.proposed).some(n=>n.depth<=depth),'MARKDOWN_OPERATION');
   const replacement=d.proposed.replace(/\r?\n/g,before.includes('\r\n')?'\r\n':'\n');
   const start=body+raw.indexOf(raw.trim());
-  return {...result,patches:[item(path,before,before.slice(0,start)+replacement+before.slice(start+raw.trim().length))]};
+  const stop=start+raw.trim().length;
+  return {...result,patches:[patch(before.slice(0,start)+replacement+before.slice(stop),start,stop)]};
 }
 
 const normalize=text=>text.trim().replaceAll('\r\n','\n');
@@ -188,7 +228,7 @@ export async function inspect(root,source,client,d,context) {
   validatePath(root,source);
   switch(source?.type) {
     case 'native': return native(root,source,d,context?.overlay);
-    case 'markdown': return markdown(root,source,d,context?.overlay);
+    case 'markdown': return markdown(root,source,d,context?.overlay,context?.anchors);
     case 'openspec': return openspec(root,source,d);
     case 'external': {
       check(client?.read,'SOURCE_UNAVAILABLE');

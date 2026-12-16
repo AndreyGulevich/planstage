@@ -31,8 +31,10 @@ export function lookupOperation(area,request) {
 
 // И миграция, и обычная запись занимают ключ одним атомарным link.
 // Раздельные журналы шагов остаются совместимы с предыдущей версией.
-export function reserveOperation(area,{project,operationId,kind,fingerprint}) {
-  const row={project,operationId,kind,fingerprint};
+export function reserveOperation(area,{project,operationId,kind,fingerprint},ownerPreview) {
+  // При обрыве до создания журнала шагов этот ключ уже означает,
+  // что расходование согласия могло начаться. Разрешена только сверка.
+  const row={project,operationId,kind,fingerprint,...(ownerPreview&&{ownerPreview})};
   const directory=safe(area,"keys");
   mkdirSync(directory,{recursive:true,mode:0o700});
   const tmp=safe(directory,".pending-"+randomUUID());

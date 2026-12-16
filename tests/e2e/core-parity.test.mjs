@@ -1,7 +1,7 @@
 import test from "node:test";
 import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
-import {mkdtempSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync} from "node:fs";
+import {mkdirSync,mkdtempSync,readFileSync,readdirSync,renameSync,rmSync,statSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {execFileSync,spawnSync} from "node:child_process";
@@ -431,4 +431,46 @@ test("B06. Прежние отпечатки назначений и ревью 
   assert.equal(coreDecision.decisionPolicyDigest(next),coreDecision.decisionPolicyDigest(policy));
   const changed=inspect({...next,storage:{...next.storage,root:"other"}});
   for(const code of ["STALE_ASSIGNMENT","APPROVAL_STALE"]) assert.ok(changed.reasons.some(r=>r.code===code));
+});
+
+test("C06. Редакция формы защищает просмотр и запись в API, CLI и UI",async t=>{
+  const {parity,api,execute}=await fixture(t);
+  await execute({action:"create",...draft,id,goal:"60"});
+  const status=async()=>ready(await api.read({action:"status",id}));
+  const expectedRevision=(await status()).revisions.files;
+  const input={action:"revise",id,expectedRevision,change:{title:"Сеанс",goal:"60"},reason:"Меняю только название"};
+  const {digest,operationId}=ready(await parity("preview",input));
+  await execute({action:"revise",id,change:{goal:"90"},reason});
+  for(const result of [await parity("preview",input),await parity("apply",{...input,digest,operationId})]) {
+    assert.equal(result.reasons[0].code,"STALE_REVISION");
+    assert.equal(result.status,"BLOCKED");
+  }
+  const current=await status();
+  assert.equal(current.plan.goal,"90");
+  const refreshed={...input,expectedRevision:current.revisions.files,change:{title:"Сеанс"}};
+  ready(await parity("preview",refreshed));
+  await execute(refreshed);
+  const saved=(await status()).plan;
+  assert.equal(saved.goal,"90");
+  assert.equal(saved.title,"Сеанс");
+});
+
+for(const code of ["INVALID_HEADER","PLAN_MISSING","DUPLICATE_PLAN"])
+test("C06. Отказ после просмотра без записи и выдачи данных при "+code,async t=>{
+  const {root,parity,api,execute}=await fixture(t);
+  await execute({action:"create",...draft,id});
+  const expectedRevision=ready(await api.read({action:"status",id})).revisions.files;
+  const input={action:"revise",id,expectedRevision,change:{title:"Сеанс"},reason};
+  const {digest,operationId}=ready(await api.preview(input));
+  const file=join(root,"docs/plans/timer.md");
+  if(code==="INVALID_HEADER") writeFileSync(file,"---\ntitle: [\n---\nПосторонние данные");
+  if(code==="PLAN_MISSING") renameSync(file,file+".bak");
+  if(code==="DUPLICATE_PLAN") {
+    mkdirSync(join(root,"docs/plans/timer"));
+    writeFileSync(join(root,"docs/plans/timer/plan.md"),"Посторонние данные");
+  }
+  const rejected=await parity("apply",{...input,digest,operationId});
+  assert.equal(rejected.reasons[0].code,code);
+  assert.equal(rejected.plan,undefined);
+  assert.doesNotMatch(JSON.stringify(rejected),/Посторонние данные/);
 });

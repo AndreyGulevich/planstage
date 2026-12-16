@@ -28,7 +28,7 @@ import {buildBasis,validBasis} from "../kernel/decision/basis.mjs";
 import {deliveryTargets} from "../kernel/decision/delivery.mjs";
 import {candidates,selectLink} from "../kernel/decision/links.mjs";
 import {checkReviews,localApproval,reviewChange} from "../kernel/decision/review.mjs";
-import {resolveCoordination} from "../kernel/decision/authority.mjs";
+import {resolveCoordination,pendingOwner,prepareOwner,ownerProof,consumedOwner} from "../kernel/decision/authority.mjs";
 import {decisionPolicyDigest,acceptanceScope,sameScope,evidenceInputs,outcome,publicApproval,publicEvidence} from "../kernel/decision/common.mjs";
 import {agentContext} from "../kernel/context.mjs";
 import {workspaceTool} from "../kernel/planning/updates.mjs";
@@ -89,6 +89,47 @@ function permission(ctx,input) {
     access.fingerprint=digest([access.fingerprint,workspace.fingerprint]);
   }
   return access;
+}
+
+// Разрешение из observe само по себе не расходует согласие. После
+// неопределённого ответа запрашиваем только исход первоначального вызова.
+function ownerGate({proof,id},options,recheck) {
+  const unknown=()=>failure("OWNER_CONFIRMATION_UNKNOWN","UNKNOWN");
+  return {
+    check(challenge) {
+      const current=ownerProof(proof,challenge,id);
+      if(current.status!=="READY") return current;
+      return typeof options.confirmOwner==="function"&&typeof options.resolveOutcome==="function"?ok:unknown();
+    },
+    async confirm(challenge,reconcile) {
+      let result;
+      if(!reconcile) {
+        try {result=await options.confirmOwner(challenge);}
+        catch { /* Сверка ниже */ }
+        if(result?.status==="BLOCKED") return failure("OWNER_CONFIRMATION");
+      }
+      const confirmed=value=>value?.version===1 && value.status==="READY" && Array.isArray(value.reasons) &&
+        !value.reasons.length && ownerProof(value,challenge,id,true).status==="READY";
+      if(!confirmed(result)) {
+        try {result=await options.resolveOutcome?.(challenge.operationId,"owner");}
+        catch {return unknown();}
+        if(result?.version===1 && result.status==="BLOCKED" && result.id===id &&
+           result.operationId===challenge.operationId && result.preview===challenge.preview &&
+           result.used===false && Array.isArray(result.reasons) &&
+           result.reasons.some(reason=>reason?.code==="OWNER_CONFIRMATION")) return failure("OWNER_CONFIRMATION");
+        if(!confirmed(result)) return unknown();
+      }
+      const current=await recheck(challenge);
+      if(current.status!=="READY") return current;
+      if(!reconcile) {
+        const original=ownerProof(proof,challenge,id);
+        if(original.status!=="READY") return original;
+      }
+      const final=ownerProof(result,challenge,id,true);
+      if(final.status!=="READY") return final;
+      return {...ok,consent:{...challenge,id,expiresAt:result.expiresAt}};
+    }
+  };
 }
 
 function receipt(plan,ctx,input,manifest,decision) {
@@ -729,6 +770,12 @@ export function createPlanStageCore(options) {
         return failure("STALE_POLICY");
       const check=await context(root,options,scope,actor,current,structuredClone(plan));
       if(check.status!=="READY") return check;
+      if(entry.access.ownerDigest) {
+        const owner=prepareOwner(check,actionFor({action,unit}));
+        if(check[pendingOwner]!==entry.access.ownerDigest) return failure("OWNER_CHANGED");
+        const valid=consumedOwner(entry.access.ownerConsent,owner.proof,owner.id);
+        if(valid.status!=="READY") return valid;
+      }
       const access=checkAccess({...check,assignment:true,operation:action,action:actionFor({action,unit})});
       if(access.status!=="READY") return access;
       if(entry.access.providerDigest&&(!check.providerData||digest(providerInputs(check.providerData))!==entry.access.providerDigest))
@@ -770,6 +817,7 @@ export function createPlanStageCore(options) {
   async function change(input,preview,capture,parent,view,readContext) {
     if(!actions.includes(input.action) || ["actor","facts","policy","provider","project"].some(k=>Object.hasOwn(input,k)))
       return failure("INVALID_REQUEST");
+    input=structuredClone(input);
     const config=view?.config??settings(root,options);
     const {project}=config;
     if(!preview && (!input.operationId||!input.digest)) return failure("PREVIEW_REQUIRED");
@@ -815,12 +863,32 @@ export function createPlanStageCore(options) {
         return failure("IDENTITY_CHANGED");
       return ctx;
     }
-    let result=await transact(root,request,async()=>{
+    async function buildChange() {
       const ctx=await resolve();
-      if(ctx.status!=="READY") return ctx;
+      if(ctx.status!=="READY") return {prepared:ctx};
       capture?.(ctx);
-      return input.action==="sync"?sync(ctx,request,options,root):prepare(ctx,request,options,root);
-    },preview,authorizeReplay(actor),parent);
+      const owner=prepareOwner(ctx,actionFor(input));
+      const prepared=await (input.action==="sync"?sync(ctx,request,options,root):prepare(ctx,request,options,root));
+      if(owner && !prepared.status) prepared.access.ownerDigest=ctx[pendingOwner];
+      return {prepared,owner};
+    }
+    async function prepareChange() {
+      const {prepared,owner}=await buildChange();
+      if(!owner || prepared.status) return prepared;
+      const snapshot=digest(prepared);
+      prepared.owner=ownerGate(owner,options,async challenge=>{
+        // При ожидании могли смениться и инициатор, и состав вложенных эффектов.
+        const current=await buildChange();
+        if(current.prepared.status) return current.prepared;
+        if(!current.owner || digest(current.prepared)!==snapshot) return failure("STALE_PREVIEW");
+        if(digest(actor)!==digest(await identity(options,{project,id,action:input.action,operationId})))
+          return failure("IDENTITY_CHANGED");
+        const {proof}=current.owner;
+        return proof===undefined?ok:ownerProof(proof,challenge,owner.id,proof?.used===true);
+      });
+      return prepared;
+    }
+    let result=await transact(root,request,prepareChange,preview,authorizeReplay(actor),parent);
     if(!preview && ["sync","complete"].includes(input.action) && result.reasons?.[0]?.code==="RECOVERY_REQUIRED") {
       const probe={project,actor,operationId,original:request};
       const found=await recover(root,probe,undefined,authorizeReplay(actor));

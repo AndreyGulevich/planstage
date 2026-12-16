@@ -1,3 +1,4 @@
+import { digest, failure } from '../hash.mjs'
 import { current, fresh, own, outcome, text, validTime, hash } from './common.mjs'
 
 const modes = ['none', 'single-owner', 'self', 'planned', 'coordinator']
@@ -25,7 +26,49 @@ function identify(c, identity, { actor, plan, now }, out) {
   return true
 }
 
-function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out) {
+// Символ доступен только на внутреннем пути расчёта эффекта. Поля запроса
+// и наблюдения не дают права отложить проверку до сборки манифеста.
+export const pendingOwner = Symbol('pendingOwner')
+
+export function prepareOwner(ctx, action) {
+  const { actor, plan, policy, unit, facts } = ctx
+  const c = resolveCoordination(policy)
+  if (c.mode !== 'single-owner' || !external.includes(c.identity) || !controlled.includes(action) ||
+      (action === 'write' && plan.status === 'draft' && unit == null) ||
+      actor.kind === 'human' || actor.kind === 'agent' || actor.id !== facts.owner?.id) return
+  const { ownerConfirmation, operationId, preview, ...independent } = facts
+  ctx.facts = independent
+  ctx[pendingOwner] = digest(facts.owner)
+  return { proof: ownerConfirmation, id: facts.owner.id }
+}
+
+// digest — итоговый SHA-256 просмотра, включая аргументы, снимок,
+// изменения файлов, внешние эффекты, реальный корень и срок просмотра.
+export function ownerChallenge({ operationId, digest: preview }) {
+  if (!text(operationId) || !hash(preview)) throw Error('OWNER_CONFIRMATION')
+  return Object.freeze({ operationId, preview })
+}
+
+export function ownerProof(proof, challenge, id, used = false) {
+  const fail = status => failure('OWNER_CONFIRMATION', status, 'Нужно одноразовое подтверждение владельца для этого просмотра')
+  if (proof === null || proof?.revoked || proof?.stale || proof?.replaced || proof?.authorized === false ||
+      proof?.expiresAt != null && !fresh(proof, new Date().toISOString())) return fail('BLOCKED')
+  if (!proof || proof.unavailable || !validTime(proof.expiresAt) || proof.revoked !== false ||
+      proof.authorized !== true) return fail('UNKNOWN')
+  if (proof.id !== id || proof.operationId !== challenge.operationId ||
+      proof.preview !== challenge.preview || proof.used !== used) return fail('BLOCKED')
+  return { version: 1, status: 'READY', reasons: [] }
+}
+
+// Разрешение уже погашено. Срок и известный отзыв по-прежнему
+// ограничивают незавершённые эффекты исходной операции.
+export function consumedOwner(consent, proof, id) {
+  if (!consent || consent.id !== id || !fresh(consent, new Date().toISOString())) return failure('OWNER_CONFIRMATION')
+  return proof === undefined ? { status: 'READY' } : ownerProof(proof, consent, id, proof?.used === true)
+}
+
+function ownerAccess(input, c, identity, out) {
+  const { plan, now, action, actor, unit, facts } = input
   const owner = facts.owner
   if (!current(owner, now, out, 'OWNER_REQUIRED')) return
   if (!text(owner.id)) out.unknown('OWNER_REQUIRED', 'Неизвестен владелец принятой редакции')
@@ -41,11 +84,9 @@ function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out
   const same = actor.id === owner.id && (!actor.principal || actor.principal === owner.id)
   if (same && actor.kind !== 'agent') {
     if ((external.includes(identity) || c.humanOnly) && actor.kind !== 'human') {
-      const proof = facts.ownerConfirmation
-      if (!current(proof, now, out, 'OWNER_CONFIRMATION')) return
-      out.need(proof.authorized === true && proof.id === owner.id && proof.operationId === facts.operationId &&
-        text(proof.operationId) && hash(proof.preview) && proof.preview === facts.preview && proof.used === false,
-      'OWNER_CONFIRMATION', 'Нужно одноразовое подтверждение владельца для этого просмотра')
+      if (input[pendingOwner] !== digest(owner)) {
+        out.unknown('OWNER_CONFIRMATION', 'Нужно одноразовое подтверждение владельца для этого просмотра')
+      }
     }
     return
   }
@@ -104,8 +145,8 @@ export function authority(input, out) {
   return c
 }
 
-export function transferOwnership({ plan, policy = {}, facts = {}, actor, successor, reason, now }) {
-  const input = { plan, policy, facts, actor, action: 'transfer', now }
+export function transferOwnership({ plan, policy = {}, facts = {}, actor, successor, reason, now, ...internal }) {
+  const input = { plan, policy, facts, actor, action: 'transfer', now, [pendingOwner]: internal[pendingOwner] }
   const out = outcome(input)
   const c = authority(input, out)
   const { owner, transfer } = facts

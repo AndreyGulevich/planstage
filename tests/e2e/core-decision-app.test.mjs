@@ -953,3 +953,287 @@ test('C04. Оси, допуск и протокол используют оди�
   assert.equal(published.version, '1.2.0')
   assert.equal(saved.version, published.version)
 })
+
+async function ownerProject(t, sync = false) {
+  const identity = { source: 'github', server: 'demo.example', project: 'demo' }
+  const actor = { ...identity, id: 'alice', authorized: true, kind: 'human' }
+  const client = { actor, calls: 0, lookups: 0, writes: 0, proof: undefined, outcome: undefined }
+  const options = { project: identity.project, actor,
+    ...(sync === 'external' ? { sources: { main: { type: 'external', write: true } }, requirementClients: { main: {
+      read: () => ({ current: delta.base, version: 1 }),
+      apply: () => { client.writes++; throw Error('lost') },
+      lookup: () => { client.resuming = true; return { status: 'absent' } }
+    } } } : sync && { sources: { main: { type: 'native', path: 'rules.yaml' } } }),
+    policy: { ...(sync && { requirements: { manual: true } }), coordination: { mode: 'single-owner', identity: identity.source, server: identity.server,
+      humanOnly: true, delegation: 'none' } },
+    observe() {
+      client.observe?.()
+      if (client.calls) client.afterConfirmation?.()
+      return { owner: client.owner, ownerConfirmation: client.proof,
+        operationId: client.proof?.operationId, preview: client.proof?.preview }
+    },
+    async confirmOwner(challenge) {
+      client.calls++
+      assert.deepEqual(challenge, client.challenge)
+      if (client.denied && client.disconnect) throw Error('lost')
+      if (client.denied) return { version: 1, status: 'BLOCKED', reasons: [] }
+      client.outcome = { version: 1, status: 'READY', reasons: [], ...client.proof, used: true }
+      client.proof = { ...client.proof, used: true }
+      client.duringConfirmation?.()
+      if (client.disconnect) throw Error('lost')
+      return client.outcome
+    },
+    async resolveOutcome(id, phase) {
+      client.lookups++
+      assert.equal(id, client.challenge.operationId)
+      assert.equal(phase, 'owner')
+      return client.lookup
+    } }
+  const { root, api, run } = project(t, options)
+  const rule = text => ({ id: 'R', area: 'session', text, scenarios: [{ id: 'open', when: 'Open', then: 'Wait' }] })
+  const delta = { id: 'D', source: 'main', area: 'session', rule: 'R', operation: 'MODIFIED', base: rule('Old'),
+    proposed: rule('New'), units: ['T'], checks: ['C'], reason: 'Delay', sync: 'manual' }
+  if (sync) writeFileSync(join(root, 'rules.yaml'), JSON.stringify({ rules: [delta.base] }))
+  const { plan } = await run('create', { ...create, tasks: [...create.tasks, { id: 'B', title: 'Второй сигнал' }],
+    ...(sync && { requirements: [delta], checks: [{ id: 'C', type: 'manual', required: false }] }) })
+  client.owner = { ...identity, id: actor.id, revision: coreDecision.decisionRevision(plan), generation: 1 }
+  delete actor.kind
+  const path = join(root, sync ? 'rules.yaml' : 'docs/plans/timer.md')
+  const bytes = () => readFileSync(path, 'utf8')
+  const approve = challenge => {
+    client.challenge = challenge
+    client.proof = { ...challenge, id: actor.id, authorized: true, used: false, revoked: false,
+      expiresAt: new Date(Date.now() + 60000).toISOString() }
+  }
+  return { api, client, approve, root, sources: options.sources, bytes, restart: () => createPlanStageCore({ ...options, root }) }
+}
+
+test('C05. Подтверждена другая операция, прежний ответ не разрешает begin и finish', async t => {
+  const { api, client, approve, bytes } = await ownerProject(t)
+  const before = bytes()
+  approve({ operationId: 'old', preview: 'a'.repeat(64) })
+  const begin = await api.preview(request('begin', { unit: 'T', operationId: 'new-start' }))
+  const finish = await api.preview(request('finish', { unit: 'T', operationId: 'new-end' }))
+  assert.notEqual(begin.status, 'READY')
+  assert.notEqual(finish.status, 'READY')
+  assert.equal(bytes(), before)
+  assert.equal(client.calls, 0)
+  client.actor.kind = 'human'
+  const allowed = ready(await api.preview(request('begin', { unit: 'T' })))
+  ready(await api.apply(request('begin', { unit: 'T', operationId: allowed.operationId, digest: allowed.digest })))
+  assert.equal(client.calls, 0)
+})
+
+test('C05. Просмотр без расходования, смена параметров, точный повтор после перезапуска', async t => {
+  const { api, client, approve, bytes, restart } = await ownerProject(t)
+  const before = bytes()
+  const input = request('begin', { unit: 'T', operationId: 'one' })
+  const view = await api.preview(input)
+  assert.equal(view.status, 'UNKNOWN')
+  assert.equal(view.ownerChallenge.operationId, input.operationId)
+  assert.match(view.ownerChallenge.preview, /^[0-9a-f]{64}$/)
+  assert.notEqual(view.decision?.status, 'READY')
+  approve(view.ownerChallenge)
+  assert.equal(ready(await api.preview(input)).digest, view.digest)
+  for (const patch of [{ unit: 'B' }, { action: 'finish' }, { operationId: 'two' }, { reason: 'другое' }]) {
+    assert.notEqual((await api.preview({ ...input, ...patch })).status, 'READY')
+    assert.notEqual((await api.apply({ ...input, ...patch, digest: view.digest })).status, 'READY')
+  }
+  assert.equal(client.calls, 0)
+  assert.equal(bytes(), before)
+  const accepted = { ...input, digest: view.digest }
+  const first = ready(await api.apply(accepted))
+  assert.notEqual(bytes(), before)
+  assert.deepEqual(await restart().apply(accepted), first)
+  assert.equal(client.calls, 1)
+  assert.equal(client.lookups, 0)
+})
+
+test('C05. Потеря ответа, сверка исхода и единственное расходование', async t => {
+  const { api, client, approve, restart, bytes } = await ownerProject(t)
+  const before = bytes()
+  const input = request('finish', { unit: 'T', operationId: 'one' })
+  const view = await api.preview(input)
+  assert.ok(view.ownerChallenge)
+  approve(view.ownerChallenge)
+  client.disconnect = true
+  const accepted = { ...input, digest: view.digest }
+  assert.equal((await api.apply(accepted)).status, 'UNKNOWN')
+  assert.equal(client.lookups, 1)
+  for (const patch of [{ operationId: 'other' }, { preview: 'b'.repeat(64) }, { used: false }, { version: 2 }]) {
+    client.lookup = { ...client.outcome, ...patch }
+    assert.equal((await restart().apply(accepted)).status, 'UNKNOWN')
+  }
+  assert.equal(bytes(), before)
+  client.lookup = client.outcome
+  const resumed = ready(await restart().apply(accepted))
+  assert.equal(resumed.plan.units[0].progress, 'done')
+  assert.deepEqual(await restart().apply(accepted), resumed)
+  assert.equal(client.calls, 1)
+})
+
+test('C05. Срок, отзыв и смена владельца во время подтверждения', async t => {
+  const { api, client, approve, bytes } = await ownerProject(t)
+  const before = bytes()
+  const input = request('finish', { unit: 'T', operationId: 'one' })
+  const view = await api.preview(input)
+  assert.ok(view.ownerChallenge)
+  const accepted = { ...input, digest: view.digest }
+  for (const patch of [{ revoked: true }, { revoked: undefined }, { authorized: false }, { used: true },
+    { expiresAt: undefined }, { expiresAt: '2021-01-01T00:00:00Z' }]) {
+    approve(view.ownerChallenge)
+    Object.assign(client.proof, patch)
+    assert.notEqual((await api.apply(accepted)).status, 'READY')
+  }
+  assert.equal(client.calls, 0)
+  approve(view.ownerChallenge)
+  client.duringConfirmation = () => { client.owner.ownershipGeneration = 2 }
+  assert.notEqual((await api.apply(accepted)).status, 'READY')
+  assert.equal(client.calls, 1)
+  assert.equal(bytes(), before)
+})
+
+test('C05. Инициатор изменился во время расходования согласия', async t => {
+  const { api, client, approve, bytes } = await ownerProject(t)
+  const before = bytes()
+  const input = request('begin', { unit: 'T', operationId: 'owner-change' })
+  const view = await api.preview(input)
+  approve(view.ownerChallenge)
+  client.duringConfirmation = () => { client.actor.kind = 'agent' }
+  assert.notEqual((await api.apply({ ...input, digest: view.digest })).status, 'READY')
+  assert.equal(bytes(), before)
+})
+
+test('C05. Условное согласие покрывает точный внешний эффект синхронизации', async t => {
+  const { api, client, approve, bytes, restart } = await ownerProject(t, true)
+  const input = request('sync', { delta: 'D', operationId: 'sync-one' })
+  const view = await api.preview(input)
+  assert.ok(view.ownerChallenge, JSON.stringify(view))
+  approve(view.ownerChallenge)
+  const accepted = { ...input, digest: view.digest }
+  const result = ready(await api.apply(accepted))
+  assert.match(bytes(), /New/)
+  assert.deepEqual(await restart().apply(accepted), result)
+  assert.equal(client.calls, 1)
+})
+
+test('C05. Новая цель вложенной записи не входит в подтверждённый просмотр', async t => {
+  const { api, root, client, sources, approve, bytes } = await ownerProject(t, true)
+  const before = bytes()
+  const extra = join(root, 'extra.yaml')
+  writeFileSync(extra, before)
+  const input = request('sync', { delta: 'D', operationId: 'sync-change' })
+  const view = await api.preview(input)
+  approve(view.ownerChallenge)
+  client.duringConfirmation = () => { sources.main.path = 'extra.yaml' }
+  assert.notEqual((await api.apply({ ...input, digest: view.digest })).status, 'READY')
+  assert.equal(client.calls, 1)
+  assert.equal(bytes(), before)
+  assert.equal(readFileSync(extra, 'utf8'), before)
+})
+
+test('C05. Условный отказ клиента сохраняется для точного повтора', async t => {
+  const { api, client, approve, restart, bytes } = await ownerProject(t)
+  const before = bytes()
+  const input = request('begin', { unit: 'T', operationId: 'conditional-denial' })
+  const view = await api.preview(input)
+  approve(view.ownerChallenge)
+  client.denied = true
+  const accepted = { ...input, digest: view.digest }
+  const first = await api.apply(accepted)
+  assert.equal(first.status, 'BLOCKED')
+  assert.deepEqual(await restart().apply(accepted), first)
+  assert.equal(client.lookups, 0)
+  assert.equal(client.calls, 1)
+  assert.equal(bytes(), before)
+})
+
+for (const variant of ['agent', 'revoked', 'expired', 'changed']) {
+  test('C05. Последний опрос перед записью sync — ' + variant, async t => {
+    const { api, client, approve, bytes } = await ownerProject(t, true)
+    const before = bytes()
+    const input = request('sync', { delta: 'D', operationId: 'sync-late' })
+    const view = await api.preview(input)
+    approve(view.ownerChallenge)
+    let observations = 0
+    client.afterConfirmation = () => {
+      // Повторная подготовка и отдельный допуск sync. Затем проверка шага,
+      // его права и последнее чтение состояния перед записью.
+      if (++observations !== 5) return
+      if (variant === 'agent') client.actor.kind = 'agent'
+      if (variant === 'revoked') client.proof.revoked = true
+      if (variant === 'expired') client.proof.expiresAt = '2021-01-01T00:00:00Z'
+      if (variant === 'changed') client.proof.preview = 'a'.repeat(64)
+    }
+    const result = await api.apply({ ...input, digest: view.digest })
+    assert.ok(observations >= 5)
+    assert.equal(bytes(), before, result.status + ' ' + JSON.stringify(result.reasons))
+    assert.equal(result.status, 'BLOCKED')
+    assert.equal(client.calls, 1)
+  })
+}
+
+for (const resume of [false, true]) {
+  test('C05. Отзыв перед вызовом внешнего клиента sync, восстановление ' + resume, async t => {
+    const { api, client, approve, restart } = await ownerProject(t, 'external')
+    const input = request('sync', { delta: 'D', operationId: 'sync-external' })
+    const view = await api.preview(input)
+    assert.ok(view.ownerChallenge, JSON.stringify(view))
+    approve(view.ownerChallenge)
+    const accepted = { ...input, digest: view.digest }
+    if (resume) {
+      assert.equal((await api.apply(accepted)).status, 'UNKNOWN')
+      assert.equal(client.writes, 1)
+    }
+    let observations = 0
+    client.afterConfirmation = () => {
+      if (resume && !client.resuming) return
+      if (++observations === (resume ? 3 : 5)) client.proof.revoked = true
+    }
+    const result = await restart().apply(accepted)
+    assert.equal(client.proof.revoked, true)
+    assert.equal(client.writes, resume ? 1 : 0)
+    assert.equal(result.status, 'BLOCKED')
+    assert.equal(client.calls, 1)
+  })
+}
+
+test('C05. Потеря отказа, недостоверная и окончательная сверка', async t => {
+  const { api, client, approve, restart, bytes } = await ownerProject(t)
+  const before = bytes()
+  const input = request('begin', { unit: 'T', operationId: 'lost-denial' })
+  const view = await api.preview(input)
+  approve(view.ownerChallenge)
+  client.denied = client.disconnect = true
+  const refusal = { version: 1, status: 'BLOCKED', reasons: [{ code: 'OWNER_CONFIRMATION' }],
+    ...client.proof, used: false, revoked: true }
+  const accepted = { ...input, digest: view.digest }
+  for (const patch of [{ id: 'bob' }, { operationId: 'other' }, { preview: 'b'.repeat(64) }, { version: 2 },
+    { used: true }, { reasons: [] }, { status: 'UNKNOWN' }]) {
+    client.lookup = { ...refusal, ...patch }
+    assert.equal((await restart().apply(accepted)).status, 'UNKNOWN')
+  }
+  client.lookup = refusal
+  const first = await restart().apply(accepted)
+  assert.equal(first.status, 'BLOCKED')
+  client.lookup = undefined
+  assert.deepEqual(await restart().apply(accepted), first)
+  assert.equal(client.lookups, 8)
+  assert.equal(client.calls, 1)
+  assert.equal(bytes(), before)
+})
+
+test('C05. Установленный человек сменился агентом при последнем опросе sync', async t => {
+  const { api, client, bytes } = await ownerProject(t, true)
+  const before = bytes()
+  client.actor.kind = 'human'
+  const input = request('sync', { delta: 'D', operationId: 'sync-human' })
+  const view = ready(await api.preview(input))
+  let observations = 0
+  client.observe = () => { if (++observations === 5) client.actor.kind = 'agent' }
+  const result = await api.apply({ ...input, digest: view.digest })
+  assert.ok(observations >= 5)
+  assert.equal(bytes(), before)
+  assert.equal(result.status, 'BLOCKED')
+  assert.equal(client.calls, 0)
+})

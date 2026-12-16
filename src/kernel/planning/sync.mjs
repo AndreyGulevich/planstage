@@ -1,6 +1,7 @@
 import {digest,failure} from '../hash.mjs';
 import {load} from '../document.mjs';
 import {context,identity,isLocalOwner,resultCurrent,settings} from '../project.mjs';
+import {pendingOwner,prepareOwner,consumedOwner} from '../decision/authority.mjs';
 import {decide,deliveryDecision} from '../decision/index.mjs';
 import {acceptanceScope,acceptanceUnit} from '../decision/common.mjs';
 import {acceptanceOutcome} from '../decision/acceptance.mjs';
@@ -12,7 +13,7 @@ import {attachWorkspace,rootIdentity} from './workspace.mjs';
 
 const unknown=()=>failure('OUTCOME_UNKNOWN','UNKNOWN');
 
-async function syncGrant(ctx,delta,options) {
+async function syncGrant(ctx,delta,options,consent) {
   const {plan,policy,actor,operationId}=ctx;
   const event=ctx.planning.sync.find(row=>row.id===delta.id);
   const subject=acceptanceScope(plan,event.scope);
@@ -28,7 +29,11 @@ async function syncGrant(ctx,delta,options) {
     for(const key of ['read','readAssignment']) if(own(facts.permissions,key)!==undefined&&facts.permissions[key]!==true)
       return failure('PERMISSION_DENIED',facts.permissions[key]===false?'BLOCKED':'UNKNOWN');
     if(digest(await identity(options,scope))!==digest(actor)) return failure('IDENTITY_CHANGED');
-    return decide({...scope,facts});
+    if(consent) {
+      const current=consumedOwner(consent,facts.ownerConfirmation,facts.owner?.id);
+      if(current.status!=='READY') return current;
+    }
+    return decide({...scope,facts,[pendingOwner]:ctx[pendingOwner]});
   } catch {return failure('SYNC_GRANT_UNAVAILABLE','UNKNOWN');}
 }
 
@@ -117,7 +122,8 @@ export async function prepareSync(ctx,input,options,root) {
       source:digest(source),sourceRevision,patches,event:allowed.event,synchronized:view.synchronized});
   }
   const access={action:input.action,delta:input.delta,plan,policyDigest:digest(policy),workspace:ctx.workspace?.fingerprint,
-    config:ctx.config.raw,files:ctx.source.revisions.files,checks:ctx.checkView.digest,syncSteps:steps,root:rootIdentity(root)};
+    config:ctx.config.raw,files:ctx.source.revisions.files,checks:ctx.checkView.digest,syncSteps:steps,root:rootIdentity(root),
+    ...(ctx[pendingOwner]&&{ownerDigest:ctx[pendingOwner]})};
   const entry={project:plan.project,operationId:input.operationId,access};
   return {status:'READY',access,steps,...(steps.length&&syncExecution(root,options,actor,entry,false))};
 }
@@ -125,6 +131,7 @@ export async function prepareSync(ctx,input,options,root) {
 function syncExecution(root,options,actor,entry,resume) {
   const {operationId,project,access}=entry;
   const {action,plan,syncSteps}=access;
+  let consent=access.ownerConsent;
   const scope={action,project,id:plan.id,operationId,delta:access.delta};
   const guard=()=>{
     if(rootIdentity(root)!==access.root) throw Error('ROOT_CHANGED');
@@ -135,6 +142,14 @@ function syncExecution(root,options,actor,entry,resume) {
     const fresh=await context(root,options,scope,actor,config);
     if(fresh.status!=='READY') return fresh;
     await attachWorkspace(fresh,options,scope);
+    // Наблюдатель мог сменить и ранее установленного человека.
+    if(digest(await identity(options,scope))!==digest(actor)) return failure('IDENTITY_CHANGED');
+    if(access.ownerDigest) {
+      const owner=prepareOwner(fresh,action);
+      if(fresh[pendingOwner]!==access.ownerDigest) return failure('OWNER_CHANGED');
+      const valid=consumedOwner(consent,owner.proof,owner.id);
+      if(valid.status!=='READY') return valid;
+    }
     if(fresh.workspace && fresh.workspace.status!=='READY') return fresh.workspace;
     if(fresh.source.revisions.files!==access.files) return failure('STALE_REVISION');
     if(digest(fresh.plan)!==digest(plan)||fresh.checkView.digest!==access.checks ||
@@ -162,7 +177,7 @@ function syncExecution(root,options,actor,entry,resume) {
     if(resume&&external&&!step.synchronized&&prior?.status!=='absent'&&!confirmed(prior,step.operationId,digest(request))) return unknown();
     const initial=await checkStep(step,delta);
     if(initial.status!=='READY') return initial;
-    const grant=await syncGrant(initial,delta,options);
+    const grant=await syncGrant(initial,delta,options,consent);
     if(grant.status!=='READY') return grant;
     // Проверка права ждёт наблюдателя. За это время могли измениться
     // работа, свидетельство реализации, публикация или исходное правило.
@@ -187,7 +202,8 @@ function syncExecution(root,options,actor,entry,resume) {
   // сверки. Следующие шаги читают результат предыдущих, восстановление
   // заново проверяет каждый шаг и ищет исход внешнего вызова.
   let first;
-  async function validateEffect() {
+  async function validateEffect({ownerConsent}) {
+    consent=ownerConsent;
     first=await prepareStep(syncSteps[0]);
     return first.status==='READY'?decision():first;
   }

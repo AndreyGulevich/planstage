@@ -163,3 +163,85 @@ test("Ревью. Путь вложения в угловых скобках у�
   assert.ok(asset.sha256);
   await execute(input);
 });
+
+test("Адресат ссылки входит в замысел и сохраняется при записи и смене раскладки",async t=>{
+  const {root,execute,get,put}=fixture(t);
+  await execute({...sample,layout:"directory",documents:{design:"### Схема\nОписание"}});
+  const main="docs/plans/demo/plan.md";
+  const text="См. [tasks](tasks.md) и [схему](design.md#схема)\n\n```md\n[x](tasks.md)\n### Схема\n```";
+  const original="\uFEFF"+get(main).replace("Таймер",text).replaceAll("\n","\r\n");
+  put(main,original);
+  const tasks=load(root,"demo").revisions;
+  put(main,original.replace("tasks.md","design.md"));
+  const design=load(root,"demo").revisions;
+  assert.notEqual(tasks.intent,design.intent);
+  put(main,original);
+  await execute({action:"begin",unit:"A"});
+  for(const layout of [null,"file","directory"]) {
+    if(layout) await execute({action:"layout",layout});
+    const plan=load(root,"demo");
+    assert.equal(plan.revisions.intent,tasks.intent);
+    const goal=get(plan.main);
+    assert.ok(goal.startsWith("\uFEFF"));
+    assert.match(goal,/\[x\]\(tasks.md\)\r\n/);
+    if(layout==="file") {
+      assert.match(goal,/\[tasks\]\([^)]*#задачи\)/);
+      assert.match(goal,/\[схему\]\(#схема\)/);
+    } else {
+      assert.match(goal,/\[tasks\]\(tasks\.md\)/);
+      assert.match(goal,/\[схему\]\(design\.md#схема\)/);
+    }
+  }
+});
+
+test("Настроенные пути частей сохраняют адресата, неоднозначный перенос блокируется",async t=>{
+  const {root,execute,get,put,api}=fixture(t);
+  await execute({...sample,layout:"directory",parts:{units:"details/todo.md","doc.design":"specs/theme.md"},
+    documents:{design:"### Текст\nОписание"}});
+  const main="docs/plans/demo/plan.md",doc="docs/plans/demo/specs/theme.md";
+  put(doc,get(doc).replace("Описание","[задачи](../details/todo.md)"));
+  put(main,get(main).replace("Таймер","[описание](specs/theme.md#текст)"));
+  const before=load(root,"demo").revisions.intent;
+  await execute({action:"layout",layout:"file"});
+  await execute({action:"layout",layout:"directory"});
+  assert.equal(load(root,"demo").revisions.intent,before);
+  assert.match(get(doc),/\(\.\.\/details\/todo\.md\)/);
+  assert.match(get(main),/\(specs\/theme\.md#текст\)/);
+  put(main,get(main)+"\n### Текст\nПримечание\n");
+  const original=load(root,"demo").files;
+  const preview=await api.preview({action:"layout",id:"demo",layout:"file"});
+  assert.equal(preview.status,"BLOCKED");
+  assert.deepEqual(load(root,"demo").files,original);
+});
+
+test("Карта частей разрешает произвольный якорь вместе с ролью",async()=>{
+  const {linkTarget}=await import("../../dist/kernel/layout.mjs");
+  const entries=[["goal","demo/plan.md"],["units","demo/tasks.md"],["doc.design","demo/specs/design.md"]];
+  assert.deepEqual(linkTarget(entries,"demo/plan.md","specs/design.md#overview"),{role:"doc.design",anchor:"overview"});
+  assert.deepEqual(linkTarget(entries,"demo/specs/design.md","../tasks.md"),{role:"units"});
+  assert.equal(linkTarget(entries,"demo/plan.md","../other.md"),undefined);
+});
+
+test("Отсутствующий заголовок части исключает слияние, обычная запись не меняет адрес",async t=>{
+  const {root,execute,get,put,api}=fixture(t);
+  await execute({...sample,layout:"directory"});
+  const main="docs/plans/demo/plan.md",tasks="docs/plans/demo/tasks.md";
+  put(tasks,get(tasks).replace("## Задачи","Мои задачи"));
+  put(main,get(main).replace("Таймер","[работа](tasks.md)"));
+  await execute({action:"begin",unit:"A"});
+  assert.match(get(main),/\[работа\]\(tasks\.md\)/);
+  const old=load(root,"demo").files;
+  assert.equal((await api.preview({action:"layout",id:"demo",layout:"file"})).status,"BLOCKED");
+  assert.deepEqual(load(root,"demo").files,old);
+});
+
+test("Объединение частей проверяет якорь на полном Markdown после переноса",async t=>{
+  const {root,execute,get,put,api}=fixture(t);
+  await execute({...sample,layout:"directory",documents:{design:"Описание"}});
+  const main="docs/plans/demo/plan.md";
+  put(main,get(main).replace("Таймер","[дизайн](design.md)\n\n```"));
+  const old=load(root,"demo").files;
+  const preview=await api.preview({action:"layout",id:"demo",layout:"file"});
+  assert.equal(preview.status,"BLOCKED");
+  assert.deepEqual(load(root,"demo").files,old);
+});

@@ -172,9 +172,11 @@ export function render(plan,source) {
   const {bodies,header}=sections(plan);
   const {main,entries}=paths(plan,Object.keys(bodies));
   const single=canonicalPath(plan.id);
-  const anchors=layoutAnchors(entries,bodies,source);
+  const compact=entries.map(([key])=>[key,single]);
+  const moving=source && digest(source.entries)!==digest(entries);
+  const anchors=(plan.layout==="directory"||moving)&&layoutAnchors(entries,bodies,source);
   if(plan.layout==="directory") for(const [role,path] of entries)
-    if(role!=="doc.legacy") bodies[role]=rebase(bodies[role],single,path,entries,[single],anchors);
+    if(role!=="doc.legacy") bodies[role]=rebase(bodies[role],single,path,compact,entries,anchors);
   const eol=source?.eol??"\n";
   const prefix=(source?.bom??"")+"---"+eol+normalized(headerText(header,source),eol)+eol+"---"+eol;
   const out={[main]:prefix};
@@ -186,7 +188,7 @@ export function render(plan,source) {
       out[target]??=source.files[old]?.startsWith("\uFEFF")?"\uFEFF":"";
       for(const f of fragments) {
         if(!f.key) {
-          out[target]+=old===target?f.text:rebase(f.text,old,target,entries,Object.keys(source.files),anchors);
+          out[target]+=moving?rebase(f.text,old,target,source.entries,entries,anchors):f.text;
           continue;
         }
         if(remaining.get(f.key)!==target) continue;
@@ -265,8 +267,9 @@ function loadDocument(root,id,known,readPath=path=>read(root,path)) {
   if(plan.layout==="directory") {
     const single=canonicalPath(id);
     const compact=entries.map(([key])=>[key,single]);
+    const anchors=layoutAnchors(entries,Object.fromEntries(found),{fragments,main});
     for(const [key,path] of entries) if(key!=="doc.legacy")
-      found.set(key,rebase(found.get(key),path,single,compact,Object.keys(files)));
+      found.set(key,rebase(found.get(key),path,single,entries,compact,anchors,true));
   }
   plan.goal=found.get("goal");
   for(const [key,meta] of Object.entries(plan.documents)) {
@@ -282,7 +285,7 @@ function loadDocument(root,id,known,readPath=path=>read(root,path)) {
     u.progress=line[1]===" "?(u.progress??"pending"):"done";
   }
   validatePlan(plan);
-  return {plan,files,fragments,main,bom,eol,rawHeader,revisions:revisions(plan,files)};
+  return {plan,files,fragments,entries,main,bom,eol,rawHeader,revisions:revisions(plan,files)};
 }
 
 export function catalog(root,cache=new Map(),project=value=>value) {
