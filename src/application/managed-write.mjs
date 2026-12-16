@@ -4,7 +4,7 @@ import { readHeader, readSelector } from "../core/diagnostics.js";
 import { marker } from "../markdown/render.js";
 import { blocked, conflict, hash, opId, pending, success, unknown } from "./enroll.mjs";
 import { checkOwner } from "./owner.mjs";
-import { recheck } from "./check-evidence.js";
+import { recheck, reviewValid } from "./check-evidence.js";
 import { checkInputs, finish, inputState, planningRefusal, registered, replay } from "./recover.mjs";
 export { recover } from "./recover.mjs";
 
@@ -124,8 +124,10 @@ async function start(env, lock, kind, input, prepare, guards) {
     // Во время условной записи источники могли измениться. Снять резерв
     // можно лишь при неизменных исходных файлах и отсутствии журнала.
     if (op.checks || op.ownership) {
-      let current=op.checks ? await recheck(env,op.checks) : success({});
+      const reviewGuards=[];
+      let current=op.checks ? await recheck(env,op.checks,reviewGuards) : success({});
       if (op.ownership && current.status==="READY") current=await checkOwner(env,op.ownership);
+      if (current.status==="READY" && !reviewValid(reviewGuards)) current=blocked("CHECK_DENIED");
       if (current.status==="READY") {
         try { beforeWrite(); }
         catch { current=unknown("INPUT_CHANGED"); }

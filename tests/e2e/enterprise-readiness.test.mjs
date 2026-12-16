@@ -569,7 +569,10 @@ async function switchDelivery(t,edit=text=>text) {
   change(updated.replace('!1 '+first,'!2 '+merged));
   facts.reviewers={2:10};
   const ready=hook=>createPlanStage({root,provider,hooks:hook?{deliveryTransition:hook}:{}}).readiness(id,{stage,base:'origin/epic'});
-  return {ready,facts,provider,first,merged,updated};
+  const api=createPlanStage({root,provider,hooks:{deliveryTransition:()=>facts.allowed!==false}});
+  const start=operationId=>api.write(id,{stage,operationId,revision:api.locate(id).revision,
+    section:'17',input:api.model(id).plan.sections.stages.replace('Pending','In progress')});
+  return {ready,facts,provider,first,merged,updated,api,id,stage,root,start};
 }
 
 test('Перенос в Epic сохраняет проверенное ревью только для разрешённой пары редакций',async t=>{
@@ -620,6 +623,57 @@ test('Перенос в Epic учитывает отзыв при проверк
     true,true,result.deliveryReview),Blocked);
   assert.equal(allowed,false);
 });
+
+test('Перенос в Epic позволяет записать статус после допуска и учитывает отзыв ревью',async t=>{
+  const {api,id,stage,facts,start}=await switchDelivery(t);
+  assert.equal((await api.readiness(id,{stage})).readiness,'READY');
+  const before=api.locate(id).revision;
+  facts.revoked=1;
+  assert.equal((await start('revoked')).status,'BLOCKED');
+  assert.equal(api.locate(id).revision,before);
+  facts.revoked=undefined;
+  const written=await start('start');
+  assert.equal(written.status,'READY',JSON.stringify(written));
+  assert.equal(api.model(id).plan.stages[0].status,'In progress');
+});
+
+test('Перенос в Epic сохраняет проверку истории при блокировке плана',async t=>{
+  const {api,id,stage,facts}=await switchDelivery(t);
+  assert.equal((await api.readiness(id,{stage})).readiness,'READY');
+  const revision=api.locate(id).revision;
+  const block=()=>api.transition(id,'block',{revision,reason:'Стоп'});
+  facts.revoked=1;
+  assert.equal((await block()).status,'BLOCKED');
+  assert.equal(api.locate(id).revision,revision);
+  facts.revoked=undefined;
+  const result=await block();
+  assert.equal(result.status,'READY',JSON.stringify(result));
+});
+
+for (const revoke of ['ревью','разрешения']) {
+  test('Перенос в Epic отменяет запись после открытия операции при отзыве '+revoke,async t=>{
+    const {api,id,root,facts,start}=await switchDelivery(t);
+    const before=api.locate(id).revision;
+    const {project}=readBinding(root);
+    const opened=()=>localSnapshot(root,project).state.open.late;
+    if (revoke==='ревью') {
+      facts.onGet=url=>{
+        if (url==='/merge_requests/1/approvals' && opened()) facts.revoked=1;
+      };
+    } else {
+      facts.user=()=>{
+        if (opened()) facts.allowed=false;
+        return 10;
+      };
+    }
+    const result=await start('late');
+    assert.equal(result.status,'BLOCKED',JSON.stringify(result));
+    if (revoke==='ревью') assert.equal(facts.revoked,1);
+    else assert.equal(facts.allowed,false);
+    assert.equal(api.locate(id).revision,before);
+    assert.equal(opened(),undefined);
+  });
+}
 
 test('Перенос в Epic не разрешает менять содержание шага',async t=>{
   const {ready}=await switchDelivery(t,text=>text.replaceAll('Остановка','Завершение'));

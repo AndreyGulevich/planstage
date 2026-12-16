@@ -79,7 +79,7 @@ export async function reviewBasis(env,input,doc,plan,snapshot,publish=false) {
   catch (error) { return error instanceof Blocked ? blocked("CHECK_MISMATCH") : unknown("CHECK_UNAVAILABLE"); }
   // У перехода состояния нет выбранного этапа. Сверяем обе цели так же,
   // как при допуске к этапу, включая передачу уже после исходного MR.
-  if (plan.composition.ownership && !publish) {
+  if (plan.composition.ownership && !publish && !(plan.strategy.epic && env.storage.hooks?.deliveryTransition)) {
     const remote=checks[0]?.remote;
     if (!remote?.capture) return unknown("PLAN_APPROVAL_REQUIRED");
     try {
