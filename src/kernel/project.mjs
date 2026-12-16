@@ -5,9 +5,10 @@ import {digest,intentOf,failure} from "./hash.mjs";
 import {privateKey,localArea,recover,completedAt} from "./store.mjs";
 import {migrationStateAt} from "./legacy/journal.mjs";
 import {planningStatus,createRequirements} from "./planning/index.mjs";
-import {checkCoverage,checkSnapshot,checkInputs,analyze,verificationScope} from "./checks.mjs";
+import {checkCoverage,checkSnapshot,checkInputs,analyze,analysisCurrent,verificationScope} from "./checks.mjs";
 import {rootIdentity} from "./planning/workspace.mjs";
 import {policyIdentity,requestScope,acceptanceUnit,own} from "./decision/common.mjs";
+import {decide} from "./decision/decide.mjs";
 import {localHistory} from "./decision/review.mjs";
 import {resolveCoordination} from "./decision/authority.mjs";
 import {creates,newPlan} from "./lifecycle.mjs";
@@ -184,7 +185,7 @@ export function resultInputs(checks,view) {
     for(const path of paths) for(const dep of own(checks.analysis?.dependencies,path)??[]) paths.add(dep);
     for(const path of [...paths].sort()) {
       // Для заявленной области работ отсутствие файла — наблюдаемый факт.
-      // Обязательный файл CHECK должен существовать (checkInputs).
+      // Для CHECK требуется файл или подтверждённое Git удаление (checkInputs).
       let key;
       try {key=fingerprint(root,path)??digest({absent:read(root,path)===null});}
       catch {key=null;}
@@ -198,9 +199,17 @@ export function resultInputs(checks,view) {
   return {complete:view.status==="READY",files,checks:selected};
 }
 
-export function resultCurrent(ctx) {
-  return digest(ctx.facts.resultInputs)===digest(resultInputs(ctx.checks,ctx.checkView.view));
+export function resultStatus(ctx) {
+  if(!analysisCurrent(ctx.checks.root,ctx.checks.analysis) ||
+    digest(ctx.facts.resultInputs)!==digest(resultInputs(ctx.checks,ctx.checkView.view))) return failure("RESULT_CHANGED");
+  // После ожидания и чтения файлов повторно применяем правила к тому же
+  // снимку. Только решение знает область и действующие условия приёмки.
+  if(ctx.action==="accept"||ctx.action==="complete")
+    return decide({...ctx,now:new Date().toISOString()});
+  return ok;
 }
+
+export const resultCurrent=ctx=>resultStatus(ctx).status==="READY";
 
 export async function context(root,options,input,actor,config,recoveryPlan,readSource) {
   const {project,migration}=config;

@@ -1,4 +1,4 @@
-import { descendants, outcome, own, text, validTime } from './common.mjs'
+import { descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
 import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
 
 export { deliveryTargets }
@@ -6,14 +6,32 @@ export { deliveryTargets }
 const strategies = ['plan', 'stage', 'group', 'incremental', 'manual']
 const remote = ['gitlab', 'github', 'external']
 
+// Задача поставляется в составе ближайшего обязательного этапа или плана.
+// Зависимость группы распространяется на все её действующие результаты.
+function deliveryScopes(items) {
+  const index = new Map(items.map(item => [item.id, item]))
+  const scopes = new Map(items.map(item => [item.id, new Set()]))
+  for (const item of items) {
+    if (item.kind === 'group') continue
+    const lineage = new Set()
+    let stage
+    for (let row = item; row && !lineage.has(row); row = index.get(row.parent)) {
+      lineage.add(row)
+      if (row.kind === 'stage' && row.required !== false) stage ??= row.id
+    }
+    for (const row of lineage) scopes.get(row.id).add(stage ?? 'plan')
+  }
+  return scopes
+}
+
 export function coverage(input, rule, out) {
   const { plan, unit } = input
-  const leaves = plan.units.filter(u => u.kind !== 'group' && !u.retired && u.required !== false && !plan.units.some(c => c.parent === u.id))
-  const stages = plan.units.filter(u => u.kind === 'stage' && !u.retired && u.required !== false)
-  if (!leaves.length || plan.units.some(u => u.kind === 'group' && !u.retired && u.required !== false &&
-      !leaves.some(leaf => descendants(plan, u.id).includes(leaf)))) out.block('GROUP_EMPTY', 'Нет обязательного результата')
-  const ids = stages.map(u => u.id)
-  if (!ids.length || leaves.some(leaf => !stages.some(s => descendants(plan, s.id).includes(leaf)))) ids.push('plan')
+  const { required, emptyGroups } = requiredWork(plan)
+  const items = descendants(plan)
+  const scopes = deliveryScopes(items)
+  if (!required.length || emptyGroups.length) out.block('GROUP_EMPTY', 'Нет обязательного результата')
+  const ids = items.filter(u => u.kind === 'stage' && u.required !== false).map(u => u.id)
+  if (!ids.length || required.some(leaf => scopes.get(leaf.id).has('plan'))) ids.push('plan')
   let groups
   if (rule.strategy === 'group') {
     groups = rule.groups
@@ -25,11 +43,14 @@ export function coverage(input, rule, out) {
     }
   } else if (['plan', 'incremental'].includes(rule.strategy)) groups = [ids]
   else groups = ids.map(id => [id])
-  for (const group of groups) {
-    for (const item of stages.filter(s => group.includes(s.id))) {
-      if (item.dependsOn?.some(dep => group.includes(dep.id ?? dep) &&
-          ['delivered', 'merged'].includes(dep.condition ?? input.policy.execution?.dependency))) {
+  const byStage = new Map(groups.flatMap(group => group.map(id => [id, group])))
+  for (const item of items) {
+    for (const dep of item.dependsOn ?? []) {
+      if (!['delivered', 'merged'].includes(dep.condition ?? input.policy.execution?.dependency)) continue
+      const target = scopes.get(dep.id ?? dep)
+      if (target && [...scopes.get(item.id)].some(id => byStage.get(id)?.some(stage => target.has(stage)))) {
         out.block('DELIVERY_CYCLE', 'Предварительное слияние внутри общей поставки невозможно', item.id)
+        break
       }
     }
   }

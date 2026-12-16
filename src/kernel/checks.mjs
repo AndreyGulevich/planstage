@@ -1,9 +1,11 @@
 import {execFileSync} from "node:child_process";
-import {posix} from "node:path";
+import {createRequire} from "node:module";
+import {readdirSync} from "node:fs";
+import {relative,resolve,sep,isAbsolute} from "node:path";
 import {read,fingerprint} from "../storage/transactions.mjs";
-import {pathParts} from "../config/roots.mjs";
-import {scopeIds,own,text,hash} from "./decision/common.mjs";
-import {digest,failure} from "./hash.mjs";
+import {pathParts,safe} from "../config/roots.mjs";
+import {scopeIds,own,text,hash,sameScope,fresh} from "./decision/common.mjs";
+import {digest,failure,sha256} from "./hash.mjs";
 
 export const checkTypes=Object.freeze(["unit","integration","e2e","lint","typecheck","build","contract",
   "documentation","visual","performance","security","accessibility","manual","agent","external","custom"]);
@@ -13,37 +15,140 @@ const witnesses=new Set(["manual","agent","external","custom"]);
 const modes=["focused","affected","stage","full","final"];
 const ok=()=>({version:1,status:"READY",reasons:[]});
 
+const validTtl=ttl=>ttl===undefined || Number.isSafeInteger(ttl)&&ttl>=0;
+
 function matches(glob,path) {
   const pattern=glob.split("**").map(chunk=>chunk.split("*").map(piece=>
     piece.replace(/[.*+?^$|(){}[\]\\]/g,"\\$&")).join("[^/]*")).join(".*");
   return new RegExp("^"+pattern+"$").test(path);
 }
 
-function gitPaths(root,base) {
+function gitChanges(root,base) {
   if(typeof base!=="string" || !/^[a-z0-9][a-z0-9/_.-]*$/i.test(base)) throw Error("GIT_BASE");
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith("GIT_")));
   const git=(...args)=>execFileSync("git",args,{cwd:root,env,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).split("\0").filter(Boolean);
-  return [...git("diff","--name-only","--no-renames","-z",base,"--"),
-    ...git("diff","--cached","--name-only","--no-renames","-z",base,"--"),
-    ...git("ls-files","--others","--exclude-standard","-z","--")];
+  // Разрешаем изменяемый HEAD один раз для дерева и индекса.
+  const revision=git("rev-parse","--verify",base+"^{object}")[0].trim();
+  const diff=git("diff","--relative","--name-status","--no-renames","-z",revision,"--");
+  const paths=[],deleted=[];
+  for(let i=0;i<diff.length;i+=2) {
+    const path=diff[i+1];
+    paths.push(path);
+    if(diff[i]==="D" && read(root,path)===null) deleted.push(path);
+  }
+  return {git,revision,paths,deleted};
 }
 
-async function imports(root,files) {
-  const ts=await import("typescript");
-  const result={};
-  for(const name of files) {
-    const source=read(root,name);
-    if(source===null) throw Error("SOURCE_MISSING");
-    result[name]=[];
-    for(const item of ts.preProcessFile(source,true,true).importedFiles) {
-      if(!item.fileName.startsWith(".")) continue;
-      const base=posix.join(posix.dirname(name),item.fileName).replace(/\.[mc]?js$/,"");
-      const target=["",".ts",".tsx",".mts",".js","/index.ts"].map(ext=>base+ext).find(file=>files.includes(file));
-      if(!target) throw Error("UNRESOLVED_IMPORT");
-      result[name].push(target);
+function gitPaths(root,base) {
+  const {git,revision,paths,deleted}=gitChanges(root,base);
+  return {paths:paths.concat(git("diff","--relative","--cached","--name-only","--no-renames","-z",revision,"--"),
+    git("ls-files","--others","--exclude-standard","-z","--")),revision,deleted};
+}
+
+// preProcessFile пропускает import(name) и require(name). Без точного
+// имени не можем подтвердить полноту обратных зависимостей.
+function moduleNames(ts,tree,info) {
+  const names=new Set(info.importedFiles.map(item=>item.fileName));
+  function visit(node) {
+    if(ts.isCallExpression(node)) {
+      const callee=node.expression;
+      const load=callee.kind===ts.SyntaxKind.ImportKeyword ||
+        ts.isIdentifier(callee)&&callee.text==="require" ||
+        ts.isPropertyAccessExpression(callee)&&["module.require","require.resolve"].includes(callee.getText(tree));
+      if(load) {
+        const [name]=node.arguments;
+        if(!name||!ts.isStringLiteralLike(name)) throw Error("UNRESOLVED_IMPORT");
+        names.add(name.text);
+      }
     }
+    ts.forEachChild(node,visit);
   }
-  return result;
+  visit(tree);
+  return names;
+}
+
+function sourceEntries(root,path,extensions) {
+  const entries=readdirSync(path==="."?root:safe(root,path),{withFileTypes:true});
+  return {
+    files:entries.filter(e=>(e.isFile()||e.isSymbolicLink()) &&
+      (!extensions||extensions.some(ext=>e.name.endsWith(ext)))).map(e=>e.name).sort(),
+    directories:entries.filter(e=>e.isDirectory()||e.isSymbolicLink()).map(e=>e.name).sort()
+  };
+}
+
+const require=createRequire(import.meta.url);
+function typescriptProject(root) {
+  const ts=require("typescript");
+  const directory=resolve(root);
+  const local=file=>{
+    const name=relative(directory,file);
+    if(!name||name===".."||name.startsWith(".."+sep)||isAbsolute(name)) return;
+    return name.split(sep).join("/");
+  };
+  // TypeScript ищет package.json и за границей проекта. Читаем только через
+  // защищённый корень, фиксируя в том числе отсутствие конфигурации.
+  const inputs=new Map();
+  const load=file=>{
+    const path=local(file);
+    if(!path) return;
+    const source=read(root,path);
+    inputs.set(path,source===null?null:sha256(source));
+    return source??undefined;
+  };
+  const host={
+    useCaseSensitiveFileNames:true,
+    // Охват include определяется проектом, а не переданной выборкой.
+    readDirectory:(path,extensions,excludes,includes,depth)=>ts.matchFiles(path,extensions,excludes,includes,
+      true,directory,depth,dir=>{
+        const path=resolve(dir)===directory?".":local(dir);
+        return sourceEntries(root,path,extensions);
+      },dir=>dir),
+    readFile:load,
+    fileExists(file) {
+      const path=local(file);
+      if(!path) return false;
+      const key=fingerprint(root,path);
+      inputs.set(path,key);
+      return key!==null;
+    }
+  };
+  const config=resolve(directory,"tsconfig.json");
+  let options={},included=[];
+  if(host.fileExists(config)) {
+    const parsed=ts.readConfigFile(config,load);
+    if(parsed.error) throw Error("INVALID_CONFIG");
+    const settings=ts.parseJsonConfigFileContent(parsed.config,host,directory,{},config);
+    if(settings.errors.length || settings.projectReferences?.length) throw Error("INCOMPLETE_CONFIG");
+    included=settings.fileNames.map(local).sort();
+    options=settings.options;
+  }
+  return {ts,local,directory,inputs,load,host,options,included};
+}
+
+function imports(root,files) {
+  if(!Array.isArray(files)||!files.length) throw Error("SOURCE_MISSING");
+  const {ts,local,directory,inputs,load,host,options,included}=typescriptProject(root);
+  if(!included.every(file=>files.includes(file))) throw Error("INCOMPLETE_CONFIG");
+  const dependencies=Object.create(null);
+  for(const name of files) {
+    pathParts(name);
+    const file=resolve(directory,name);
+    const source=load(file);
+    if(source===undefined) throw Error("SOURCE_MISSING");
+    const tree=ts.createSourceFile(file,source,ts.ScriptTarget.Latest);
+    if(tree.parseDiagnostics.length) throw Error("INVALID_SOURCE");
+    const info=ts.preProcessFile(source,true,true);
+    if(info.typeReferenceDirectives.length) throw Error("UNRESOLVED_REFERENCE");
+    const targets=info.referencedFiles.map(item=>local(resolve(file,"..",item.fileName)));
+    for(const name of moduleNames(ts,tree,info)) {
+      const {resolvedModule}=ts.resolveModuleName(name,file,options,host);
+      if(!resolvedModule) throw Error("UNRESOLVED_IMPORT");
+      targets.push(local(resolvedModule.resolvedFileName));
+    }
+    if(!targets.every(target=>files.includes(target))) throw Error("UNRESOLVED_IMPORT");
+    dependencies[name]=targets;
+  }
+  return {dependencies,inputs:[...inputs],included,version:ts.version};
 }
 
 export async function analyze(input) {
@@ -62,11 +167,18 @@ export async function analyze(input) {
   if(usesPaths&&!Array.isArray(input.paths)&&!analyzers.includes("git")) unknown.push("paths");
   const maps=[];
   const externalInputs=[];
+  let typescript,git;
   for(const name of analyzers) {
     try {
-      if(name==="git") for(const path of gitPaths(root,input.base)) paths.add(path);
-      else if(name==="typescript") maps.push(await imports(root,input.files));
-      else if(name==="dependencies") {
+      if(name==="git") {
+        const changes=gitPaths(root,input.base);
+        git={base:input.base,revision:changes.revision,deleted:changes.deleted,paths:digest(changes.paths)};
+        for(const path of changes.paths) paths.add(path);
+      } else if(name==="typescript") {
+        const {dependencies,...settings}=imports(root,input.files);
+        typescript=settings;
+        maps.push(dependencies);
+      } else if(name==="dependencies") {
         if(!input.dependencies) throw Error();
         maps.push(input.dependencies);
       } else if(name==="external") {
@@ -109,7 +221,7 @@ export async function analyze(input) {
       enumerable:true,configurable:true});
   }
   const {root:ignored,external,...settings}=input;
-  const snapshot={paths:[...paths].sort(),checks:[...checks].sort(),details,dependencies,
+  const snapshot={paths:[...paths].sort(),checks:[...checks].sort(),details,dependencies,...(typescript&&{typescript}),...(git&&{git}),
     settingsDigest:digest({settings,externalInputs}),unknown:[...new Set(unknown)]};
   return {...snapshot,complete:!unknown.length,inputDigest:digest(snapshot)};
 }
@@ -145,7 +257,7 @@ export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit
   const ids=bounded?scopeIds(plan,focus):null;
   for(const [list,explicit] of [[checks,true],[rules,false]]) for(const row of list) {
     if(!checkTypes.includes(row?.type)||!text(row.id)||row.unit!=null&&plan&&!plan.units.some(u=>u.id===row.unit)||
-      row.required!=null&&typeof row.required!=="boolean" ||
+      row.required!=null&&typeof row.required!=="boolean" || !validTtl(row.ttl) ||
       ["files","resources","scenarios"].some(k=>row[k]!=null&&(!Array.isArray(row[k])||!row[k].every(text))))
       return failure("INVALID_CHECK");
     const required=policy==="strict" || row.required===true || (explicit && row.required!==false) ||
@@ -158,6 +270,7 @@ export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit
     if(prev) {
       for(const field of ["resources","scenarios"]) combined[field]=[...new Set([...(prev[field]??[]),...(row[field]??[])])];
       combined.fresh=Boolean(prev.fresh||row.fresh);
+      if(prev.ttl!==undefined) combined.ttl=Math.min(prev.ttl,row.ttl??Infinity);
     }
     rows.set(row.id,combined);
   }
@@ -188,6 +301,22 @@ function verified(check,report) {
   const {scenarios=[]}=report;
   return Array.isArray(scenarios) && scenarios.every(text) && (check.scenarios??[]).every(id=>scenarios.includes(id));
 }
+// Проверяем локальные основания выбора даже при пустом наборе CHECK.
+// Перечитываем файлы и состав каталогов без повторного вызова адаптеров.
+export function analysisCurrent(root,analysis) {
+  try {
+    const {typescript,git}=analysis??{};
+    for(const [path,key] of typescript?.inputs??[]) if(fingerprint(root,path)!==key) return false;
+    if(typescript && digest(typescriptProject(root).included)!==digest(typescript.included)) return false;
+    if(git) {
+      const current=gitPaths(root,git.base);
+      if(git.revision!==current.revision||digest(git.deleted)!==digest(current.deleted)||
+        git.paths!==digest(current.paths)) return false;
+    }
+    return true;
+  } catch {return false;}
+}
+
 export function checkInputs(input,check) {
   const runner=own(input.runners,check.id);
   const area=scopeIds(input.plan,check.unit);
@@ -199,12 +328,17 @@ export function checkInputs(input,check) {
   if(!files.length&&!text(runner?.noFilesReason)) missing.push("files");
   if(!text(runner?.version)) missing.push("runner.version");
   if(input.exactBuild&&!text(input.inputs?.build)) missing.push("build");
-  if(input.analysis?.complete===false) missing.push("analysis");
+  if(input.analysis?.complete===false||!analysisCurrent(input.root,input.analysis)) missing.push("analysis");
+  const git=input.analysis?.git;
   for(const path of files) {
-    let value;
-    try {value=fingerprint(input.root,path);} catch {value=null;}
-    if(!value) missing.push(path);
-    else sources.push([path,value]);
+    try {
+      const value=fingerprint(input.root,path);
+      if(Array.isArray(git?.deleted)&&git.deleted.includes(path)) {
+        if(value===null && read(input.root,path)===null) sources.push([path,{absent:true,revision:git.revision}]);
+        else missing.push(path);
+      } else if(value) sources.push([path,value]);
+      else missing.push(path);
+    } catch {missing.push(path);}
   }
   if(missing.length) return {complete:false,files,missing};
   return {complete:true,files,missing,digest:digest({check,version:runner.version,environment:runner.environment,
@@ -214,8 +348,9 @@ export function checkInputs(input,check) {
 const provenance=(check,input)=>checkInputs(input,check).digest??null;
 
 function reusable(record,key,runner,check) {
+  const age=Date.now()-record?.at;
   return key && record && record.key===key && !record.revoked && !runner.revoked && Number.isSafeInteger(record.at) &&
-    Date.now()>=record.at && Date.now()-record.at<Math.min(runner.ttl??Infinity,check.ttl??Infinity) &&
+    validTtl(runner.ttl) && age>=0 && age<Math.min(runner.ttl??Infinity,check.ttl??Infinity) &&
     record.integrity===digest([key,record.report,record.at]);
 }
 
@@ -266,12 +401,48 @@ export async function runChecks(input) {
     reasons:failures.map(r=>({code:r.code??"CHECK_FAILED",message:r.id}))};
 }
 
-export function verifyImplementation(findings) {
-  const areas=["completeness","correctness","architecture","scenarios","regressions","scope","documentation"];
-  const missing=areas.filter(area=>!findings.some(f=>f.area===area && f.reason &&
-    (f.status==="NOT_APPLICABLE" || (f.status==="VERIFIED" && f.source))));
-  const defects=findings.filter(f=>f.status==="FAILED");
-  return {...(defects.length?failure("IMPLEMENTATION_FAILED"):missing.length?failure("NOT_VERIFIED","UNKNOWN"):ok()),
+const areas=["completeness","correctness","architecture","scenarios","regressions","scope","documentation"];
+const behavioral=new Set(["correctness","scenarios","regressions"]);
+const behaviorSources=new Set(["test","manual","ci","agent","external"]);
+const structureSources=new Set([...behaviorSources,"schema","review"]);
+
+function supports(f,expected) {
+  if(!areas.includes(f?.area) || !sameScope(f.subject,expected?.subject) ||
+    !text(f.subject.id) || !["plan","task","stage","group","requirement"].includes(f.subject.kind) ||
+    !hash(f.revision) || f.revision!==expected.revision || !hash(f.result) || f.result!==expected.result ||
+    f.authorized!==true || f.revoked!==false || f.stale || f.unavailable || f.superseded ||
+    f.expiresAt!=null && !fresh(f,expected.now) || f.source==="agent" && f.reportVerified!==true ||
+    ![f.location,f.reason,f.recommendation].every(text) || !Array.isArray(f.gaps) || f.gaps.length ||
+    !["info","low","medium","high","critical"].includes(f.severity)) return false;
+  const behavior=f.kind==="behavior" && behaviorSources.has(f.source);
+  const structure=f.kind==="structure" && structureSources.has(f.source);
+  if(!behavior&&!structure || behavioral.has(f.area)&&!behavior) return false;
+  if(f.status==="NOT_APPLICABLE") return !behavioral.has(f.area);
+  return f.status==="VERIFIED" && text(f.observed);
+}
+
+/**
+ * @param {object[]} findings
+ * @param {{subject: import("./types.js").CoreAcceptanceSubject, revision:string,
+ *   result:string, now?:string, required?:{requirement:string, behavior:"absent"|"preserved", scenario:string, checks:string[]}[]}} [expected]
+ * @returns {import("./types.js").CoreResult & {missing:string[], defects:object[], findings:object[]}}
+ */
+export function verifyImplementation(findings,expected) {
+  if(!Array.isArray(findings)) findings=[];
+  const verified=findings.filter(f=>supports(f,expected));
+  const missing=areas.filter(area=>!verified.some(f=>f.area===area));
+  const required=expected?.required??[];
+  if(!Array.isArray(required)) missing.push("requirements");
+  else for(const row of required) {
+    const matches=verified.filter(f=>f.requirement===row?.requirement && f.scenario===row?.scenario);
+    if(!text(row?.requirement)||!text(row.scenario)||!["absent","preserved"].includes(row.behavior) ||
+      !Array.isArray(row.checks)||!row.checks.every(text)||!matches.length ||
+      !matches.every(f=>f.area==="scenarios" && f.status==="VERIFIED" &&
+        f.behavior===row.behavior && row.checks.includes(f.check))) missing.push(row?.requirement??"requirements");
+  }
+  const defects=findings.filter(f=>f?.status==="FAILED");
+  const incomplete=missing.length || verified.length!==findings.length;
+  return {...(defects.length?failure("IMPLEMENTATION_FAILED"):incomplete?failure("NOT_VERIFIED","UNKNOWN"):ok()),
     missing,defects,findings};
 }
 
@@ -281,13 +452,14 @@ export function checkSnapshot(input) {
     const runner=input.runners?.[row.id];
     return {id:row.id,required:row.required,key:runner?provenance(row,input):null};
   });
-  return {view,keys,digest:digest({mode:view.mode,focus:view.focus,status:view.status,keys})};
+  return {view,keys,digest:digest({mode:view.mode,focus:view.focus,status:view.status,keys,analysis:input.analysis?.inputDigest})};
 }
 
 export function checkCoverage(input,results) {
   const {view,keys}=checkSnapshot(input);
   if(view.status!=="READY") return view;
   const passed=[],reasons=[];
+  let validUntil=Infinity;
   for(const {id,key,required} of keys) {
     const record=results?.find(r=>r.id===id);
     const runner=own(input.runners,id);
@@ -296,7 +468,10 @@ export function checkCoverage(input,results) {
       if(required) reasons.push({status:"UNKNOWN",code:"CHECK_NOT_CURRENT",message:id,target:id});
     } else if(record.status!=="READY"||!verified(check,record.report)) {
       if(required) reasons.push({status:"BLOCKED",code:"CHECK_FAILED",message:id,target:id});
-    } else passed.push(id);
+    } else {
+      passed.push(id);
+      if(required) validUntil=Math.min(validUntil,record.at+Math.min(runner.ttl??Infinity,check.ttl??Infinity));
+    }
   }
-  return {...ok(),passed,reasons,status:reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":reasons.length?"UNKNOWN":"READY"};
+  return {...ok(),passed,reasons,...(Number.isFinite(validUntil)&&{validUntil}),status:reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":reasons.length?"UNKNOWN":"READY"};
 }

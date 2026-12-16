@@ -103,6 +103,8 @@ function validateMarkdownChange(before,after,{nodes,anchor,anchors,proposed,star
     return totals;
   };
   const old=counts(nodes),updated=counts(next);
+  for(const title of mapped) if(title!==anchor)
+    check(old.get(title)===updated.get(title),'ANCHOR_CHANGED');
   const positions=new Map(next.map(n=>[n.from,n]));
   for(const n of nodes) {
     if(n.title===anchor) continue;

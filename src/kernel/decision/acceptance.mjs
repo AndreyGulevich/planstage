@@ -1,3 +1,4 @@
+import { scenarios } from '../planning/sources.mjs'
 import { deltaRevision } from '../planning/preparation.mjs'
 import { reservation } from './reservation.mjs'
 import { resolveCoordination } from './authority.mjs'
@@ -28,6 +29,25 @@ function exception(input, out, condition) {
   if (valid) out.used.exceptions.push(valid)
   if (valid) out.warn('EXCEPTION', 'Разрешено исключение для условия', condition)
   return Boolean(valid)
+}
+
+function requiredBehavior({ plan, relevant }, scope) {
+  const required = []
+  for (const delta of plan.requirements) {
+    const removal = delta.operation === 'REMOVED'
+    if (!removal && delta.operation !== 'RENAMED') continue
+    if (scope.kind === 'requirement' ? scope.id !== delta.id :
+      relevant && !delta.units.some(id => relevant.has(id))) continue
+    let ids
+    try {
+      ids = typeof delta.base === 'string' ? scenarios(delta.base) : delta.base?.scenarios?.map(s => s.id)
+    } catch { /* Нет гарантии полного перечня сценариев. */ }
+    for (const scenario of ids?.length ? ids : [undefined]) required.push({
+      requirement: delta.id, scenario, behavior: removal ? 'absent' : 'preserved',
+      checks: removal ? [delta.absenceCheck] : delta.checks
+    })
+  }
+  return required
 }
 
 function requirements(input, out, approval) {
@@ -61,9 +81,17 @@ function requirements(input, out, approval) {
     checks.reasons.length && checks.reasons.every(r => r.status === 'BLOCKED' && r.code === 'CHECK_FAILED' &&
       checks.required.includes(r.target) && exception(input, out, r.target))
   if (checks.status !== 'READY' && !deferred) out.merge(checks)
-  if (checks.required.length) required.add('checks')
+  if (checks.required.length) {
+    required.add('checks')
+    if (coverage?.validUntil != null && !(Date.parse(input.now) < coverage.validUntil))
+      out.unknown('CHECK_NOT_CURRENT', 'Истёк срок проверки')
+  }
   if (input.policy.checks?.verifyImplementation) {
-    const verification = verifyImplementation(facts.verification?.findings ?? [])
+    const scope = input.acceptanceScope ?? acceptanceScope(plan, unit ?? 'plan')
+    const verification = verifyImplementation(facts.verification?.findings, {
+      subject: scope, revision: out.revision, result: resultRevision(input, scope), now: input.now,
+      required: requiredBehavior(input, scope)
+    })
     if (verification.status !== 'READY') out.merge({ reasons: verification.reasons.map(r => ({ ...r, status: verification.status })) })
     required.add('verification')
   }

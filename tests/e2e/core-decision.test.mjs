@@ -565,7 +565,14 @@ test('R05. Все семь областей сверки обязательны 
   const policy = { checks: { verifyImplementation: true } }
   const findings = ['completeness', 'correctness', 'architecture', 'scenarios', 'regressions', 'scope', 'documentation']
     .map(area => ({ area, reason: 'checked', source: 'review', status: 'VERIFIED' }))
-  const evaluate = () => api.decide(closing(policy, { verification: { status: 'READY', findings } }))
+  const result = 'a'.repeat(64)
+  const evaluate = () => api.decide(closing(policy, { result, verification: { status: 'READY', findings } }))
+  expect(evaluate(), 'UNKNOWN')
+  for (const row of findings) Object.assign(row, {
+    source: 'test', kind: 'behavior', subject: { kind: 'plan', id: finished.id },
+    revision: api.decisionRevision(finished), result, authorized: true, revoked: false,
+    location: 'test.js:7', observed: 'Событие принято', severity: 'info', gaps: [], recommendation: 'Сохранить тест'
+  })
   expect(evaluate(), 'READY')
   findings.pop()
   expect(evaluate(), 'UNKNOWN')
@@ -763,4 +770,110 @@ test('C05. Наблюдатель не может сам выбрать ID и о
   expect(api.decide(request), 'UNKNOWN', 'OWNER_CONFIRMATION')
   expect(api.decide({ ...request, actor: { ...request.actor, kind: 'human' } }), 'READY')
   expect(api.decide({ ...request, actor: { ...request.actor, kind: 'agent' } }), 'BLOCKED', 'NOT_OWNER')
+})
+
+test('C08. Снятые задачи не скрывают результаты и не меняют порядок этапов', async () => {
+  const { resultObligations } = await import('../../dist/kernel/decision/obligations.mjs')
+  const units = [task('S', { kind: 'stage' }), task('A', { parent: 'S', retired: true, required: false }),
+    task('T', { progress: 'done' })]
+  const ctx = { ...closing({}), plan: { ...plan, units } }
+  const required = resultObligations(ctx).results.map(r => r.id)
+  assert.deepEqual(required.sort(), ['S', 'T'])
+  expect(api.decide(ctx), 'BLOCKED', 'IMPLEMENTATION_PENDING')
+  const start = { ...base, unit: 'T', plan: { ...plan, units: [...units.slice(0, 2), task('T')] } }
+  const sequential = { execution: { order: 'sequential' } }
+  expect(api.decide({ ...start, policy: sequential }), 'BLOCKED', 'ORDER')
+  expect(api.decide({ ...start, policy: { execution: { order: 'parallel' } } }), 'READY')
+  units[0].progress = 'done'
+  expect(api.decide({ ...start, policy: sequential }), 'READY')
+  expect(api.decide(ctx), 'READY')
+  units[0].kind = 'group'
+  expect(api.decide(ctx), 'BLOCKED', 'GROUP_EMPTY')
+  assert.deepEqual(resultObligations(ctx).results.map(r => r.id), ['T'])
+})
+
+test('C08. Положительный факт слияния не разрешает общую поставку зависимых результатов', () => {
+  const units = [...shipped.units, task('a', { parent: 'A', progress: 'done' }),
+    task('G', { parent: 'B', kind: 'group' }), task('b', { parent: 'G', progress: 'done' })]
+  const evaluate = (dependency, groups, execution) => {
+    const policy = { delivery: { strategy: 'group', provider: 'git', target: 'main', groups }, execution }
+    const plan = { ...shipped, units: units.map(u => u.id === 'b' ? { ...u, dependsOn: [dependency] } : u) }
+    const revision = api.decisionRevision(plan)
+    const deliveries = groups.map((group, i) => shipment(policy, { units: group, id: 'm' + i, revision }))
+    const facts = { dependencies: { [dependency.id ?? dependency]: { merged: true, delivered: true } } }
+    return api.decide({ ...dispatch(policy, deliveries, facts), plan })
+  }
+  for (const [dep, execution] of [[{ id: 'A', condition: 'merged' }], ['a', { dependency: 'delivered' }]]) {
+    expect(evaluate(dep, [['A', 'B']], execution), 'BLOCKED', 'DELIVERY_CYCLE')
+    expect(evaluate(dep, [['A'], ['B']], execution), 'READY')
+  }
+  expect(evaluate('a', [['A', 'B']]), 'READY')
+})
+
+test('C08. Поставка этапа после снятия последнего ребёнка сохраняет покрытие', () => {
+  const policy = { delivery: { strategy: 'stage', provider: 'git', target: 'main' } }
+  const plan = { ...shipped, units: [shipped.units[0], task('a', { parent: 'A', required: false, retired: true })] }
+  const proof = shipment(policy, { units: ['A'], revision: api.decisionRevision(plan) })
+  expect(api.decide({ ...dispatch(policy, [proof]), plan }), 'READY')
+})
+
+test('C08. Файловый резерв включает только действующих потомков при условной записи', () => {
+  const units = [task('S', { kind: 'stage', paths: ['a.js'] }),
+    task('G', { kind: 'group', parent: 'S', paths: ['docs'] }),
+    task('A', { parent: 'G', paths: ['src/./b.js', 'a.js'] }),
+    task('old', { parent: 'S', paths: ['c.js'], retired: true, required: false }),
+    task('B', { paths: ['src'] }), task('C', { paths: ['c.js'] })]
+  const input = { ...claim, plan: { ...plan, units }, unit: 'S' }
+  const first = api.registerAssignment(input)
+  expect(first, 'READY')
+  const other = { ...input, unit: 'B', actor: { ...actor, id: 'bob' }, operationId: 'take-2',
+    expectedVersion: 1, facts: { registry: first.registry } }
+  expect(api.registerAssignment(other), 'BLOCKED', 'PATH_BUSY')
+  const prior = { ...first.registry, entries: [{ ...first.registry.entries[0], paths: ['a.js'] }] }
+  expect(api.registerAssignment({ ...other, facts: { registry: prior } }), 'BLOCKED', 'PATH_BUSY')
+  assert.deepEqual(first.registry.entries[0].paths, ['a.js', 'docs', 'src/b.js'])
+  assert.equal(first.registry.entries.length, 1)
+  expect(api.registerAssignment({ ...other, unit: 'C' }), 'READY')
+})
+
+test('C08. Область родителя не заменяет неизвестную область обязательного потомка', () => {
+  const units = [task('S', { kind: 'stage', paths: ['a.js'] }), task('A', { parent: 'S' })]
+  const input = { ...claim, plan: { ...plan, units }, unit: 'S' }
+  expect(api.registerAssignment(input), 'UNKNOWN', 'PATHS_UNKNOWN')
+  const entry = { project: plan.project, plan: plan.id, generation: plan.generation, unit: 'S', actor: actor.id,
+    workspace: actor.workspace, paths: ['a.js'], revision: api.decisionRevision(input.plan),
+    policyDigest: api.decisionPolicyDigest(input.policy) }
+  const facts = { registry: { version: 1, entries: [entry] } }
+  expect(api.decide({ ...input, action: 'implement', facts }), 'UNKNOWN', 'PATHS_UNKNOWN')
+  delete units[0].paths
+  units[1].paths = ['b.js']
+  expect(api.registerAssignment(input), 'READY')
+})
+
+test('C08. После снятия A необязательная O не определяет область S и порядок T', () => {
+  const units = [task('S', { kind: 'stage' }), task('A', { parent: 'S', retired: true, required: false }),
+    task('O', { parent: 'S', required: false, paths: ['o.js'] }), task('T')]
+  const plan = { ...shipped, units }
+  expect(api.registerAssignment({ ...claim, unit: 'S', plan }), 'UNKNOWN', 'PATHS_UNKNOWN')
+  const start = { ...base, unit: 'T', plan, policy: { execution: { order: 'sequential' } } }
+  expect(api.decide(start), 'BLOCKED', 'ORDER')
+  units[0].progress = 'done'
+  expect(api.decide(start), 'READY')
+  const policy = { delivery: { strategy: 'stage', provider: 'git', target: 'main' } }
+  plan.units = units.slice(0, 3)
+  const proof = shipment(policy, { units: ['S'], revision: api.decisionRevision(plan) })
+  expect(api.decide({ ...dispatch(policy, [proof]), plan }), 'READY')
+})
+
+test('C08. Sequential пропускает снятого соседа даже без признака required', () => {
+  const units = [task('A', { retired: true }), task('T')]
+  expect(api.decide({ ...base, plan: { ...plan, units }, unit: 'T', policy: { execution: { order: 'sequential' } } }), 'READY')
+})
+
+test('C08. Активация черновика со связью на снятого родителя или зависимость запрещена', async () => {
+  const { advance } = await import('../../dist/kernel/lifecycle.mjs')
+  for (const link of [{ parent: 'S' }, { dependsOn: ['S'] }]) {
+    const units = [task('S', { kind: 'stage', retired: true, required: false }), task('T', link)]
+    expect(advance({ ...plan, status: 'draft', units }, { action: 'activate' }, actor, {}), 'BLOCKED', 'UNIT_RETIRED')
+  }
 })

@@ -33,7 +33,7 @@ import {decisionPolicyDigest,acceptanceScope,sameScope,evidenceInputs,outcome,pu
 import {agentContext} from "../kernel/context.mjs";
 import {workspaceTool} from "../kernel/planning/updates.mjs";
 import {runChecks,checkTypes} from "../kernel/checks.mjs";
-import {settings,projectPreferences,preparePreferences,context,resultCurrent,identity,observations,singleObserver,configPath,seal,receiptPath,isLocalOwner} from "../kernel/project.mjs";
+import {settings,projectPreferences,preparePreferences,context,resultStatus,identity,observations,singleObserver,configPath,seal,receiptPath,isLocalOwner} from "../kernel/project.mjs";
 import {creates,actionFor,advance,actions} from "../kernel/lifecycle.mjs";
 
 const ok={version:1,status:"READY",reasons:[]};
@@ -77,7 +77,7 @@ function permission(ctx,input) {
   }
   if(plan.units.find(u=>u.id===unit)?.retired && action!=="release") return failure("UNIT_RETIRED");
   let access=action==="sync"?syncEligibility(ctx,plan.requirements.find(d=>d.id===input.delta),action):
-    decide({...ctx,action:actionFor(input),unit,subject:input.subject});
+    decide({...ctx,now:new Date().toISOString(),action:actionFor(input),unit,subject:input.subject});
   if(["create","activate"].includes(action)) {
     const approval=outcome({...ctx,action,unit});
     approval.merge(access);
@@ -201,7 +201,7 @@ async function prepare(ctx,input,options,root) {
   if(action==="revise" && input.expectedRevision!==undefined && input.expectedRevision!==source.revisions.files)
     return failure("STALE_REVISION");
   if(action==="accept") input={...input,subject:ctx.subject,unit:ctx.unit};
-  const next=advance(before,input,actor);
+  const next=advance(before,input,actor,policy);
   if(next.status!=="READY") return next;
   let plan=next.plan;
   const restricted=checkTransition(before,plan,input);
@@ -409,11 +409,21 @@ async function prepare(ctx,input,options,root) {
   if(post) access.decisionEvent={event:after,context,signature:options.extensions.signature(after)};
   if(snapshot.sync) Object.assign(access,snapshot.sync);
   if(snapshot.registryRequest) access.registryRequest=snapshot.registryRequest;
+  let recheck;
   if(["accept","review","complete"].includes(action)) {
-    if(!resultCurrent(ctx)) return failure("RESULT_CHANGED");
+    // Последнее ожидание dispatch находится после исходного решения.
+    // Сверяем локальные основания повторно, не вызывая обработчики.
+    recheck=()=>{
+      const current=resultStatus(ctx);
+      if(current.status!=="READY") return current;
+      if(current.used && digest(current.used)!==digest(decision.used)) return failure("DECISION_CHANGED");
+      return ok;
+    };
+    const current=recheck();
+    if(current.status!=="READY") return current;
     access.resultDigest=digest(facts.resultInputs);
   }
-  return {result,files,expected,snapshot,effect,validateEffect,before:pre,after:post,recordReport:action==="verify"&&!ctx.checks.explain,access};
+  return {result,files,expected,snapshot,effect,validateEffect,recheck,before:pre,after:post,recordReport:action==="verify"&&!ctx.checks.explain,access};
 }
 
 async function sync(ctx,input,options,root) {
@@ -725,7 +735,7 @@ export function createPlanStageCore(options) {
       capture?.(ctx);
       const decision=permission(ctx,request);
       if(decision.status!=="READY"||operation==="begin"&&ctx.plan.status==="active") return decision;
-      const next=advance(ctx.plan,request,actor);
+      const next=advance(ctx.plan,request,actor,ctx.policy);
       return next.status==="READY"?decision:next;
     },options);
     if(options.observeMany && (load(root,ctx.plan.id)?.revisions.files!==ctx.source.revisions.files ||
@@ -785,8 +795,11 @@ export function createPlanStageCore(options) {
         if(bound.status!=="READY") return bound;
       }
       await attachWorkspace(check,options,scope);
-      if(entry.access.resultDigest &&
-          (digest(check.facts.resultInputs)!==entry.access.resultDigest || !resultCurrent(check))) return failure("RESULT_CHANGED");
+      if(entry.access.resultDigest) {
+        if(digest(check.facts.resultInputs)!==entry.access.resultDigest) return failure("RESULT_CHANGED");
+        const current=resultStatus(check);
+        if(current.status!=="READY") return current;
+      }
       if(workspace!==check.workspace?.fingerprint) return failure("WORKSPACE_CHANGED");
       // Смена входа исключает зачёт этой проверки и при необязательном CHECK.
       const failedRun=action==="verify" && entry.phase==="pending" &&
@@ -883,6 +896,8 @@ export function createPlanStageCore(options) {
         if(!current.owner || digest(current.prepared)!==snapshot) return failure("STALE_PREVIEW");
         if(digest(actor)!==digest(await identity(options,{project,id,action:input.action,operationId})))
           return failure("IDENTITY_CHANGED");
+        const checked=current.prepared.recheck?.();
+        if(checked && checked.status!=="READY") return checked;
         const {proof}=current.owner;
         return proof===undefined?ok:ownerProof(proof,challenge,owner.id,proof?.used===true);
       });

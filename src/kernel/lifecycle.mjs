@@ -1,5 +1,7 @@
 import {digest,intentOf,failure,semanticPlan} from "./hash.mjs";
 import {validatePlan,validId} from "./document.mjs";
+import {outcome,requiredWork} from "./decision/common.mjs";
+import {coverage} from "./decision/delivery.mjs";
 
 export const actions=Object.freeze(["propose","create","activate","revise","layout","begin","finish","block","resume",
   "claim","release","assign","review","verify","deliver","link","accept","complete","archive","restore","cancel","reopen","retire",
@@ -17,10 +19,10 @@ function makeUnits(input,previous=[]) {
     const id=u.id??"T-"+String(i+1).padStart(2,"0");
     if(id==="plan") throw Error("INVALID_UNIT");
     const prior=previous.find(p=>p.id===id);
+    if(prior?.retired) return structuredClone(prior);
     const {progress,blocked,blockReason,blockedBy,assignment,result,retired,...fields}=u;
     return {kind:"task",criterion:u.title,...fields,id,progress:prior?.progress??"pending",
-      ...(prior?.blocked && {blocked:true,blockReason:prior.blockReason,blockedBy:prior.blockedBy}),
-      ...(prior?.retired && {retired:true})};
+      ...(prior?.blocked && {blocked:true,blockReason:prior.blockReason,blockedBy:prior.blockedBy})};
   });
 }
 export function newPlan(input,project,policy) {
@@ -88,7 +90,7 @@ function resetChangedWork(before,plan) {
   }
 }
 
-export function advance(before,input,actor) {
+export function advance(before,input,actor,policy) {
   const {action,reason,unit,operationId}=input;
   const plan=structuredClone(before);
   const target=plan.units.find(u=>u.id===unit);
@@ -150,7 +152,7 @@ export function advance(before,input,actor) {
     if(action==="supersede"&&(!input.replacement||input.replacement===plan.id)) return invalid();
     plan.status="cancelled";
   } else if(action==="retire" && target) {
-    if(plan.units.some(u=>u.parent===unit || u.dependsOn?.some(d=>(d.id??d)===unit))) return failure("UNIT_IN_USE");
+    if(plan.units.some(u=>!u.retired && (u.parent===unit || u.dependsOn?.some(d=>(d.id??d)===unit)))) return failure("UNIT_IN_USE");
     target.retired=true;target.required=false;
     resetChangedWork(before,plan);
   } else if(action==="review"||action==="transfer") {
@@ -165,12 +167,26 @@ export function advance(before,input,actor) {
     delete target.blocked;delete target.blockReason;delete target.blockedBy;
   } else if(action==="begin"||action==="finish") {
     if(!target||target.retired||target.kind==="group"||target.progress==="done") return invalid();
-    if(action==="finish" && plan.units.some(u=>u.parent===unit && !u.retired && u.required!==false && u.progress!=="done"))
-      return failure("CHILDREN_PENDING");
+    if(action==="finish" && target.kind==="stage") {
+      const {required,emptyGroups}=requiredWork(plan,unit);
+      if(emptyGroups.length || required.some(u=>u.id!==unit && u.progress!=="done")) return failure("CHILDREN_PENDING");
+    }
     target.progress=action==="finish"?"done":"in_progress";
   } else if(action==="complete") plan.status="completed";
   else if(!["verify","deliver","link","accept","claim","assign","sync"].includes(action)) return invalid();
   validatePlan(plan);
+  if(["create","activate","revise"].includes(action)) {
+    const retired=new Set(plan.units.filter(u=>u.retired).map(u=>u.id));
+    if(plan.units.some(u=>!u.retired && (retired.has(u.parent) || u.dependsOn?.some(d=>retired.has(d.id??d)))))
+      return failure("UNIT_RETIRED");
+  }
+  const rule=policy.delivery;
+  if(["create","activate","revise","retire"].includes(action) && rule && rule.required!==false && rule.strategy!=="none") {
+    const ctx={action,actor,plan,policy};
+    const out=outcome(ctx);
+    coverage(ctx,rule,out);
+    if(out.reasons.length) return out.finish();
+  }
   if(!["layout","claim","release","assign","verify","sync"].includes(action)) {
     const entry={action,operationId,unit,reason,actor:actor.id,generation:plan.generation,revision:intentOf(plan),
       reference:input.reference,replacement:input.replacement,decision:input.decision,

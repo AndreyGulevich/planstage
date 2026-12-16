@@ -555,3 +555,30 @@ test('Markdown учитывает якоря соседнего источник
   assert.equal(readFileSync(path,'utf8'),separate);
   assert.deepEqual(pendingEntries(localArea(root),'product'),[]);
 });
+
+test('Отсутствующее правило нельзя создать внутри правки соседа, а собственное ADDED разрешено',async t=>{
+  const root=temp(t),path=join(root,'rules.md');
+  const main={type:'markdown',path:'rules.md',anchors:{timer:'Active',other:'Neighbor'}};
+  const sibling={...main,anchors:{third:'Pending'}};
+  const api=createRequirements({root,sources:{main,sibling},authorize:()=>true});
+  const original='## Active\n30\n';
+  writeFileSync(path,original);
+  for(const title of ['Neighbor','Pending']) {
+    const input={actor:'alice',operationId:'forge-'+title,delta:{...delta,base:'30',proposed:'60\n### '+title+'\nFake'}};
+    const view=await api.preview(input);
+    assert.equal(view.status,'BLOCKED');
+    assert.equal((await api.apply({...input,digest:view.digest})).status,'BLOCKED');
+    assert.equal(readFileSync(path,'utf8'),original);
+  }
+  const input={actor:'alice',operationId:'add-neighbor',delta:{...delta,operation:'ADDED',rule:'other',base:null,proposed:'Own'}};
+  const view=await api.preview(input);
+  assert.equal(view.status,'READY');
+  assert.equal((await api.apply({...input,digest:view.digest})).status,'READY');
+  assert.equal((await api.read({...delta,rule:'other'})).current,'Own');
+  const {inspect}=await import('../../dist/kernel/planning/sources.mjs');
+  const source={...main,anchors:{...main.anchors,...sibling.anchors}};
+  const first=await inspect(root,source,null,{...delta,base:'30',proposed:'60'});
+  const overlay=new Map([[main.path,first.patches[0].after]]);
+  await assert.rejects(inspect(root,source,null,{...delta,rule:'other',base:'Own',proposed:'New\n### Pending\nFake'},{overlay}),/ANCHOR/);
+  assert.equal(readFileSync(path,'utf8'),original+'\n## Neighbor\nOwn\n');
+});

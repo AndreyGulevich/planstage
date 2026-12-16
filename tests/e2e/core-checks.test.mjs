@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
+import {mkdtempSync,writeFileSync,rmSync,mkdirSync,symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
@@ -294,4 +294,220 @@ test("C03. Замысел сохраняется, для ревью кода н�
   }
   const {receipt}=await run({action:"complete"});
   assert.equal(receipt.basis.approvals.find(a=>a.type==="implementation").operationId,intent.operationId);
+});
+
+test("C09. Строгий срок не зависит от порядка, повтор прекращается на границе",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:1000});
+  let calls=0;
+  const check={id:"C",type:"unit"};
+  for(const [ttl,other] of [[1,3600000],[3600000,1],[1,undefined],[undefined,1]]) {
+    const input={checks:[{...check,ttl}],rules:[{...check,ttl:other}],
+      runners:{C:{version:"1",noFilesReason:"Только модель",run(){calls++;return {passed:true,...reports.unit}}}}};
+    const selected=planChecks(input).selected[0];
+    assert.equal(selected.ttl,1);
+    const count=calls;
+    const {results:prior}=await runChecks(input);
+    assert.equal((await runChecks({...input,prior})).results[0].reused,true);
+    t.mock.timers.tick(1);
+    assert.equal(coreChecks.checkCoverage(input,prior).status,"UNKNOWN");
+    await runChecks({...input,prior});
+    assert.equal(calls,count+2);
+  }
+  for(const ttl of [-1,"1",Number.NaN]) assert.equal(planChecks({checks:[{...check,ttl}]}).status,"BLOCKED");
+});
+
+test("C09. Потребитель через paths участвует в adaptive, конфигурация входит в ключ",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-tsconfig-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(join(root,"lib.ts"),"export const value=1");
+  writeFileSync(join(root,"consumer.ts"),"export {value} from '@src/lib'");
+  const config=join(root,"tsconfig.json");
+  const source=JSON.stringify({compilerOptions:{paths:{"@src/*":["./*"]}}});
+  writeFileSync(config,source);
+  const analysis={analyzers:["typescript"],paths:["lib.ts"],files:["lib.ts","consumer.ts"],
+    rules:[{glob:"consumer.ts",checks:["C"]}]};
+  const policy={checks:{policy:"adaptive",rules:[{id:"C",type:"unit"}]}};
+  let calls=0;
+  const runners={C:{version:"1",run(){calls++;return {passed:true,...reports.unit}}}};
+  const api=createPlanStageCore({root,analysis,runners,policy});
+  const id=timer.id;
+  const result=await analyze({...analysis,root});
+  assert.equal(result.complete,true);
+  const [consumer]=planChecks({...policy.checks,analysis:result}).selected;
+  assert.equal(consumer.required,true);
+  assert.equal((await applyPreview(api,timer)).status,"READY");
+  await applyPreview(api,{id,action:"finish",unit:"T-01"});
+  assert.notEqual((await api.preview({id,action:"complete"})).status,"READY");
+  await applyPreview(api,{id,action:"verify",mode:"plan"});
+  assert.equal(calls,0);
+  await applyPreview(api,{id,action:"verify"});
+  assert.equal((await api.preview({id,action:"complete"})).status,"READY");
+  writeFileSync(config,source+"\n");
+  assert.notEqual((await analyze({...analysis,root})).inputDigest,result.inputDigest);
+  assert.notEqual((await api.preview({id,action:"complete"})).status,"READY");
+  await applyPreview(api,{id,action:"verify"});
+  assert.equal(calls,2);
+  writeFileSync(config,'{"compilerOptions":{"paths":{"@src/*":["./missing/*"]}}}');
+  assert.equal((await analyze({...analysis,root})).complete,false);
+  assert.equal((await api.preview({id,action:"complete"})).status,"UNKNOWN");
+  assert.equal(calls,2);
+});
+
+test("C09. Не разрешённый TypeScript импорт и ошибочная конфигурация дают неполный граф",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-tsconfig-incomplete-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const files=["app.ts"];
+  const inspect=()=>analyze({root,files,analyzers:["typescript"],paths:files});
+  writeFileSync(join(root,"app.ts"),"import type {Timer} from '@src/lib'");
+  assert.equal((await inspect()).complete,false);
+  writeFileSync(join(root,"app.ts"),"export const value=1");
+  writeFileSync(join(root,"tsconfig.json"),"{");
+  assert.equal((await inspect()).complete,false);
+});
+
+test("C09. Удалённый файл имеет свой ключ с редакцией Git. Ошибка чтения не доказывает удаление",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-deletion-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith("GIT_")));
+  const git=(input,...args)=>execFileSync("git",args,{cwd:root,env,encoding:"utf8",input}).trim();
+  git("","init","-q");
+  writeFileSync(join(root,".git/info/exclude"),"docs/\n.planstage/\n");
+  const tree=value=>git("100644 blob "+git(value,"hash-object","-w","--stdin")+"\told.ts\n","mktree");
+  const base=tree("v1"),next=tree("v2");
+  const file=join(root,"old.ts");
+  const check={id:"C",type:"unit",files:["old.ts"]};
+  let calls=0;
+  const runners={C:{version:"1",run(){calls++;return {passed:true,...reports.unit}}}};
+  const input={root,analyzers:["git"],base};
+  const analysis=await analyze(input);
+  const key=analysis=>coreChecks.checkInputs({root,runners,analysis},check).digest;
+  const removed=key(analysis);
+  assert.match(removed,/^[a-f0-9]{64}$/);
+  assert.notEqual(key(await analyze({...input,base:next})),removed);
+  assert.equal(key(await analyze({root,paths:["old.ts"]})),undefined);
+  const fake={...analysis,git:{...analysis.git,deleted:["old.ts","fake.ts"]},paths:["old.ts","fake.ts"]};
+  assert.equal(key(fake),undefined);
+  git("","update-ref","refs/tags/baseline",base);
+  const byName=await analyze({...input,base:"baseline"});
+  assert.ok(key(byName));
+  git("","update-ref","refs/tags/baseline",next);
+  assert.equal(key(byName),undefined);
+  const api=createPlanStageCore({root,runners,analysis:{analyzers:["git"],base}});
+  const id=timer.id;
+  await applyPreview(api,{...timer,checks:[check]});
+  await applyPreview(api,{id,action:"finish",unit:"T-01"});
+  assert.equal((await applyPreview(api,{id,action:"verify"})).status,"READY");
+  assert.equal((await api.preview({id,action:"complete"})).status,"READY");
+  writeFileSync(file,"v1");
+  assert.notEqual(key(await analyze(input)),removed);
+  assert.notEqual((await api.preview({id,action:"complete"})).status,"READY");
+  rmSync(file);
+  for(const unreadable of [()=>mkdirSync(file),()=>symlinkSync("missing.ts",file)]) {
+    unreadable();
+    assert.equal(key(analysis),undefined);
+    assert.equal((await api.preview({id,action:"verify"})).status,"UNKNOWN");
+    rmSync(file,{recursive:true});
+  }
+  assert.equal(calls,1);
+});
+
+test("C09. Каждый режим различает полный и неполный анализ. plan не запускает исполнителя",async()=>{
+  const plan={units:[{id:"S",kind:"stage"}],requirements:[]};
+  const analysis=await analyze({paths:[]});
+  let calls=0;
+  for(const mode of ["focused","stage","affected","full","final"]) {
+    const focus=["focused","stage"].includes(mode)?"S":undefined;
+    const input={plan,focus,policy:"adaptive",checks:[{id:"C",unit:"S",type:"unit"}],
+      runners:{C:{version:"1",noFilesReason:"Только модель",run(){calls++;return {passed:true,...reports.unit}}}}};
+    const count=calls;
+    for(const complete of [false,true]) {
+      const current={...input,analysis:{...analysis,complete}};
+      const expected=complete?"READY":"UNKNOWN";
+      assert.equal((await runChecks({...current,mode:"plan",selectionMode:mode})).status,expected,mode);
+      assert.equal(calls,count);
+      assert.equal((await runChecks({...current,mode})).status,expected,mode);
+      assert.equal(calls,count+Number(complete));
+    }
+  }
+});
+
+test("C09. Границы графа TypeScript включают файлы из include и настройки из extends",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-tsconfig-include-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(join(root,"lib.ts"),"export const value=1");
+  writeFileSync(join(root,"consumer.ts"),"export {value} from '@src/lib'");
+  writeFileSync(join(root,"tsconfig.json"),'{"include":["*.ts"],"extends":"./base.json"}');
+  const config=join(root,"base.json");
+  const source='{"compilerOptions":{"paths":{"@src/*":["./*"]}}}';
+  writeFileSync(config,source);
+  const files=["lib.ts","consumer.ts"];
+  const inspect=files=>analyze({root,files,analyzers:["typescript"],paths:["lib.ts"]});
+  assert.equal((await inspect(["lib.ts"])).complete,false);
+  const first=await inspect(files);
+  assert.equal(first.complete,true);
+  writeFileSync(config,source+"\n");
+  assert.notEqual((await inspect(files)).inputDigest,first.inputDigest);
+  writeFileSync(join(root,"consumer.ts"),"import {");
+  assert.equal((await inspect(files)).complete,false);
+});
+
+async function consumerProject(t,consumer,workspace) {
+  const root=mkdtempSync(join(tmpdir(),"checks-consumers-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(join(root,"lib.ts"),"export const value=1");
+  writeFileSync(join(root,"consumer.ts"),consumer);
+  writeFileSync(join(root,"tsconfig.json"),JSON.stringify({include:["*.ts"],compilerOptions:{paths:{"@src/*":["./*"]}}}));
+  const analysis={analyzers:["typescript"],paths:["lib.ts"],files:["lib.ts","consumer.ts"],
+    rules:[{glob:"consumer.ts",checks:["C"]}]};
+  const policy={checks:{policy:"adaptive",rules:[{id:"C",type:"unit"}]}};
+  let calls=0;
+  const runners={C:{version:"1",run(){calls++;return {passed:true,...reports.unit}}}};
+  const api=createPlanStageCore({root,project:"demo",analysis,policy,runners,workspace});
+  const id=timer.id;
+  assert.equal((await applyPreview(api,timer)).status,"READY");
+  assert.equal((await applyPreview(api,{id,action:"finish",unit:"T-01"})).status,"READY");
+  return {api,root,analysis,calls:()=>calls,close:{id,action:"complete"}};
+}
+
+test("C09. Динамический импорт с неизвестным именем оставляет охват неполным",async t=>{
+  const {root,analysis,api,calls,close}=await consumerProject(t,"const mod='@src/lib';void import(mod)");
+  const check=()=>analyze({...analysis,root});
+  assert.equal((await check()).complete,false);
+  for(const load of ["import(mod)","require(mod)","import(`@src/${mod}`)"]) {
+    writeFileSync(join(root,"consumer.ts"),"const mod='@src/lib';void "+load);
+    assert.equal((await api.preview(close)).status,"UNKNOWN");
+    assert.equal((await api.read({id:timer.id,action:"receipt"})).status,"BLOCKED");
+  }
+  writeFileSync(join(root,"consumer.ts"),"void import('@src/lib')");
+  assert.deepEqual((await check()).checks,["C"]);
+  assert.equal((await api.preview(close)).status,"UNKNOWN");
+  assert.equal(calls(),0);
+  assert.equal((await applyPreview(api,{id:timer.id,action:"verify"})).status,"READY");
+  assert.equal((await applyPreview(api,close)).status,"READY");
+  assert.equal(calls(),1);
+});
+
+for(const file of ["consumer.ts","new.ts"]) test("C09. Новый потребитель во время workspace перед закрытием — "+file,async t=>{
+  let change;
+  const {root,analysis,api,calls,close}=await consumerProject(t,"export const local=1",()=>{
+    change?.();
+    return {projects:[{id:"demo"}],links:[]};
+  });
+  const {status,digest,operationId}=await api.preview(close);
+  assert.equal(status,"READY");
+  change=()=>writeFileSync(join(root,file),"export {value} from '@src/lib'");
+  const result=await api.apply({...close,digest,operationId});
+  change=undefined;
+  assert.notEqual(result.status,"READY");
+  assert.equal((await api.read({id:timer.id,action:"receipt"})).status,"BLOCKED");
+  const current=await analyze({...analysis,root});
+  if(file==="consumer.ts") {
+    assert.deepEqual(current.checks,["C"]);
+    writeFileSync(join(root,file),"export const local=1");
+  } else {
+    assert.equal(current.complete,false);
+    rmSync(join(root,file));
+  }
+  assert.equal((await applyPreview(api,close)).status,"READY");
+  assert.equal(calls(),0);
 });

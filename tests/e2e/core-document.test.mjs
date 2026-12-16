@@ -245,3 +245,81 @@ test("Объединение частей проверяет якорь на п�
   assert.equal(preview.status,"BLOCKED");
   assert.deepEqual(load(root,"demo").files,old);
 });
+
+test("У ручного якоря есть владелец, объединение без его сохранения блокируется",async t=>{
+  const {root,execute,get,put,api}=fixture(t);
+  await execute({...sample,layout:"directory",documents:{design:"Описание"}});
+  const main="docs/plans/demo/plan.md",tasks="docs/plans/demo/tasks.md",design="docs/plans/demo/design.md";
+  const original=get(tasks);
+  put(main,get(main).replace("Таймер","[go](tasks.md#extra)"));
+  put(tasks,original+"\n### Extra\nО задачах\n");
+  const before=load(root,"demo");
+  put(tasks,original);
+  put(main,get(main).replace("tasks.md#extra","design.md#extra"));
+  put(design,get(design)+"\n### Extra\nО проектировании\n");
+  const after=load(root,"demo");
+  assert.notEqual(before.revisions.intent,after.revisions.intent);
+  for(const [path,text] of Object.entries(before.files)) put(path,text);
+  await execute({action:"begin",unit:"A"});
+  assert.match(get(main),/\(tasks\.md#extra\)/);
+  const old=load(root,"demo").files;
+  assert.equal((await api.preview({action:"layout",id:"demo",layout:"file"})).status,"BLOCKED");
+  assert.deepEqual(load(root,"demo").files,old);
+});
+
+test("Markdown переносит ссылку с кодом в подписи и сохраняет примеры кода",async t=>{
+  const {root,execute,get,put}=fixture(t);
+  await execute({...sample,layout:"directory"});
+  const main="docs/plans/demo/plan.md";
+  const code="    [go](tasks.md)\n\n> ```\n> [go](tasks.md)\n> ```";
+  const body="[go `x`](tasks.md)\n\n[ref]: tasks.md\n\n"+code;
+  put(main,get(main).replace("Таймер",body));
+  const before=load(root,"demo").revisions.intent;
+  await execute({action:"layout",layout:"file"});
+  const text=get("docs/plans/demo.md");
+  assert.match(text,/\[go `x`\]\(demo\.md#задачи\)/);
+  assert.match(text,/\[ref\]: demo\.md#задачи/);
+  assert.ok(text.includes(code));
+  await execute({action:"layout",layout:"directory"});
+  assert.ok(get(main).includes(body));
+  assert.equal(load(root,"demo").revisions.intent,before);
+});
+
+test("Кодированный адрес части с пробелами разрешается при смене раскладки",async t=>{
+  const {root,execute,get,put}=fixture(t);
+  await execute({...sample,layout:"directory",parts:{units:"my tasks.md"}});
+  const main="docs/plans/demo/plan.md";
+  put(main,get(main).replace("Таймер","[go](my%20tasks.md)"));
+  const before=load(root,"demo").revisions.intent;
+  await execute({action:"layout",layout:"file"});
+  assert.match(get("docs/plans/demo.md"),/\[go\]\(demo\.md#задачи\)/);
+  await execute({action:"layout",layout:"directory"});
+  assert.match(get(main),/\[go\]\(my%20tasks\.md\)/);
+  assert.equal(load(root,"demo").revisions.intent,before);
+});
+
+for(const [file,source,url] of [
+  ["my(tasks.md","my\\(tasks.md","my(tasks.md"],
+  ["my)tasks.md","my\\)tasks.md","my)tasks.md"],
+  ["100%.md","100%.md","100%.md"],
+  ["100%.md","100%25.md","100%25.md"]
+]) test("begin и смена раскладки сохраняют адрес "+source,async t=>{
+  const {fromMarkdown}=await import("mdast-util-from-markdown");
+  const {root,execute,get,put}=fixture(t);
+  await execute({...sample,layout:"directory"});
+  const main="docs/plans/demo/plan.md";
+  put("docs/plans/demo/"+file,"Вложение");
+  put(main,get(main).replace("Таймер","[go]("+source+")"));
+  const link=path=>fromMarkdown(get(path).split("<!-- planstage:goal -->")[1]).children[0]?.children?.[0];
+  assert.equal(link(main)?.url,url);
+  await execute({action:"begin",unit:"A"});
+  assert.equal(link(main)?.type,"link");
+  assert.equal(link(main)?.url,url);
+  const intent=load(root,"demo").revisions.intent;
+  await execute({action:"layout",layout:"file"});
+  assert.equal(link("docs/plans/demo.md")?.url,"demo/"+url);
+  await execute({action:"layout",layout:"directory"});
+  assert.equal(link(main)?.url,url);
+  assert.equal(load(root,"demo").revisions.intent,intent);
+  assert.equal(get("docs/plans/demo/"+file),"Вложение");
+});
