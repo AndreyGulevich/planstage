@@ -95,7 +95,7 @@ test("Повторный init без npm сохраняет ручную час�
   const {cwd,run}=emptyProject();
   const file=join(cwd,"AGENTS.md");
   writeFileSync(file,"# Manual\n");
-  const args=["init","--non-interactive","--language","en","--provider","local","--schema","standard","--agents","codex"];
+  const args=["init","--schema-version","4","--non-interactive","--language","en","--provider","local","--schema","standard","--agents","codex"];
   const preview=run([...args,"--dry-run"]);
   assert.equal(readFileSync(file,"utf8"),"# Manual\n");
   run([...args,"--revision",preview.revision]);

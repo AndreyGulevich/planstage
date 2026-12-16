@@ -1,5 +1,6 @@
 import {readdirSync} from "node:fs";
-import {parseDocument,stringify} from "yaml";
+import {canonicalPath,rebase,layoutAnchors} from "./layout.mjs";
+import {parseDocument,stringify,isMap,isSeq} from "yaml";
 import {read} from "../storage/transactions.mjs";
 import {pathParts,safe,stat} from "../config/roots.mjs";
 import {digest,intentOf,sha256} from "./hash.mjs";
@@ -111,13 +112,56 @@ function sections(plan) {
 }
 
 function headerText(header,source) {
-  if(!source) return stringify(header,{lineWidth:0}).trimEnd();
-  const doc=parseDocument(source.rawHeader);
-  const old=doc.toJS({maxAliasCount:0});
-  for(const k of Object.keys(old)) if(!Object.hasOwn(header,k)) doc.delete(k);
-  for(const [k,v] of Object.entries(header))
-    if(!Object.hasOwn(old,k)||digest(old[k])!==digest(v)) doc.set(k,v);
-  return doc.toString({lineWidth:0}).trimEnd();
+  const format=value=>stringify(value,{lineWidth:0,aliasDuplicateObjects:false}).trimEnd();
+  if(!source) return format(header);
+  const raw=source.rawHeader, eol=source.eol;
+  const doc=parseDocument(raw);
+  const edits=[];
+  const column=i=>i-raw.lastIndexOf("\n",i-1)-1;
+  function append(node,value) {
+    const end=node.range[1];
+    const indent=" ".repeat(column(node.range[0]));
+    const lines=format(value).split("\n").map(line=>indent+line).join(eol);
+    edits.push({from:end,to:end,text:(raw[end-1]==="\n"?"":eol)+lines+(end===raw.length?"":eol)});
+  }
+  function patch(node,old,next) {
+    if(digest(old)===digest(next)) return;
+    if(isMap(node) && !node.flow && next && typeof next==="object" && !Array.isArray(next)) {
+      for(const {key,value} of node.items) {
+        const name=key.value;
+        if(Object.hasOwn(next,name)) patch(value,old[name],next[name]);
+        else {
+          const from=key.range[0]-column(key.range[0]);
+          const to=value.range[2];
+          // Удаление поля не должно поглотить комментарий или элемент списка.
+          need(!raw.slice(from,key.range[0]).trim(),"UNSAFE_HEADER_EDIT");
+          const notes=raw.slice(from,to).match(/^[ \t]*#.*$/gm)??[];
+          if(value.comment && !notes.length) notes.push(" ".repeat(column(key.range[0]))+"#"+value.comment);
+          edits.push({from,to,text:notes.map(line=>line+eol).join("")});
+        }
+      }
+      const additions=Object.entries(next).filter(([k])=>!Object.hasOwn(old,k));
+      if(additions.length) append(node,Object.fromEntries(additions));
+      return;
+    }
+    if(isSeq(node) && !node.flow && Array.isArray(next) && next.length>=old.length) {
+      node.items.forEach((v,i)=>patch(v,old[i],next[i]));
+      if(next.length>old.length) append(node,next.slice(old.length));
+      return;
+    }
+    const [from,to]=node.range;
+    const before=raw.slice(from,to);
+    need(!node.items || !/(?:^|\s)#/.test(before),"UNSAFE_HEADER_EDIT");
+    const text=JSON.stringify(next)+(before.endsWith("\n")?eol:"");
+    edits.push({from,to,text});
+  }
+  patch(doc.contents,doc.toJS({maxAliasCount:0}),JSON.parse(JSON.stringify(header)));
+  let updated=raw;
+  // Несколько списков могут заканчиваться в одной точке. Внутренние
+  // дополнения должны оказаться перед дополнениями родительского узла.
+  for(const {from,to,text} of edits.reverse().sort((a,b)=>b.from-a.from))
+    updated=updated.slice(0,from)+text+updated.slice(to);
+  return updated;
 }
 const normalized=(text,eol)=>text.replace(/\r?\n/g,eol);
 const heading=(key,eol)=>eol+"## "+(key==="units"?"Задачи":key==="goal"?"Цель":key.slice(4))+eol+eol;
@@ -127,6 +171,10 @@ export function render(plan,source) {
   validatePlan(plan);
   const {bodies,header}=sections(plan);
   const {main,entries}=paths(plan,Object.keys(bodies));
+  const single=canonicalPath(plan.id);
+  const anchors=layoutAnchors(entries,bodies,source);
+  if(plan.layout==="directory") for(const [role,path] of entries)
+    if(role!=="doc.legacy") bodies[role]=rebase(bodies[role],single,path,entries,[single],anchors);
   const eol=source?.eol??"\n";
   const prefix=(source?.bom??"")+"---"+eol+normalized(headerText(header,source),eol)+eol+"---"+eol;
   const out={[main]:prefix};
@@ -135,9 +183,12 @@ export function render(plan,source) {
     // Все участки вне управляемых диапазонов принадлежат автору.
     for(const [old,fragments] of Object.entries(source.fragments)) {
       const target=old===source.main?main:remaining.get(fragments.find(f=>f.key)?.key)??main;
-      out[target]??="";
+      out[target]??=source.files[old]?.startsWith("\uFEFF")?"\uFEFF":"";
       for(const f of fragments) {
-        if(!f.key) { out[target]+=f.text; continue; }
+        if(!f.key) {
+          out[target]+=old===target?f.text:rebase(f.text,old,target,entries,Object.keys(source.files),anchors);
+          continue;
+        }
         if(remaining.get(f.key)!==target) continue;
         out[target]+=f.heading+block(f.key,bodies[f.key],f.eol)+f.tail;
         remaining.delete(f.key);
@@ -178,10 +229,15 @@ function parseParts(text,found) {
 export function load(root,id) {
   return loadDocument(root,id);
 }
-function loadDocument(root,id,known) {
+export function parseRendered(files,id) {
+  const result=loadDocument(null,id,null,path=>Object.hasOwn(files,path)?files[path]:null);
+  need(result,"MISSING_RENDERED_PLAN");
+  return result;
+}
+function loadDocument(root,id,known,readPath=path=>read(root,path)) {
   need(validId(id));
   const a=base+id+".md",b=base+id+"/plan.md";
-  const file=known?.path===a?known.raw:read(root,a),dir=known?.path===b?known.raw:read(root,b);
+  const file=known?.path===a?known.raw:readPath(a),dir=known?.path===b?known.raw:readPath(b);
   if(file===null && dir===null) return null;
   need(file===null || dir===null,"DUPLICATE_PLAN");
   const main=file===null?b:a;
@@ -199,13 +255,19 @@ function loadDocument(root,id,known) {
   const {entries}=paths(plan,roles);
   const files={[main]:raw},fragments={},found=new Map();
   for(const path of new Set(entries.map(([,p])=>p))) {
-    const body=path===main?raw.slice(match[0].length):(files[path]=read(root,path));
+    const body=path===main?raw.slice(match[0].length):(files[path]=readPath(path));
     need(body!==null,"MISSING_PART");
-    fragments[path]=parseParts(body,found);
+    fragments[path]=parseParts(path===main?body:body.replace(/^\uFEFF/,""),found);
     const keys=fragments[path].filter(f=>f.key).map(f=>f.key);
     need(keys.every(k=>entries.some(([key,p])=>key===k && p===path)),"WRONG_PART");
   }
   need(roles.every(k=>found.has(k)),"MISSING_ROLE");
+  if(plan.layout==="directory") {
+    const single=canonicalPath(id);
+    const compact=entries.map(([key])=>[key,single]);
+    for(const [key,path] of entries) if(key!=="doc.legacy")
+      found.set(key,rebase(found.get(key),path,single,compact,Object.keys(files)));
+  }
   plan.goal=found.get("goal");
   for(const [key,meta] of Object.entries(plan.documents)) {
     const text=found.get("doc."+key);

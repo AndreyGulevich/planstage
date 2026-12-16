@@ -45,8 +45,8 @@ export function reservation(input, out, c, lineage) {
   }
   const belongs = e => e.project === plan.project && e.plan === plan.id && e.generation === plan.generation
   if (['complete', 'accept'].includes(action)) {
-    const ids = new Set(descendants(plan, unit).map(u => u.id))
-    if (registry.entries.some(e => belongs(e) && (unit == null || ids.has(e.unit)) && !e.advisory)) {
+    const ids = input.relevant ?? new Set(descendants(plan, unit).map(u => u.id))
+    if (registry.entries.some(e => belongs(e) && (unit == null && !input.relevant || ids.has(e.unit)) && !e.advisory)) {
       out.block('ACTIVE_RESERVATION', 'Освободите действующие резервы')
     }
     return
@@ -69,7 +69,7 @@ export function reservation(input, out, c, lineage) {
   const advisory = c.exclusivity === 'advisory'
   const conflict = advisory ? out.warn : out.block
   const area = c.exclusivity === 'files' ? paths(plan, item, out) : []
-  const stale = e => e.revision !== out.revision || e.policyDigest !== out.policyDigest
+  const stale = e => e.revision !== out.revision || !out.matchesPolicy(e.policyDigest)
   const replacing = action === 'assign' && exact && stale(exact)
   let covered = false
   for (const e of registry.entries) {

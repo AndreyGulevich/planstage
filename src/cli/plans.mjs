@@ -3,7 +3,7 @@ import { createGitlabProvider, createPlanStage } from "../index.js";
 
 const commands = {
   list: "[--scope NAME] [--status active|blocked|verifying|completed|cancelled] [--type feature|legacy] [--search TEXT]",
-  create: "--name TITLE --slug SLUG --issue TEXT [--delivery commit|mr|pr|manual [--target BRANCH] [--epic BRANCH [--epic-merge none|git|mr]]] [--base REF] [--scope NAME] [--dry-run]",
+  create: "--schema-version 2 --name TITLE --slug SLUG --issue TEXT [--delivery commit|mr|pr|manual [--target BRANCH] [--epic BRANCH [--epic-merge none|git|mr]]] [--base REF] [--scope NAME] [--dry-run]",
   status: "ID [--stage ST]",
   "verify-change": "ID [--file FILE] [--project HTTPS_URL]",
   next: "[ID] [--actor NAME] [--verified [--file FILE] [--project HTTPS_URL]]",
@@ -91,7 +91,8 @@ export async function runPlan(root, op, args, trustedProvider) {
     case "list":
       return { plans: api.list(values) };
     case "create": {
-      const { "epic-merge": epicMerge, ...params } = values;
+      const { "epic-merge": epicMerge, "schema-version": version, ...params } = values;
+      if (version !== "2") throw Error(usage(op));
       return api.create({ ...params, epicMerge });
     }
     case "read":

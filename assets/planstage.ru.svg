@@ -1,68 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="508" viewBox="0 0 900 508" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">PlanStage · от ТЗ до приёмки</title>
-<desc id="desc">Автор задаёт требования и план реализации в Git. ИИ-агенты выполняют этапы. Для каждого требования указаны этап и проверка, по которой принимают результат.</desc>
-<defs>
-  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
-    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
-  </radialGradient>
-  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
-    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
-  </pattern>
-</defs>
-<rect width="900" height="508" rx="24" fill="url(#sky)"/>
-<rect width="900" height="508" rx="24" fill="url(#grid)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="532" viewBox="0 0 960 532" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">От идеи до проверяемого результата</title>
+<desc id="desc">В плане v5 автор связывает требования с задачами агентов и проверками реализации. Приёмка опирается на подтверждённые результаты.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="532" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="532" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
-<defs><radialGradient id="halo"><stop stop-color="#744fff" stop-opacity=".66"/><stop offset="1" stop-color="#6747ff" stop-opacity="0"/></radialGradient></defs>
-<ellipse cx="450" cy="190" rx="255" ry="206" fill="url(#halo)"/>
-<path d="M177 117V164Q177 189 207 189H450M177 261V214Q177 189 207 189" fill="none" stroke="#c3aaff" stroke-width="3"/>
-<circle cx="177" cy="189" r="6" fill="#c3aaff" stroke="none" stroke-width="2"/>
-<path d="M723 117V164Q723 189 693 189H450M723 261V214Q723 189 693 189" fill="none" stroke="#79c7ff" stroke-width="3"/>
-<circle cx="723" cy="189" r="6" fill="#79c7ff" stroke="none" stroke-width="2"/>
-<g transform="translate(450 185) scale(1.5)">
-<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#0c152b" stroke="#4932a7" stroke-width="2" transform="translate(0 26)"/>
-<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#4932a7" stroke="#8653ef" stroke-width="2" transform="translate(0 14)"/>
-<path d="M-96 0V14Q-96 17 -91 19L-10 60Q0 65 10 60L91 19Q96 17 96 14V0" fill="#4932a7" stroke="#8653ef" stroke-width="1.5"/>
-<path d="M-91 -5 -10 -46Q0 -51 10 -46L91 -5Q101 0 91 5L10 46Q0 51 -10 46L-91 5Q-101 0 -91 -5Z" fill="#8653ef" stroke="#c3aaff" stroke-width="2"/>
-<path d="M-91 5 -10 46Q0 51 10 46L91 5" fill="none" stroke="#c3aaff" stroke-width="2"/>
-</g>
-<g transform="translate(450 134) scale(1.5)">
-<path d="M-39 -44H18L39 -23V42Q39 48 33 48H-33Q-39 48 -39 42Z" fill="#dcd6ff" stroke="#eee8ff" stroke-width="2"/>
-<path d="M18 -44V-23H39" fill="#ab9bff" stroke="#9a8aff" stroke-width="2"/>
-<path d="M-25 -22H2M-25 23l5 5 9 -10M-25 0l5 5 9 -10" fill="none" stroke="#6541c5" stroke-width="4"/>
-<path d="M-3 0H24M-3 23H17" fill="none" stroke="#8c7cce" stroke-width="4"/>
-</g>
-<circle cx="500" cy="194" r="29" fill="#62efd2" stroke="#0c152b" stroke-width="4"/>
-<g transform="translate(500 194) scale(0.96)">
-<path d="M-14 0l10 10 20 -21" fill="none" stroke="#0c152b" stroke-width="5"/>
-</g>
-<circle cx="177" cy="78" r="36" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
-<g transform="translate(177 78) scale(1.12)">
-<path d="M-8 -9a8 8 0 1 0 16 0a8 8 0 1 0 -16 0M-16 16v-3q0 -9 16 -9t16 9v3" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
-</g>
-<rect x="55" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
-<text x="177" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Автор ТЗ</text>
-<circle cx="177" cy="276" r="36" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
-<g transform="translate(177 276) scale(1.12)">
-<path d="M0 -10v-7m-2 -1h4M-13 -10h26q4 0 4 5v15q0 5 -5 5h-24q-5 0 -5 -5v-15q0 -5 4 -5M-6 0v5M6 0v5M-21 -1v6M21 -1v6" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
-</g>
-<text x="177" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">ИИ-агенты</text>
-<circle cx="723" cy="78" r="36" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
-<g transform="translate(723 78) scale(1.12)">
-<path d="M-10 -14v23m0 0q0 -8 10 -8t10 -10M-15 14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M5 -14a5 5 0 1 0 10 0a5 5 0 1 0 -10 0" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
-</g>
-<rect x="601" y="119" width="244" height="39" rx="12" fill="#171c39" stroke="none" stroke-width="1.5"/>
-<text x="723" y="148" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Этапы в Git</text>
-<circle cx="723" cy="276" r="36" fill="#16223e" stroke="#ffca79" stroke-width="2"/>
-<g transform="translate(723 276) scale(1.12)">
-<path d="M-17 -4a13 13 0 1 0 26 0a13 13 0 1 0 -26 0M6 6l12 12M-10 -4l4 4 8 -8" fill="none" stroke="#ffca79" stroke-width="3.2"/>
-</g>
-<text x="723" y="350" text-anchor="middle" font-size="27" font-weight="600" fill="#f5f7ff">Ревью и приёмка</text>
-<text x="450" y="325" text-anchor="middle" font-size="44" font-weight="700" fill="#f5f7ff">PlanStage</text>
-<text x="450" y="364" text-anchor="middle" font-size="25" font-weight="600" fill="#c3aaff">ТЗ и план в Git</text>
-<rect x="34" y="400" width="832" height="79" rx="16" fill="#101d37" stroke="#414678" stroke-width="1.5"/>
-<text x="166" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#c3aaff">Требование</text>
-<text x="447" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#79c7ff">Этап</text>
-<text x="725" y="450" text-anchor="middle" font-size="26" font-weight="700" fill="#62efd2">Проверка</text>
-<path d="M266 440h66m-10 -10 10 10 -10 10M557 440h66m-10 -10 10 10 -10 10" stroke="#93aad7" stroke-width="3" fill="none"/>
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">От идеи до проверяемого результата</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">01 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<circle cx="480" cy="263" r="204" fill="url(#glow)" stroke="none" stroke-width="2.4"/>
+<path d="M270 176H317Q355 176 355 218V304Q355 362 316 362H270M355 256H407" stroke="#c1a8ff" stroke-width="3" fill="none"/>
+<path d="M690 176H643Q605 176 605 218V304Q605 362 644 362H690M605 256H553" stroke="#62efd2" stroke-width="3" fill="none"/>
+<g transform="translate(480 232) scale(1.72)"><g transform="translate(0 24) scale(1)"><path d="M-87 -4L-6 -44Q0 -47 6 -44L87 -4Q95 0 87 4L6 44Q0 47 -6 44L-87 4Q-95 0 -87 -4Z" stroke="#c1a8ff" stroke-width="1.6" fill="#0c152b"/></g><g transform="translate(0 12) scale(1)"><path d="M-87 -4L-6 -44Q0 -47 6 -44L87 -4Q95 0 87 4L6 44Q0 47 -6 44L-87 4Q-95 0 -87 -4Z" stroke="#c1a8ff" stroke-width="1.6" fill="#512d9d"/></g><g transform="translate(0 0) scale(1)"><path d="M-87 -4L-6 -44Q0 -47 6 -44L87 -4Q95 0 87 4L6 44Q0 47 -6 44L-87 4Q-95 0 -87 -4Z" stroke="#c1a8ff" stroke-width="1.6" fill="url(#g0)"/></g><g transform="translate(0 -5) scale(1.44)"><path d="M-17 -12l4 4 7 -8M0 -12h17M-17 1l4 4 7 -8M0 1h17M-17 14l4 4 7 -8M0 14h17" stroke="#f6f7ff" stroke-width="3.2" fill="none"/></g></g>
+<text x="480" y="386" font-size="41" fill="#f6f7ff" font-weight="600" text-anchor="middle">PlanStage</text>
+<text x="480" y="420" font-size="24" fill="#c1a8ff" font-weight="600" text-anchor="middle">План v5</text>
+<circle cx="158" cy="155" r="36" fill="#172441" stroke="#c1a8ff" stroke-width="2.4"/>
+<g transform="translate(158 155) scale(1)"><path d="M-14 -19h18l10 10v28h-28zM4 -19v11h10M-7 0h14M-7 8h9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="158" y="227" font-size="28" fill="#f6f7ff" font-weight="600" text-anchor="middle">Требования</text>
+<text x="158" y="259" font-size="22" fill="#c0cce3" font-weight="400" text-anchor="middle">Сценарии и границы</text>
+<circle cx="158" cy="334" r="36" fill="#172441" stroke="#c1a8ff" stroke-width="2.4"/>
+<g transform="translate(158 334) scale(1)"><path d="M0 -10v-8m-2 -1h4M-13 -10h26q4 0 4 5v15q0 5 -5 5h-24q-5 0 -5 -5v-15q0 -5 4 -5M-6 0v5M6 0v5M-21 -1v6M21 -1v6" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="158" y="406" font-size="28" fill="#f6f7ff" font-weight="600" text-anchor="middle">ИИ-агенты</text>
+<text x="158" y="438" font-size="22" fill="#c0cce3" font-weight="400" text-anchor="middle">Задачи и контекст</text>
+<circle cx="802" cy="155" r="36" fill="#172441" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(802 155) scale(1)"><path d="M-10 -11l-11 11 11 11M10 -11l11 11 -11 11M5 -17l-10 34" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<text x="802" y="227" font-size="28" fill="#f6f7ff" font-weight="600" text-anchor="middle">Реализация</text>
+<text x="802" y="259" font-size="22" fill="#c0cce3" font-weight="400" text-anchor="middle">Изменения в коде</text>
+<circle cx="802" cy="334" r="36" fill="#172441" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(802 334) scale(1)"><path d="M0 -19L16 -13V0Q16 12 0 20Q-16 12 -16 0V-13ZM-7 -1l5 5 9 -10" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<text x="802" y="406" font-size="28" fill="#f6f7ff" font-weight="600" text-anchor="middle">Приёмка</text>
+<text x="802" y="438" font-size="22" fill="#c0cce3" font-weight="400" text-anchor="middle">Проверки и факты</text>
+<rect x="30" y="448" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="486" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">Требование     →     Задача     →     Проверка     →     Решение</text>
 </g>
 </svg>

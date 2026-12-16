@@ -1,57 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="422" viewBox="0 0 900 422" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">Два этапа параллельно</title>
-<desc id="desc">В примере два исполнителя могут занять ST-02 и ST-03 после приёмки ST-01. ST-04 ждёт оба результата. Занятые в реестре пути недоступны для повторного назначения.</desc>
-<defs>
-  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
-    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
-  </radialGradient>
-  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
-    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
-  </pattern>
-</defs>
-<rect width="900" height="422" rx="24" fill="url(#sky)"/>
-<rect width="900" height="422" rx="24" fill="url(#grid)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="488" viewBox="0 0 960 488" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Параллельная работа двух агентов</title>
+<desc id="desc">После согласования контракта два агента реализуют API и интерфейс. Общая проверка зависит от обеих задач.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="488" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="488" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
-<g transform="translate(49 47) scale(0.8)">
-<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
-</g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Два этапа параллельно</text>
-<text x="864" y="55" text-anchor="end" font-size="21" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">maxParallel = 2</text>
-<path d="M180 205C264 205 245 145 318 145M582 145C664 145 630 205 719 205" fill="none" stroke="#79c7ff" stroke-width="4"/>
-<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#79c7ff" stroke-width="3.8" transform="translate(315 145) rotate(0)"/>
-<path d="M180 205C264 205 245 266 318 266M582 266C664 266 630 205 719 205" fill="none" stroke="#c3aaff" stroke-width="4"/>
-<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#c3aaff" stroke-width="3.8" transform="translate(315 266) rotate(0)"/>
-<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#79c7ff" stroke-width="3.8" transform="translate(718 205) rotate(0)"/>
-<circle cx="108" cy="205" r="53" fill="#16223e" stroke="#62efd2" stroke-width="2.5"/>
-<g transform="translate(108 205) scale(1.25)">
-<path d="M-14 0l10 10 20 -21" fill="none" stroke="#62efd2" stroke-width="5"/>
-</g>
-<text x="108" y="129" text-anchor="middle" font-size="25" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">ST-01</text>
-<text x="108" y="299" text-anchor="middle" font-size="22" font-weight="600" fill="#f5f7ff">Принят</text>
-<rect x="325" y="97" width="250" height="96" rx="20" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
-<g transform="translate(366 145) scale(1.04)">
-<path d="M-8 -9a8 8 0 1 0 16 0a8 8 0 1 0 -16 0M-16 16v-3q0 -9 16 -9t16 9v3" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
-</g>
-<text x="402" y="139" text-anchor="start" font-size="23" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">ST-02</text>
-<text x="402" y="170" text-anchor="start" font-size="24" font-weight="600" fill="#f5f7ff">Разработчик</text>
-<rect x="325" y="218" width="250" height="96" rx="20" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
-<g transform="translate(366 266) scale(1.04)">
-<path d="M0 -10v-7m-2 -1h4M-13 -10h26q4 0 4 5v15q0 5 -5 5h-24q-5 0 -5 -5v-15q0 -5 4 -5M-6 0v5M6 0v5M-21 -1v6M21 -1v6" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
-</g>
-<text x="402" y="260" text-anchor="start" font-size="23" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">ST-03</text>
-<text x="402" y="291" text-anchor="start" font-size="24" font-weight="600" fill="#f5f7ff">ИИ-агент</text>
-<circle cx="792" cy="205" r="53" fill="#16223e" stroke="#ffca79" stroke-width="2.5"/>
-<g transform="translate(792 205) scale(1.25)">
-<path d="M-14 -2H14V17H-14ZM-9 -2v-7a9 9 0 1 1 18 0v7M0 6v4" fill="none" stroke="#ffca79" stroke-width="3.2"/>
-</g>
-<text x="792" y="129" text-anchor="middle" font-size="25" font-weight="600" fill="#ffca79" font-family="Menlo,Consolas,monospace">ST-04</text>
-<text x="792" y="299" text-anchor="middle" font-size="22" font-weight="600" fill="#f5f7ff">Ждёт оба этапа</text>
-<rect x="29" y="341" width="842" height="55" rx="14" fill="#2b2435" stroke="none" stroke-width="1.5"/>
-<g transform="translate(62 368) scale(0.74)">
-<path d="M0 -18L19 15H-19ZM0 -6v8M0 9v.5" fill="none" stroke="#ffca79" stroke-width="3.2"/>
-</g>
-<text x="94" y="377" text-anchor="start" font-size="23" font-weight="500" fill="#ffca79">Пересечение с зарезервированным путём блокирует назначение.</text>
-<text x="232" y="122" text-anchor="middle" font-size="20" font-weight="500" fill="#79c7ff" font-family="Menlo,Consolas,monospace">src/api.ts</text>
-<text x="232" y="301" text-anchor="middle" font-size="20" font-weight="500" fill="#c3aaff" font-family="Menlo,Consolas,monospace">src/ui.ts</text>
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">Параллельная работа двух агентов</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">04 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<path d="M281 248c44.4 0 29.6 -91 74 -91m-8 -7 8 7 -8 7" stroke="#79ccff" stroke-width="3" fill="none"/>
+<path d="M281 248c44.4 0 29.6 91 74 91m-8 -7 8 7 -8 7" stroke="#79ccff" stroke-width="3" fill="none"/>
+<path d="M605 157c44.4 0 29.6 91 74 91m-8 -7 8 7 -8 7" stroke="#62efd2" stroke-width="3" fill="none"/>
+<path d="M605 339c44.4 0 29.6 -91 74 -91m-8 -7 8 7 -8 7" stroke="#62efd2" stroke-width="3" fill="none"/>
+<rect x="32" y="209" width="248" height="78" rx="16" fill="#172441" stroke="#c1a8ff" stroke-width="1.6"/>
+<text x="156" y="244" font-size="25" fill="#c1a8ff" font-weight="600" text-anchor="middle">T-01 · Контракт</text>
+<text x="156" y="273" font-size="22" fill="#f6f7ff" font-weight="400" text-anchor="middle">Формат ответа</text>
+<rect x="356" y="118" width="248" height="78" rx="16" fill="#172441" stroke="#79ccff" stroke-width="1.6"/>
+<text x="480" y="153" font-size="25" fill="#79ccff" font-weight="600" text-anchor="middle">T-02 · API</text>
+<text x="480" y="182" font-size="22" fill="#f6f7ff" font-weight="400" text-anchor="middle">Агент А</text>
+<rect x="356" y="300" width="248" height="78" rx="16" fill="#172441" stroke="#79ccff" stroke-width="1.6"/>
+<text x="480" y="335" font-size="25" fill="#79ccff" font-weight="600" text-anchor="middle">T-03 · Интерфейс</text>
+<text x="480" y="364" font-size="22" fill="#f6f7ff" font-weight="400" text-anchor="middle">Агент Б</text>
+<rect x="680" y="209" width="248" height="78" rx="16" fill="#172441" stroke="#62efd2" stroke-width="1.6"/>
+<text x="804" y="244" font-size="25" fill="#62efd2" font-weight="600" text-anchor="middle">T-04 · Проверка</text>
+<text x="804" y="273" font-size="22" fill="#f6f7ff" font-weight="400" text-anchor="middle">Все три сценария</text>
+<rect x="30" y="404" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="442" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">В этом примере T-04 ждёт завершения T-02 и T-03.</text>
 </g>
 </svg>

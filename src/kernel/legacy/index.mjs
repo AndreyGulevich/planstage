@@ -1,7 +1,11 @@
+import { localArea } from "../store.mjs";
+import { reserveOperation,confirmation } from "../operations.mjs";
+import { digest as keyHash } from "../hash.mjs";
 import { realpathSync, mkdirSync } from "node:fs";
 import { hash, opId } from "../../application/enroll.mjs";
-import { stat } from "../../config/roots.mjs";
+import { safe, stat } from "../../config/roots.mjs";
 import { render, load } from "../document.mjs";
+import { originalConstraints } from "./parity.mjs";
 import { collect } from "./inventory.mjs";
 import { attempt, isolate, ready, requireThat } from "./decisions.mjs";
 import { backup, backupPath, locked, publish, readJournal, verifyModel, verifyPaths, workHistory } from "./journal.mjs";
@@ -12,10 +16,10 @@ export { createRegistryReturn } from "./registry.mjs";
 /**
  * @typedef {Record<string,unknown>} Fields
  * @typedef {{status:"READY"|"BLOCKED"|"UNKNOWN",reasons:{code:string,message:string,path?:string}[],
- *   version:1,project?:string,operationId?:string,digest?:string,backup?:string,ids?:string[],targets?:string[],
+ *   version:1,project?:string,operationId?:string,digest?:string,expiresAt?:string,backup?:string,ids?:string[],targets?:string[],
  *   inventory?:Fields,plans?:Fields[],remove?:string[],rolledBack?:boolean,restrictions?:string[]}} MigrationDecision
  * @typedef {{operationId:string,digest?:string}} JournalRequest
- * @typedef {{root:string,project?:string,actor?:Fields,trusted?:Fields,
+ * @typedef {{root:string,project?:string,actor?:Fields,trusted?:Fields,comparisonActor?:Fields,
  *   registry?:import("../../core/registry.js").Registry,provider?:import("../../index.js").PlanStageOptions["provider"],
  *   render?:(plan:Fields)=>Record<string,string>,load?:(root:string,id:string)=>{plan:Fields}|null,
  *   exclusive?:boolean|((request:Fields)=>boolean|Promise<boolean>),
@@ -39,6 +43,15 @@ export function createMigration(options) {
   const actor = hash(options.actor??null);
   const collectView = async (preview=true)=>{
     const data = await collect(context,preview);
+    if(context.authorizeInventory) {
+      const access=await context.authorizeInventory(data);
+      requireThat(access.status==="READY",access.reasons[0]?.code??"MIGRATION_READ_DENIED",access.status);
+    }
+    if (preview && !data.inventory.issues.length && context.verifyCandidate) {
+      const result=await context.verifyCandidate(data);
+      data.inventory.admissions={checks:result.checks,differences:result.differences};
+      if(result.status!=="READY") data.inventory.issues.push(...result.reasons.map(r=>({...r,status:r.status??result.status})));
+    }
     const view = report(data);
     const work = workHistory(root);
     const digest = hash({migration:1,root,actor,work,view,outputs:data.outputs});
@@ -51,7 +64,7 @@ export function createMigration(options) {
   async function check(row) {
     const value = await collectView();
     if (value.view.status!=="READY") return value;
-    requireThat(value.digest===row.digest && value.work===row.workHistory,"MIGRATION_SOURCE_CHANGED");
+    requireThat(value.digest===(row.snapshotDigest??row.digest) && value.work===row.workHistory,"MIGRATION_SOURCE_CHANGED");
     backup(root,row,value.source);
     return value;
   }
@@ -69,17 +82,27 @@ export function createMigration(options) {
       if (row && row.phase!=="returned") {
         same(row,input);
         requireThat(row.digest===digest && row.phase!=="returning","OPERATION_CONFLICT");
+        if(row.phase==="active") {
+          if(context.authorizeResult) {
+            const access=await context.authorizeResult(row);
+            if(access.status!=="READY") return access;
+          }
+          return applied(row);
+        }
       } else {
         requireThat(!stat(backupPath(root,operationId)),"OPERATION_CONFLICT");
         row = null;
       }
       const {view,data,source,digest:actual,work} = await collectView();
       if (view.status!=="READY") return view;
-      requireThat(actual===digest,"STALE_PREVIEW");
+      requireThat(row?actual===(row.snapshotDigest??row.digest):confirmation(actual,digest).digest===digest,"STALE_PREVIEW");
       if (!row) {
         empty(data);
-        row = {version:1,root,project:data.project,digest,actor,operationId,ids:data.plans.map(p=>p.id),
-          workHistory:work,backup:hash(source),phase:"preparing",done:[]};
+        const area=localArea(root),project=data.project;
+        requireThat(!stat(safe(area,"operations/"+keyHash([project,operationId])+".json")) &&
+          reserveOperation(area,{project,operationId,kind:"migration",fingerprint:keyHash({actor,digest,root})}),"OPERATION_CONFLICT");
+        row = {version:1,root,project,digest,snapshotDigest:actual,actor,operationId,ids:data.plans.map(p=>p.id),
+          constraints:originalConstraints(data.plans),workHistory:work,backup:hash(source),phase:"preparing",done:[]};
         store(row);
       }
       backup(root,row,source,row.phase==="preparing");
@@ -114,13 +137,13 @@ export function createMigration(options) {
     if (digest!==undefined) await isolate(exclusive,{operationId,action:"rollback",project:context.project});
     const work = async ({row,store,guard})=>{
       same(row,input);
-      const confirmation = hash({rollback:1,operationId,digest:row.digest,actor,backup:row.backup});
-      if (digest!==undefined) requireThat(confirmation===digest,"STALE_PREVIEW");
+      const confirmed = confirmation({rollback:1,operationId,digest:row.digest,actor,backup:row.backup},digest);
+      if (digest!==undefined) requireThat(confirmed.digest===digest,"STALE_PREVIEW");
       if (row.phase==="returned") return ready({operationId,rolledBack:true});
       const {view,data} = await check(row);
       if (view.status!=="READY") return view;
       verifyPaths(root,data.outputs,row.phase==="active"?"active":"partial");
-      if (digest===undefined) return ready({operationId,digest:confirmation,remove:view.targets,project:row.project});
+      if (digest===undefined) return ready({operationId,...confirmed,remove:view.targets,project:row.project});
       if (row.phase!=="returning") {
         row = {...row,phase:"returning",done:[]};
         store(row);
@@ -140,7 +163,7 @@ export function createMigration(options) {
       const {view,data,digest} = await collectView();
       if (view.status!=="READY") return view;
       empty(data);
-      return {...view,digest,backup:backupPath(root,"operation-id").replace(/backup-[a-f0-9]+\.json$/,"backup-<sha256(operationId)>.json"),
+      return {...view,...confirmation(digest),backup:backupPath(root,"operation-id").replace(/backup-[a-f0-9]+\.json$/,"backup-<sha256(operationId)>.json"),
         restrictions:["EXCLUSIVE_ACCESS_REQUIRED","NO_NEW_WORK_BEFORE_ROLLBACK"]};
     }),
     apply:input=>attempt(()=>apply(input)),

@@ -86,6 +86,10 @@ export interface Desktop {
   /** Проверка без изменения чата, доступная до и после его открытия. */
   confirmIntent?(threadId: string, intent: Intent): Promise<boolean>;
   enqueue(threadId: string, clientUserMessageId: string, text: string): Promise<{ queueId: string }>;
+  /** Одно подтверждение доставки в очереди или истории. Выполнение задания проверяется отдельно. */
+  lookup?(threadId: string, operationId: string): Promise<
+    {status:"READY";queueId:string} | {status:"READY";turnId:string} | {status:"UNKNOWN"|"BLOCKED"}
+  >;
   queue(threadId: string, cursor?: string): Promise<Page<Submission>>;
   /** От новых ходов к старым, в том числе между страницами. */
   turns(threadId: string, cursor?: string): Promise<Page<Turn>>;

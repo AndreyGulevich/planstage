@@ -40,5 +40,12 @@ test("Изолированный UI ядра, проверка сеанса, д�
   const result=await invoke("read",input);
   assert.equal(result.next,null);
   assert.equal(result.eligible[0].status,"BLOCKED");
-  assert.deepEqual(result,JSON.parse(JSON.stringify(await createPlanStageCore({root}).read(input))));
+  const sameSnapshot=data=>{
+    for(const axis of Object.values(data.axes)) {
+      assert.ok(Number.isFinite(Date.parse(axis.observedAt)));
+      delete axis.observedAt;
+    }
+    return data;
+  };
+  assert.deepEqual(sameSnapshot(result),sameSnapshot(JSON.parse(JSON.stringify(await createPlanStageCore({root}).read(input)))));
 });

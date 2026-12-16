@@ -1,0 +1,955 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createPlanStageCore, coreDecision } from '../../dist/index.js'
+
+const create = { action: 'create', id: 'timer', title: 'Таймер', tasks: [{ id: 'T', title: 'Сигнал' }] }
+const request = (action, fields = {}) => ({ id: 'timer', action, ...fields })
+const ready = value => { assert.equal(value.status, 'READY', JSON.stringify(value.reasons)); return value }
+function project(t, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'planstage-decision-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const api = createPlanStageCore({ root, ...options })
+  const run = async (action, fields) => {
+    const input = request(action, fields)
+    const { digest, operationId } = ready(await api.preview(input))
+    return ready(await api.apply({ ...input, operationId, digest }))
+  }
+  return { root, api, run }
+}
+const finish = { unit: 'T' }
+const check = { id: 'C', type: 'unit', unit: 'T' }
+const passed = { passed: true, observed: 'Сигнал прозвучал', selected: 1, executed: 1, skipped: 0, failed: 0 }
+
+test('R04. Несовместимые типы одной проверки запрещают активацию', async t => {
+  const { api } = project(t, { policy: { checks: { rules: [{ ...check, required: true }] } } })
+  const view = await api.preview({ ...create, checks: [{ ...check, type: 'lint', required: false }] })
+  assert.equal(view.status, 'BLOCKED')
+  assert.equal(view.reasons[0].code, 'CHECK_CONFLICT')
+})
+for (const policy of ['strict', 'adaptive']) test('R04. Неизвестный охват не закрывает ' + policy, async t => {
+  const { api, run } = project(t, { policy: { checks: { policy } },
+    observe: () => policy === 'strict' ? {} : { analysis: { complete: false } } })
+  await run('create', create)
+  await run('finish', finish)
+  for (const action of ['verify', 'accept', 'complete']) {
+    const view = await api.preview(request(action))
+    assert.equal(view.status, 'UNKNOWN', action)
+    assert.ok(view.reasons.some(r => r.code === 'COVERAGE_UNKNOWN'))
+  }
+  assert.equal((await api.read(request('status'))).plan.status, 'active')
+  assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+})
+
+test('R05. Байты предка и транзитивного входа меняют ключ, флажок его сохраняет, focused не заменяет final', async t => {
+  let calls = 0
+  const { api, run, root } = project(t, {
+    runners: { C: { version: '1', run() { calls++; return passed } } },
+    analysis: { analyzers: ['dependencies'], paths: ['timer.js'], dependencies: { 'timer.js': ['api.js'], 'api.js': ['config.js'] } }
+  })
+  for (const file of ['timer.js', 'api.js', 'config.js']) writeFileSync(join(root, file), '60')
+  await run('create', { ...create, tasks: [{ id: 'S', kind: 'stage', title: 'Логика', paths: ['timer.js'] },
+    { ...create.tasks[0], parent: 'S' }], checks: [check] })
+  await run('verify', { mode: 'plan' })
+  assert.equal(calls, 0)
+  await run('verify')
+  await run('finish', finish)
+  await run('verify')
+  assert.equal(calls, 1)
+  ready(await api.preview(request('complete')))
+  writeFileSync(join(root, 'config.js'), '90')
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  const result = await run('verify', { mode: 'focused', focus: 'T' })
+  assert.equal(result.outcome.mode, 'focused')
+  await run('verify', { mode: 'focused', focus: 'T' })
+  assert.equal(calls, 2)
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  await run('verify')
+  writeFileSync(join(root, 'timer.js'), '90')
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  await run('verify')
+  assert.equal(calls, 4)
+  await run('complete')
+})
+
+test('R06. Необязательное правило не исполняет требование ревью', async t => {
+  const { api, run } = project(t, { policy: { review: { rules: [{ required: false, source: 'user' }] },
+    acceptance: { require: ['review'] } } })
+  await run('create', create)
+  await run('finish', finish)
+  const result = await api.preview(request('complete'))
+  assert.equal(result.status, 'BLOCKED')
+  assert.ok(result.reasons.some(r => r.code === 'REVIEW_POLICY'))
+})
+
+test('R06. Одобрение архитектуры действует на создание, активацию и старт', async t => {
+  const { api, run } = project(t, { policy: { review: { plan: { required: true, source: 'user', type: 'architecture' } } } })
+  assert.notEqual((await api.preview(create)).status, 'READY')
+  await run('propose', { ...create, action: 'propose' })
+  await run('review', { type: 'requirements' })
+  assert.notEqual((await api.preview(request('activate'))).status, 'READY')
+  await run('review', { type: 'architecture', subject: { kind: 'plan', id: 'timer' } })
+  await run('activate')
+  await run('begin', finish)
+})
+
+test('R07. Флажок не снимает предел задачи и этапа', async t => {
+  const sizes = { T: { added: 100, deleted: 0 }, S: { added: 100, deleted: 0 } }
+  const { api, run, root } = project(t, { observe: () => ({ sizes }), policy: {
+    execution: { size: { task: { mode: 'hard', limit: 1 }, stage: { mode: 'hard', limit: 3 } } } } })
+  await run('create', { ...create, tasks: [{ id: 'S', kind: 'stage', title: 'Логика' }, { ...create.tasks[0], parent: 'S' }] })
+  const path = join(root, 'docs/plans/timer.md')
+  writeFileSync(path, readFileSync(path, 'utf8').replace('[ ] Сигнал', '[x] Сигнал'))
+  const close = await api.preview(request('complete'))
+  assert.equal(close.status, 'BLOCKED')
+  assert.deepEqual(close.reasons.filter(r => r.code === 'SIZE_LIMIT').map(r => r.target).sort(), ['S', 'T'])
+  sizes.S.added = sizes.T.added = 1
+  sizes.T.ambiguous = true
+  assert.equal((await api.preview(request('complete'))).status, 'UNKNOWN')
+  sizes.T.ambiguous = false
+  await run('complete')
+})
+
+test('R14. Настраиваемый владелец получает и передаёт те же права', async t => {
+  const policy = { coordination: { mode: 'custom', assignment: 'single-owner', identity: 'local' } }
+  const { api, run, root } = project(t, { policy, actor: { id: 'alice' } })
+  await run('create', create)
+  const next = request('next')
+  assert.equal(ready(await api.read(next)).next.id, 'T')
+  const bob = createPlanStageCore({ root, policy, actor: { id: 'bob' } })
+  assert.notEqual((await bob.read(next)).status, 'READY')
+  await run('transfer', { owner: 'bob', reason: 'Смена' })
+  assert.equal(ready(await bob.read(next)).next.id, 'T')
+  assert.notEqual((await api.read(next)).status, 'READY')
+})
+
+test('R06. Изменение одной задачи сохраняет независимое решение и отменяет связанное', async t => {
+  const rules = ['T', 'B'].map(id => ({ type: 'architecture', source: 'user', subject: { kind: 'task', id } }))
+  const { api, run } = project(t, { policy: { review: { mode: 'impact', rules } } })
+  const tasks = [...create.tasks, { id: 'B', title: 'Вывод' }]
+  await run('create', { ...create, tasks, checks: [{ ...check, unit: 'B', required: false }] })
+  for (const { type, subject } of rules) await run('review', { type, subject })
+  const revision = await run('revise', { reason: 'Корректировка', change: { units: [tasks[0], { ...tasks[1], title: 'Новый вывод' }] } })
+  assert.deepEqual(revision.impact.subjects.sort(), ['B', 'C'])
+  ready(await api.preview(request('begin', finish)))
+  assert.notEqual((await api.preview(request('begin', { unit: 'B' }))).status, 'READY')
+  const review = { type: 'architecture', subject: rules[1].subject }
+  await run('review', { ...review, remarks: [{ id: 'R', required: true, text: 'Неясный текст' }] })
+  assert.notEqual((await api.preview(request('begin', { unit: 'B' }))).status, 'READY')
+  await run('review', { ...review, remarks: [{ id: 'R', required: true, resolved: true, response: 'Проверено' }] })
+  await run('begin', { unit: 'B' })
+})
+
+test('R15. При разбиении старые ключи остаются в истории и не передают прогресс', async t => {
+  const { api, run } = project(t)
+  await run('create', create)
+  await run('finish', finish)
+  const units = ['A', 'B'].map(id => ({ id, title: id }))
+  const transform = { kind: 'split', from: ['T'], to: ['A', 'B'], mapping: { T: ['A', 'B'] } }
+  const input = { reason: 'Два сигнала', change: { units, transform } }
+  const invalid = structuredClone(input)
+  invalid.change.transform.mapping.T.pop()
+  assert.equal((await api.preview(request('revise', invalid))).status, 'BLOCKED')
+  await run('revise', input)
+  const { plan, history } = ready(await api.read(request('status')))
+  assert.deepEqual(history.at(-1).transform, transform)
+  assert.equal(plan.units.find(u => u.id === 'T').retired, true)
+  assert.ok(plan.units.filter(u => u.id !== 'T').every(u => u.progress === 'pending'))
+  assert.equal((await api.preview(request('complete'))).status, 'BLOCKED')
+  await run('revise', { reason: 'Один этап', change: { units: [{ id: 'S', title: 'Итог', kind: 'stage' }],
+    transform: { kind: 'merge', from: ['A', 'B'], to: ['S'], mapping: { A: ['S'], B: ['S'] } } } })
+  await run('finish', { unit: 'S' })
+  await run('complete')
+})
+
+test('R15. Выбор поставки не заменяет доказательство, отзыв отменяет допуск', async t => {
+  const policy = { delivery: { strategy: 'plan', provider: 'git', target: 'main' } }
+  let preserved, revoked = false
+  const { api, run } = project(t, { policy, observe: ({ plan }) => ({
+    deliveries: ['one', 'two'].map(id => ({ id, units: ['plan'], source: 'git', project: plan.project,
+      plan: plan.id, target: 'main', revision: coreDecision.decisionRevision(plan), input: id, output: 'build',
+      policyDigest: coreDecision.decisionPolicyDigest(policy), author: 'alice', integrated: true, authorized: true,
+      complete: true, revoked: id === 'two' && revoked, observedAt: '2026-03-10T12:00:00Z', preserved }))
+  }) })
+  await run('create', create)
+  await run('finish', finish)
+  const found = await api.read(request('candidates', finish))
+  assert.equal(found.status, 'UNKNOWN')
+  assert.equal(found.candidates.length, 2)
+  const link = { source: 'git', externalId: 'two', target: 'main', unit: 'T' }
+  assert.equal((await api.preview(request('link', { ...link, target: 'release' }))).status, 'BLOCKED')
+  await run('link', link)
+  assert.equal((await api.preview(request('complete'))).status, 'UNKNOWN')
+  preserved = true
+  const view = ready(await api.preview(request('complete')))
+  assert.deepEqual(view.receipt.basis.deliveries.map(row => row.id), ['two'])
+  revoked = true
+  assert.equal((await api.preview(request('complete'))).status, 'BLOCKED')
+})
+
+test('R16. Основание приёмки отделено от нового поколения поставщика и текущей отмены', async t => {
+  const from = { project: 'demo', plan: 'timer', kind: 'plan', id: 'timer' }
+  const to = { project: 'api', plan: 'server', kind: 'contract', id: 'service' }
+  let generation = 1
+  const { api, run, root } = project(t, { project: 'demo', workspace: () => ({
+    projects: [{ id: 'demo' }, { id: 'api' }], links: [{ type: 'consumes', from, to }],
+    evidence: [{ ...to, source: 'ci', published: true, verified: true, generation, revision: 'v' + generation,
+      proof: 'build/' + (generation + 4) }]
+  }) })
+  await run('create', create)
+  await run('finish', finish)
+  const { receipt } = await run('complete')
+  assert.equal(receipt.basis.workspace[0].generation, 1)
+  generation = 2
+  const { axes, workspace } = ready(await api.read(request('status')))
+  assert.equal(axes.execution.state, 'done')
+  assert.equal(axes.acceptance.state, 'accepted')
+  assert.equal(workspace.basis[0].generation, 2)
+  await run('revert', { reason: 'Отменён', reference: 'rollback/1' })
+  assert.equal(ready(await api.read(request('status'))).axes.delivery.state, 'reverted')
+  await run('archive')
+  await run('restore')
+  await run('reopen', { reason: 'Повтор' })
+  const history = ready(await api.read(request('receipt', { generation: 1 })))
+  assert.equal(history.receipt.basis.workspace[0].proof, 'build/5')
+  const path = join(root, '.planstage/receipts/timer/1.json')
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  data.receipt.basis.workspace[0].generation++
+  data.checksum = coreDecision.decisionPolicyDigest(data.receipt)
+  writeFileSync(path, JSON.stringify(data))
+  assert.equal((await api.read(request('receipt', { generation: 1 }))).status, 'BLOCKED')
+})
+
+test('R06, R16. Служебные поля решений не попадают в статус и протокол, лишние голоса не учитываются', async t => {
+  const policy = { review: { plan: { required: true, source: 'user' } }, acceptance: { mode: 'manual' } }
+  const { api, run } = project(t, { policy, observe: ({ plan }) => {
+    const row = { subject: 'plan', source: 'user', id: 'alice', authorized: true, decision: 'approved',
+      policyDigest: coreDecision.decisionPolicyDigest(policy), revision: coreDecision.decisionRevision(plan),
+      extra: 'private-value', remarks: [{ id: 'x', text: 'Уточнено', extra: 'private-value' }] }
+    return { reviews: [row], acceptances: [{ ...row, id: 'bob' }, { ...row, id: 'eve' }] }
+  } })
+  await run('create', create)
+  await run('finish', finish)
+  const status = ready(await api.read(request('status')))
+  assert.equal(JSON.stringify(status).includes('private-value'), false)
+  const result = await run('complete')
+  assert.equal(JSON.stringify(result).includes('private-value'), false)
+  assert.deepEqual(result.receipt.basis.approvals.map(a => a.id), ['alice', 'bob'])
+})
+
+test('R07. Проверка зависимости перед приёмкой и при закрытии учитывает отмену результата', async t => {
+  let delivered = true
+  const { api, run } = project(t, { observe: () => ({ dependencies: { T: { delivered } } }) })
+  await run('create', { ...create, tasks: [...create.tasks, { id: 'B', title: 'Вывод', dependsOn: [{ id: 'T', condition: 'delivered' }] }] })
+  for (const unit of ['T', 'B']) await run('finish', { unit })
+  delivered = false
+  for (const action of ['accept', 'complete']) {
+    const view = await api.preview(request(action))
+    assert.equal(view.status, 'BLOCKED')
+    assert.ok(view.reasons.some(r => r.code === 'DEPENDENCY_CONDITION'))
+  }
+  delivered = true
+  await run('complete')
+})
+
+test('R05. Режимы не расширяют область проверки, срок и точная сборка проверяются отдельно', async t => {
+  let build = '5'
+  const runner = { version: '1', noFilesReason: 'Проверка артефакта', run: () => passed }
+  const { api, run } = project(t, { runners: { C: runner, D: runner }, policy: { checks: { exactBuild: true } },
+    observe: () => ({ build, analysis: { checks: ['D'], complete: true } }) })
+  await run('create', { ...create, tasks: [{ id: 'S', kind: 'stage', title: 'Логика' },
+    { ...create.tasks[0], parent: 'S' }, { id: 'B', title: 'Запуск' }],
+  checks: [check, { ...check, id: 'D', unit: 'B', required: false }] })
+  await run('finish', finish)
+  await run('finish', { unit: 'B' })
+  for (const [mode, focus, ids] of [['stage', 'S', ['C']], ['affected', undefined, ['C', 'D']], ['full', undefined, ['C', 'D']]]) {
+    const result = await run('verify', { mode, focus })
+    assert.deepEqual(result.outcome.results.map(r => r.id), ids)
+    assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  }
+  await run('verify')
+  ready(await api.preview(request('complete')))
+  build = '6'
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  await run('verify')
+  runner.ttl = 0
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+})
+
+test('R05. Отсутствующий вход для точной сборки запрещает зачёт', async t => {
+  const { api, run } = project(t, { policy: { checks: { exactBuild: true } },
+    runners: { C: { version: '1', noFilesReason: 'Проверка артефакта', run: () => passed } } })
+  await run('create', { ...create, checks: [check] })
+  assert.equal((await api.preview(request('verify'))).status, 'UNKNOWN')
+})
+
+test('R14. Перенос всего рабочего каталога не переносит локальные полномочия', async t => {
+  const options = { policy: { coordination: { mode: 'custom', assignment: 'single-owner', identity: 'local' } },
+    actor: { id: 'alice' } }
+  const first = project(t, options)
+  const copy = project(t, options)
+  await first.run('create', create)
+  cpSync(first.root, copy.root, { recursive: true })
+  ready(await first.api.preview(request('begin', finish)))
+  assert.notEqual((await copy.api.preview(request('begin', finish))).status, 'READY')
+  assert.notEqual((await copy.api.preview(request('transfer', { owner: 'bob', reason: 'Переезд' }))).status, 'READY')
+})
+
+test('R16. Частичная приёмка учитывает только проверки своей области и сквозные условия', async t => {
+  const runner = { version: '1', noFilesReason: 'Модель', run: () => passed }
+  const { api, run } = project(t, { policy: { acceptance: { mode: 'manual' } }, runners: { C: runner } })
+  await run('create', { ...create, tasks: [...create.tasks, { id: 'B', title: 'Предел' }],
+    checks: [check, { id: 'D', type: 'unit', unit: 'B' }] })
+  await run('finish', finish)
+  await run('verify', { mode: 'focused', focus: 'T' })
+  await run('accept', finish)
+  assert.notEqual((await api.preview(request('accept', { unit: 'B' }))).status, 'READY')
+  await run('finish', { unit: 'B' })
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+})
+
+test('R16. Протокол с действующим исключением не меняется при его отзыве', async t => {
+  const policy = { acceptance: { require: ['release'], exceptions: { release: ['defer'] } } }
+  let revoked = false
+  const { api, run } = project(t, { policy, observe: ({ plan }) => ({
+    release: { status: 'BLOCKED' }, exceptions: [{ id: 'alice', kind: 'defer', subject: 'plan', condition: 'release',
+      reason: 'Нет окна', responsible: 'bob', followUp: 'NEXT', decision: 'approved', revoked, authorized: true,
+      revision: coreDecision.decisionRevision(plan), policyDigest: coreDecision.decisionPolicyDigest(policy) }]
+  }) })
+  await run('create', create)
+  await run('finish', finish)
+  const { receipt } = await run('complete')
+  assert.equal(receipt.basis.exceptions[0].responsible, 'bob')
+  revoked = true
+  const status = ready(await api.read(request('status')))
+  assert.equal(status.axes.acceptance.current, 'BLOCKED')
+  assert.deepEqual(ready(await api.read(request('receipt'))).receipt, receipt)
+})
+
+test('Ревью. План не принимает голос задачи со служебным ID', async t => {
+  const policy = { acceptance: { mode: 'manual' } }
+  const { api, run } = project(t, { policy, observe: ({ plan }) => ({
+    acceptances: [{ subject: 'plan', scope: { kind: 'task', id: 'plan' }, source: 'user', id: 'alice',
+      authorized: true, decision: 'approved', policyDigest: coreDecision.decisionPolicyDigest(policy),
+      revision: coreDecision.decisionRevision(plan) }]
+  }) })
+  await run('create', create)
+  await run('finish', finish)
+  assert.equal((await api.preview(request('complete'))).status, 'BLOCKED')
+  await run('accept')
+  await run('complete')
+  assert.equal((await api.preview({ ...create, id: 'another', tasks: [{ id: 'plan', title: 'Задача' }] })).status, 'BLOCKED')
+})
+
+test('Ревью. Изменившийся раздел документа требует нового согласования', async t => {
+  const subject = { kind: 'section', id: 'timeout' }
+  const documents = timeout => ({ design: { text: 'Таймер', sections: { timeout } } })
+  const { api, run } = project(t, { policy: { review: { mode: 'impact', rules: [{ subject, source: 'user' }] } } })
+  await run('create', { ...create, documents: documents('30') })
+  await run('review', { subject })
+  ready(await api.preview(request('begin', finish)))
+  const result = await run('revise', { reason: 'Настройка', change: { documents: documents('60') } })
+  assert.ok(result.impact.subjects.includes('timeout'))
+  assert.equal((await api.preview(request('begin', finish))).status, 'BLOCKED')
+  await run('review', { subject })
+  await run('begin', finish)
+})
+
+test('Ревью. Изменение кода во время проверки не блокирует следующий запуск', async t => {
+  let calls = 0
+  const { api, root, run } = project(t, { runners: { C: { version: '1', run() {
+    if (!calls++) writeFileSync(join(root, 'timer.js'), '90')
+    return passed
+  } } } })
+  writeFileSync(join(root, 'timer.js'), '60')
+  await run('create', { ...create, checks: [{ ...check, files: ['timer.js'] }] })
+  await run('finish', finish)
+  const input = request('verify')
+  const { operationId, digest } = ready(await api.preview(input))
+  const result = await api.apply({ ...input, operationId, digest })
+  assert.equal(result.status, 'UNKNOWN')
+  assert.ok(result.reasons.some(r => r.code === 'INPUT_CHANGED'))
+  assert.deepEqual((await api.read()).pending, [])
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  assert.deepEqual(await api.recover({ operationId }), JSON.parse(JSON.stringify(result)))
+  await run('verify')
+  assert.equal(calls, 2)
+  await run('complete')
+})
+
+test('Смена входа необязательного CHECK оставляет отчёт без зачёта и не блокирует новый запуск', async t => {
+  let calls = 0
+  const { api, root, run } = project(t, { runners: { C: { version: '1', run() {
+    if (!calls++) writeFileSync(join(root, 'timer.js'), '90')
+    return passed
+  } } } })
+  writeFileSync(join(root, 'timer.js'), '60')
+  await run('create', { ...create, checks: [{ ...check, required: false, files: ['timer.js'] }] })
+  const result = await run('verify')
+  assert.equal(result.outcome.results[0].code, 'INPUT_CHANGED')
+  assert.deepEqual((await api.read()).pending, [])
+  assert.deepEqual(await api.recover({ operationId: result.operationId }), JSON.parse(JSON.stringify(result)))
+  assert.equal((await run('verify')).outcome.results[0].status, 'READY')
+  assert.equal(calls, 2)
+})
+
+test('Ревью. Последняя проверка изменила уже проверенный файл первой', async t => {
+  let calls = 0
+  const runner = run => ({ version: '1', resources: ['локальный процесс'], run })
+  const { root, api, run } = project(t, { runners: {
+    C: runner(() => passed),
+    D: runner(() => {
+      if (!calls++) writeFileSync(join(root, 'timer.js'), '90')
+      return passed
+    })
+  } })
+  writeFileSync(join(root, 'timer.js'), '60')
+  writeFileSync(join(root, 'other.js'), 'abc')
+  await run('create', { ...create, checks: [{ ...check, files: ['timer.js'] }, { ...check, id: 'D', files: ['other.js'] }] })
+  const input = request('verify')
+  const { operationId, digest } = ready(await api.preview(input))
+  const result = await api.apply({ ...input, operationId, digest })
+  assert.equal(result.status, 'UNKNOWN')
+  assert.ok(result.reasons.some(r => r.code === 'INPUT_CHANGED' && r.message === 'C'))
+  assert.deepEqual((await api.read()).pending, [])
+  await run('verify')
+})
+
+test('B04. Группа, требование и соседний этап', async t => {
+  const { api, run } = project(t, { policy: { acceptance: { mode: 'manual' } } })
+  const subject = { kind: 'group', id: 'G' }
+  await run('create', { ...create, tasks: [{ ...subject, title: 'Время' },
+    { id: 'A', title: 'Сигнал', parent: 'G' }, { id: 'B', title: 'Вывод', kind: 'stage' }] })
+  await run('finish', { unit: 'A' })
+  const group = await run('accept', { unit: 'G' })
+  assert.equal(group.approval.scope.kind, 'group')
+  assert.deepEqual(ready(await api.preview(request('accept', { subject }))).approval.scope, subject)
+  for (const fields of [{ subject, unit: 'A' }, { subject: { kind: 'requirement', id: 'A' } },
+    { subject: { kind: 'task', id: 'G' } }, { subject: { kind: 'group', id: 'X' } }])
+    assert.equal((await api.preview(request('accept', fields))).status, 'BLOCKED')
+  assert.equal((await api.preview(request('review', { subject }))).status, 'BLOCKED')
+  assert.equal((await api.preview(request('accept'))).status, 'BLOCKED')
+  await run('finish', { unit: 'B' })
+  assert.equal((await api.preview(request('complete'))).status, 'BLOCKED')
+  await run('accept')
+  const { receipt } = await run('complete')
+  await run('reopen', { reason: 'Корректировка' })
+  await run('activate')
+  for (const unit of ['A', 'B']) await run('finish', { unit })
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  const next = await run('accept', { subject })
+  assert.equal(next.approval.supersedes, undefined)
+  const { acceptances } = ready(await api.read(request('status')))
+  assert.deepEqual(acceptances.map(r => [r.scope.kind, r.generation, r.superseded]),
+    [['group', 1, false], ['plan', 1, false], ['group', 2, false]])
+  assert.deepEqual(ready(await api.read(request('receipt', { generation: 1 }))).receipt, receipt)
+  await run('accept')
+  await run('complete')
+})
+
+test('B04. Группа учитывает общего предка один раз и требует хотя бы один результат', async t => {
+  const { run, api } = project(t, { policy: { acceptance: { mode: 'manual' },
+    execution: { size: { stage: { mode: 'warn', limit: 1 } } } },
+    observe: () => ({ sizes: { S: { added: 5, deleted: 0 } } }) })
+  const subject = { kind: 'group', id: 'G' }
+  await run('create', { ...create, tasks: [{ ...subject, title: 'Время' },
+    { kind: 'stage', id: 'S', parent: 'G', title: 'Сигнал' },
+    ...['A', 'B'].map(id => ({ id, parent: 'S', title: id })),
+    { kind: 'group', id: 'Z', title: 'Нет результатов', required: false }] })
+  for (const unit of ['A', 'B']) await run('finish', { unit })
+  const { plan, decision } = await run('accept', { subject })
+  assert.deepEqual(decision.measurements.map(m => m.unit), ['S'])
+  assert.deepEqual(decision.warnings.map(r => r.code), ['SIZE_LIMIT'])
+  assert.deepEqual(coreDecision.resolveAcceptanceSubject(plan, { subject }).units, ['G', 'S', 'A', 'B'])
+  assert.equal((await api.preview(request('accept', { unit: 'Z' }))).status, 'BLOCKED')
+})
+
+function deliverySnapshot(api, source, scenario, actorRole, policy) {
+  const now = '2026-03-10T12:00:00Z'
+  const server = 'demo.invalid', project = 'demo'
+  const plan = { version: 5, project, id: 'P', generation: 1, title: 'Release', goal: 'Send',
+    layout: 'file', schema: 'lightweight', workflow: 'guided', type: 'feature', status: 'active',
+    units: ['A', 'B'].map(id => ({ id, kind: 'stage', title: id, criterion: id, progress: 'done' })),
+    checks: [], requirements: [], documents: {} }
+  const scope = { project, server, source }
+  const identity = { ...scope, id: actorRole === 'delegate' ? 'bob' : 'alice', kind: 'human', authorized: true, revoked: false }
+  const revision = api.decisionRevision(plan), generation = 1
+  const owner = { ...scope, id: 'alice', revision, generation }
+  const delegations = [{ from: 'alice', to: 'bob', generation, actions: ['complete'],
+    expiresAt: '2026-03-11T00:00:00Z', revoked: scenario === 'delegate-revoked' }]
+  const common = { ...scope, plan: plan.id, generation, revision, policyDigest: api.decisionPolicyDigest(policy),
+    authorized: true, revoked: false, target: 'main', extra: 'private-value' }
+  const job = { name: 'test', revision: 'dest', passed: true, target: 'main' }
+  const first = { ...common, id: 'm1', units: ['A', 'B'], input: 'src', output: 'dest', author: 'alice',
+    integrated: true, preserved: true, complete: true, authorVerified: true, observedAt: now, method: 'merge',
+    jobs: [job], jobsComplete: true }
+  const deliveries = { records: [first], complete: true, head: 'dest' }
+  const review = { ...common, id: 'carol', type: 'code', decision: 'approved', subject: { kind: 'change', id: 'm1' },
+    input: 'src', output: 'dest', independent: true, merged: true, mergeVerified: true, inBase: true }
+  const reviews = { records: [review], complete: true, authors: ['alice'], authorsComplete: true }
+  switch (scenario) {
+    case 'stage': first.units = ['A']; deliveries.records.push({ ...first, id: 'm2', units: ['B'] }); break
+    case 'incremental':
+      Object.assign(first, { part: 'one', position: 1 })
+      deliveries.records.push({ ...first, id: 'm2', part: 'two', position: 2 })
+      break
+    case 'manual': first.source = 'manual'; break
+    case 'direct': first.method = 'direct'; break
+    case 'epic': first.epic = 'integration'; first.epicIntegrated = true; break
+    case 'squash': case 'rebase': first.method = scenario; first.contentVerified = true; break
+    case 'foreign-merge': first.project = 'other'; break
+    case 'revoked': first.revoked = true; break
+    case 'new-revision': plan.goal = 'Updated'; owner.revision = api.decisionRevision(plan); break
+    case 'partial': deliveries.complete = false; break
+    case 'partial-jobs': first.jobsComplete = false; break
+    case 'source-ci': job.revision = 'src'; break
+    case 'cancelled': job.cancelled = true; break
+    case 'retry': first.jobs.unshift({ ...job, cancelled: true, superseded: true }); break
+    case 'review-revoked': review.revoked = true; break
+    case 'review-stale': first.input = 'new'; break
+    case 'offline': return { plan, now, identity, owner, delegations, deliveries: null, reviews, manualShaEdits: 0 }
+  }
+  return { plan, now, identity, owner, delegations, deliveries, reviews, manualShaEdits: 0 }
+}
+
+for (const source of ['gitlab', 'github']) test(source + '. Точная цель, отзыв и полнота наблюдений', async t => {
+  const server = 'demo.invalid', project = 'demo'
+  const policy = { delivery: { strategy: 'plan', provider: source, server, target: 'main', exactHead: true, jobs: ['test'] },
+    coordination: { mode: 'single-owner', identity: source, server },
+    review: { rules: [{ type: 'code', subject: { kind: 'change', id: 'm1' }, source, independent: true, requireMerge: true }] } }
+  const evaluate = async (scenario, patch = () => {}, refresh = () => {}) => {
+    const snapshot = deliverySnapshot(coreDecision, source, scenario, 'owner', policy)
+    patch(snapshot, snapshot.deliveries?.records[0], snapshot.reviews.records[0])
+    const { plan, now, owner } = snapshot
+    const client = { server, project, identity: () => snapshot.identity, reviews: () => snapshot.reviews,
+      deliveries() { if (scenario === 'offline') throw Error('private-value'); return snapshot.deliveries } }
+    const result = await coreDecision.registerDecisionClients({ [source]: client }).observe({ plan, policy, now })
+    assert.ok(!JSON.stringify(result).includes('private-value'))
+    refresh(result.facts)
+    const decision = coreDecision.decide({ plan, now, policy, action: 'complete', actor: result.actor, facts: { owner, links: snapshot.links, ...result.facts } })
+    return result.status === 'BLOCKED' ? result : decision
+  }
+  for (const [expected, scenarios] of Object.entries({
+    READY: ['plan', 'retry'], UNKNOWN: ['offline', 'partial', 'partial-jobs'],
+    BLOCKED: ['new-revision', 'foreign-merge', 'source-ci', 'cancelled', 'revoked', 'review-revoked', 'review-stale']
+  })) for (const scenario of scenarios) {
+    const result = await evaluate(scenario)
+    assert.equal(result.status, expected, scenario + JSON.stringify(result.reasons))
+  }
+  const stale = await evaluate('plan', undefined, facts => { facts.deliveries[0].input = 'new' })
+  assert.equal(stale.status, 'BLOCKED')
+  const partial = await evaluate('cancelled', (s, r) => { r.jobsComplete = false })
+  assert.equal(partial.status, 'BLOCKED')
+  assert.deepEqual(partial.reasons.map(r => r.code).sort(), ['JOB_REQUIRED', 'JOB_UNKNOWN'])
+  await t.test('Выбранная поставка может находиться на следующей странице', async () => {
+    const other = (s, r) => { r.id = 'm2'; s.links = { plan: 'm1' } }
+    const incomplete = await evaluate('partial', other)
+    assert.equal(incomplete.status, 'UNKNOWN', JSON.stringify(incomplete.reasons))
+    assert.ok(incomplete.reasons.every(r => r.status === 'UNKNOWN'))
+    assert.ok(incomplete.reasons.some(r => r.code === 'DELIVERY_INCOMPLETE'))
+    const complete = await evaluate('plan', other)
+    assert.equal(complete.status, 'BLOCKED')
+    assert.ok(complete.reasons.some(r => r.code === 'DELIVERY_MISSING'))
+    assert.equal((await evaluate('review-revoked', (s, r) => {
+      other(s, r)
+      s.deliveries.complete = false
+    })).status, 'BLOCKED')
+  })
+  await t.test('Повреждённая запись не скрывает известный отказ задания', async () => {
+    for (const invalid of [null, {}, { name: 'test' }]) {
+      const result = await evaluate('plan', (s, r) => { r.jobs = [{ ...r.jobs[0], passed: false }, invalid] })
+      assert.equal(result.status, 'BLOCKED', JSON.stringify(result.reasons))
+      assert.deepEqual(result.reasons.map(r => r.code).sort(), ['JOB_REQUIRED', 'JOB_UNKNOWN'])
+      const incomplete = await evaluate('plan', (s, r) => { r.jobs.unshift(invalid) })
+      assert.equal(incomplete.status, 'UNKNOWN')
+    }
+  })
+  // Второй кандидат новее, но голос выдан только для m1.
+  for (const [chosen, expected] of [['m1', 'READY'], ['m2', 'BLOCKED'], [undefined, 'UNKNOWN']]) {
+    const decision = await evaluate('plan', (s, r) => {
+      s.deliveries.records.unshift({ ...r, id: 'm2', input: 'other' })
+      r.observedAt = '2026-03-10T11:00:00Z'
+      if (chosen) s.links = { plan: chosen }
+    })
+    assert.equal(decision.status, expected, JSON.stringify(decision.reasons))
+  }
+  for (const patch of [
+    s => { s.identity.source = 'external' }, s => { s.identity.server = 'other' },
+    s => { s.deliveries.head = 'other' }, (s, r) => { r.generation++ },
+    (s, r) => { r.jobs[0].target = 'branch' }, (s, r) => { r.jobs[0].project = 'other' },
+    (s, r) => { r.jobs[0].revoked = true }, (s, r, v) => { v.id = 'alice' },
+    (s, r, v) => { v.server = 'other' }, (s, r, v) => { v.target = 'release' },
+    (s, r, v) => { v.scope = v.subject; v.subject = 'm1'; v.input = 'other' },
+    (s, r, v) => { v.subject.id = 'm2' }, (s, r, v) => { v.generation++ }
+  ]) assert.equal((await evaluate('plan', patch)).status, 'BLOCKED', String(patch))
+  for (const patch of [
+    s => { s.reviews.complete = false }, s => { s.reviews.authorsComplete = false },
+    (s, r) => { delete r.jobsComplete }, (s, r) => { delete r.jobs[0].passed },
+    (s, r) => { r.jobs = [null] }, (s, r) => { delete r.jobs }
+  ]) assert.equal((await evaluate('plan', patch)).status, 'UNKNOWN', String(patch))
+})
+
+test('Поставка. Один архив и одинаковые случаи GitLab и GitHub через функцию и CLI стенда', async t => {
+  const { runDeliveryTrial, deliveryScenarios } = await import('../qualification/delivery.mjs')
+  const { trialExitCode } = await import('../qualification/run.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'planstage-delivery-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const [pack] = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', root]))
+  const archive = join(root, pack.filename)
+  execFileSync('tar', ['-xzf', archive, '-C', root])
+  symlinkSync(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'junction')
+  const candidate = join(root, 'package')
+  const packageDigest = createHash('sha256').update(readFileSync(archive)).digest('hex')
+  const module = join(root, 'trial.mjs')
+  const run = (code, trial) => {
+    writeFileSync(module, `import {coreDecision} from '${pathToFileURL(join(candidate, 'dist/index.js'))}'
+      ${deliverySnapshot}
+      export function createTrial(name) {
+        if (name !== 'delivery') throw Error('private-value')
+        const trial = ${JSON.stringify(trial)}
+        trial.client.read = ({scenario, actorRole, policy}) => deliverySnapshot(coreDecision, trial.source, scenario, actorRole, policy)
+        return trial
+      }`)
+    const result = spawnSync(process.execPath, ['tests/qualification/run.mjs', 'delivery', module], { encoding: 'utf8' })
+    assert.equal(result.status, code, result.stdout + result.stderr)
+    for (const value of [module, 'private-value', 'demo.invalid', 'alice']) assert.ok(!result.stdout.includes(value))
+    return JSON.parse(result.stdout).cases
+  }
+  let previous
+  for (const source of ['gitlab', 'github']) {
+    const read = ({ scenario, actorRole, policy }) => deliverySnapshot(coreDecision, source, scenario, actorRole, policy)
+    const trial = { source, candidate, packageDigest, environment: 'simulation', project: 'demo', scenarios: deliveryScenarios,
+      actors: { owner: 'alice', delegate: 'bob', reviewer: 'carol' }, policy: { server: 'demo.invalid', target: 'main',
+        jobs: ['test'], change: 'm1', groups: [['A', 'B']], parts: ['one', 'two'], epic: 'integration' },
+      client: { project: 'demo', server: 'demo.invalid', read } }
+    const rows = await runDeliveryTrial(trial)
+    assert.equal(rows.length, 23)
+    const falseAllows = rows.filter(r => r.expected !== 'READY' && r.actual === 'READY').length
+    const falseDenials = rows.filter(r => r.expected === 'READY' && r.actual !== 'READY').length
+    assert.equal(falseAllows + falseDenials, 0, JSON.stringify(rows.filter(r => r.expected !== r.actual)))
+    assert.equal(trialExitCode(rows), 0, JSON.stringify(rows.filter(r => r.limitations.length || r.expected !== r.actual)))
+    assert.deepEqual(run(0, trial), rows)
+    const summary = rows.map(r => [r.scenario, r.actorRole, r.actual, r.reasons])
+    if (previous) assert.deepEqual(previous, summary)
+    previous = summary
+    const missing = run(2, { ...trial, scenarios: ['plan'] })
+    assert.equal(missing.filter(r => r.limitations.includes('SCENARIO_MISSING')).length, rows.length - 1)
+    run(1, { ...trial, actors: { ...trial.actors, owner: 'other' } })
+    const unknown = await runDeliveryTrial({ ...trial, client: { ...trial.client, read: () => { throw Error('private-value') } } })
+    assert.equal(trialExitCode(unknown), 2)
+    assert.ok(unknown.every(r => r.actual === 'UNKNOWN' && r.limitations.length))
+    assert.ok(!JSON.stringify(unknown).includes('private-value'))
+  }
+})
+
+for (const source of ['github', 'gitlab']) test(source + '. Стабильная ссылка переживает повтор CI без редактирования SHA', async t => {
+  const server = 'demo.invalid'
+  const policy = { delivery: { strategy: 'plan', provider: source, server, target: 'main', exactHead: true, jobs: ['test'] } }
+  let head = 'a'.repeat(40), verified = head
+  const client = coreDecision.registerDecisionClients({ [source]: { server, project: 'demo',
+    deliveries({ project, plan, generation, revision, policyDigest, target }) {
+      const row = { source, server, project, plan, revision, policyDigest, target, units: ['plan'], generation,
+        input: 'topic', output: head, observedAt: '2026-03-10T12:00:00Z', complete: true, author: 'alice',
+        authorVerified: true, authorized: true, revoked: false, integrated: true, preserved: true, jobsComplete: true,
+        jobs: [{ name: 'test', revision: verified, passed: true }] }
+      return { head, complete: true, records: [{ ...row, id: 'm1' }, { ...row, id: 'm2' },
+        { ...row, id: 'm3', generation: generation + 1 }] }
+    } } })
+  const { root, api, run } = project(t, { project: 'demo', policy, observe: client.observe })
+  await run('create', create)
+  await run('finish', finish)
+  const file = join(root, 'docs/plans/timer.md')
+  const { candidates } = await api.read(request('candidates'))
+  assert.deepEqual(candidates.map(c => c.externalId), ['m1', 'm2'])
+  const { link } = await run('link', { source, target: 'main', externalId: 'm2' })
+  assert.equal(link.project, 'demo')
+  assert.equal(link.server, server)
+  assert.ok(!JSON.stringify(link).includes(head))
+  const before = readFileSync(file, 'utf8')
+  assert.match(before, /externalId: m2/)
+  assert.ok(!before.includes(head))
+  ready(await api.preview(request('complete')))
+  head = 'b'.repeat(40)
+  assert.equal((await api.preview(request('complete'))).status, 'BLOCKED')
+  verified = head
+  const { receipt } = ready(await api.preview(request('complete')))
+  assert.deepEqual(receipt.basis.deliveries.map(r => [r.id, r.output]), [['m2', head]])
+  assert.equal(readFileSync(file, 'utf8'), before)
+})
+
+async function groupProject(t) {
+  const subject = { kind: 'group', id: 'G' }
+  const to = { project: 'sdk', plan: 'deliver', kind: 'contract', id: 'api' }
+  const fact = { ...to, generation: 1, revision: 'v1', verified: true, published: true, source: 'ci', proof: 'job1' }
+  const link = { type: 'depends-on', condition: 'published', current: true, to,
+    from: { project: 'demo', plan: 'timer', kind: 'task', id: 'A' } }
+  const snapshot = { projects: [{ id: 'demo' }, { id: 'sdk' }], evidence: [fact], links: [link] }
+  const { api, root, run } = project(t, { project: 'demo', workspace: () => snapshot, observe: () => ({}),
+    policy: { acceptance: { mode: 'manual' } } })
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  await run('create', { ...create, tasks: [{ ...subject, title: 'Время' },
+    { id: 'A', title: 'Сигнал', parent: 'G' }, { id: 'B', title: 'Вывод' }] })
+  await run('finish', { unit: 'A' })
+  return { api, root, run, snapshot, fact, link, subject }
+}
+
+test('C01. Отзыв у A блокирует A, группу G и весь план, сохраняя допуск B', async t => {
+  const { api, fact, subject } = await groupProject(t)
+  fact.revoked = true
+  const group = await api.preview(request('accept', { subject }))
+  assert.equal(group.status, 'BLOCKED')
+  for (const result of [group, await api.preview(request('accept', { unit: 'G' })),
+    await api.preview(request('accept', { unit: 'A' })), await api.preview(request('accept')),
+    await api.read(request('evaluate', { operation: 'accept', params: { subject } }))]) {
+    assert.equal(result.status, 'BLOCKED')
+    assert.ok(result.reasons.some(r => r.code === 'DEPENDENCY_REVOKED'))
+  }
+  ready(await api.preview(request('begin', { unit: 'B' })))
+})
+
+for (const state of ['revoked', 'unavailable', 'mixed', 'changed']) {
+  test('C01. Изменение публикации после просмотра приёмки G не записывает голос — ' + state, async t => {
+    const { api, snapshot, fact, link, subject, root } = await groupProject(t)
+    const input = request('accept', { subject })
+    const path = join(root, 'docs/plans/timer.md')
+    const before = readFileSync(path)
+    const { operationId, digest } = ready(await api.preview(input))
+    if (state === 'changed') Object.assign(fact, { revision: 'v2', proof: 'job2' })
+    if (state === 'revoked' || state === 'mixed') fact.revoked = true
+    if (state === 'unavailable') snapshot.projects[1].access = false
+    if (state === 'mixed') snapshot.links.push({ ...link, to: { ...link.to, id: 'missing' } })
+    const apply = await api.apply({ ...input, operationId, digest })
+    assert.notEqual(apply.status, 'READY')
+    assert.equal(apply.status, state === 'unavailable' ? 'UNKNOWN' : 'BLOCKED')
+    if (state === 'mixed') assert.deepEqual(apply.reasons.map(r => r.code).sort(),
+      ['DEPENDENCY_REVOKED', 'DEPENDENCY_UNKNOWN'])
+    const votes = ready(await api.read(request('status'))).acceptances
+    assert.equal(votes.length, 0)
+    assert.deepEqual(readFileSync(path), before)
+  })
+}
+
+test('C01. Статус и вложенные решения берут публикации из одного снимка', async t => {
+  const { root, snapshot, fact } = await groupProject(t)
+  let calls = 0
+  const api = createPlanStageCore({ root, project: 'demo', observe: () => ({}), workspace: () => {
+    calls++
+    if (calls > 1) fact.revoked = true
+    return snapshot
+  }, policy: { acceptance: { mode: 'manual' } } })
+  const status = ready(await api.read(request('status')))
+  assert.equal(calls, 1)
+  assert.equal(status.workspace.status, 'READY')
+  assert.equal(status.eligible.find(row => row.id === 'B').status, 'READY')
+  assert.ok(!status.completion.reasons.some(r => r.code === 'DEPENDENCY_REVOKED'))
+})
+
+test('C01. После отзыва контракта текущее решение по целому пересчитывается, голос остаётся в истории', async t => {
+  const { api, fact, run } = await groupProject(t)
+  await run('finish', { unit: 'B' })
+  await run('accept')
+  assert.equal(ready(await api.read(request('status'))).axes.acceptance.current, 'READY')
+  fact.revoked = true
+  const status = ready(await api.read(request('status')))
+  assert.equal(status.axes.acceptance.current, 'BLOCKED')
+  assert.equal(status.acceptances.length, 1)
+  assert.equal(status.completion.status, 'BLOCKED')
+})
+
+async function resultVote(t, action) {
+  const vote = action === 'accept' ? {} : { type: 'code' }
+  const policy = action === 'accept' ? { acceptance: { mode: 'manual' } } :
+    { review: { rules: [{ ...vote, source: 'user' }] } }
+  let calls = 0
+  const { root, run, api } = project(t, { policy, runners: {
+    C: { version: '1', fresh: true, run() { calls++; return passed } }
+  } })
+  const file = join(root, 'app.js')
+  writeFileSync(file, 'v1')
+  await run('create', { ...create, checks: [{ id: 'C', type: 'unit', files: ['app.js'] }] })
+  await run('finish', finish)
+  await run('verify')
+  const original = await run(action, vote)
+  await run('verify')
+  const close = request('complete')
+  ready(await api.preview(close))
+  writeFileSync(file, 'v2')
+  assert.notEqual((await api.preview(close)).status, 'READY')
+  await run('verify')
+  assert.equal(calls, 3)
+  const complete = await api.preview(close)
+  if (complete.status === 'READY') await api.apply({ ...close, digest: complete.digest, operationId: complete.operationId })
+  assert.notEqual(complete.status, 'READY')
+  assert.equal((await api.read(request('status'))).plan.status, 'active')
+  assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+  const updated = await run(action, vote)
+  assert.match(updated.approval.result, /^[a-f0-9]{64}$/)
+  assert.notEqual(updated.approval.result, original.approval.result)
+  const { receipt } = await run('complete')
+  assert.equal(receipt.basis.approvals[0].result, updated.approval.result)
+}
+
+test('C03. Зелёный повтор после правки требует новой ручной приёмки', t => resultVote(t, 'accept'))
+test('C03. Зелёный повтор после правки требует нового ревью кода', t => resultVote(t, 'review'))
+
+for (const type of ['code', 'compliance', 'acceptance']) test('C03. Внешний голос связан с результатом — ' + type, async t => {
+  let vote
+  const policy = { review: { rules: [{ type, sources: ['user', 'external'] }] } }
+  const { root, run, api } = project(t, { policy, observe: () => ({ reviews: vote ? [vote] : [] }) })
+  const file = join(root, 'app.js')
+  writeFileSync(file, 'v1')
+  await run('create', { ...create, tasks: [{ ...create.tasks[0], paths: ['app.js'] }] })
+  await run('finish', finish)
+  const proposal = () => api.preview(request('review', { type }))
+  const { approval } = ready(await proposal())
+  vote = { ...approval, source: 'external', id: 'alice', result: undefined }
+  const close = request('complete')
+  assert.notEqual((await api.preview(close)).status, 'READY')
+  vote.result = approval.result
+  ready(await api.preview(close))
+  writeFileSync(file, 'v2')
+  assert.notEqual((await api.preview(close)).status, 'READY')
+  vote.result = ready(await proposal()).approval.result
+  const { receipt } = await run('complete')
+  assert.equal(receipt.basis.approvals[0].result, vote.result)
+})
+
+for (const [mode, graph, selection, stale] of [
+  ['full', {}, undefined, true], ['impact', {}, undefined, false],
+  ['impact', { before: { edges: [['B', 'X'], ['X', 'T']] } }, undefined, true],
+  ['impact', { after: { edges: [['B', 'T']] } }, undefined, true],
+  ['impact', { after: { complete: false } }, undefined, true],
+  ['manual', {}, { authorized: true, reason: 'Локальная правка', subjects: ['B'] }, false],
+  ['manual', {}, { authorized: true, reason: 'Общая правка', subjects: ['T'] }, true],
+  ['manual', {}, undefined, true]
+]) test('C03. Пересмотр T после правки B — ' + JSON.stringify({mode, graph, selection}), async t => {
+  const vote = { type: 'code', unit: 'T' }
+  const policy = { review: { mode, rules: [{ subject: 'T', type: 'code', source: 'user' }] } }
+  const { root, run, api } = project(t, { policy, observe: () => ({ reviewGraph: graph, reviewSelection: selection }) })
+  const tasks = ['T', 'B'].map(id => ({ id, title: id, paths: [id + '.js'] }))
+  for (const task of tasks) writeFileSync(join(root, task.paths[0]), 'v1')
+  await run('create', { ...create, tasks })
+  for (const { id } of tasks) await run('finish', { unit: id })
+  await run('review', vote)
+  const close = request('complete')
+  ready(await api.preview(close))
+  writeFileSync(join(root, 'B.js'), 'v2')
+  assert.equal((await api.preview(close)).status === 'READY', !stale)
+  writeFileSync(join(root, 'T.js'), 'v2')
+  assert.notEqual((await api.preview(close)).status, 'READY')
+  await run('review', vote)
+  await run('complete')
+})
+
+test('C03. Изменение файла во время опроса после просмотра не записывает приёмку', async t => {
+  let mutate = false
+  const { root, api, run } = project(t, { project: 'demo', policy: { acceptance: { mode: 'manual' } },
+    workspace: () => {
+      if (mutate) writeFileSync(join(root, 'app.js'), 'v2')
+      return { projects: [{ id: 'demo' }], links: [] }
+    } })
+  writeFileSync(join(root, 'app.js'), 'v1')
+  await run('create', { ...create, tasks: [{ ...create.tasks[0], paths: ['app.js'] }] })
+  await run('finish', finish)
+  const input = request('accept')
+  const { digest, operationId } = ready(await api.preview(input))
+  mutate = true
+  const result = await api.apply({ ...input, digest, operationId })
+  mutate = false
+  assert.deepEqual(ready(await api.read(request('status'))).acceptances, [])
+  assert.notEqual(result.status, 'READY')
+  await run('accept')
+  await run('complete')
+})
+
+for (const [label, minimum, edges, stale] of [
+  ['B → X из прежнего графа, X → T из плана', [], [['B', 'X']], true],
+  ['полный обязательный пересмотр', ['plan'], [], true],
+  ['независимая B', [], [], false]
+]) test('C03. Повтор проверки B при ревью T — ' + label, async t => {
+  const vote = { type: 'code', unit: 'T' }
+  const policy = { review: { mode: 'impact', minimum, rules: [{ subject: 'T', type: 'code', source: 'user' }] } }
+  const { root, run, api } = project(t, { policy, observe: () => ({ reviewGraph: { before: { edges } } }),
+    runners: { C: { version: '1', run: () => passed } } })
+  const tasks = [{ id: 'B', title: 'B' }, { id: 'X', title: 'X' },
+    { id: 'T', title: 'T', dependsOn: ['X'], paths: ['T.js'] }]
+  writeFileSync(join(root, 'T.js'), 'v1')
+  writeFileSync(join(root, 'B.js'), 'v1')
+  await run('create', { ...create, tasks, checks: [{ ...check, unit: 'B', files: ['B.js'] }] })
+  for (const { id } of tasks) await run('finish', { unit: id })
+  await run('verify')
+  await run('review', vote)
+  const close = request('complete')
+  ready(await api.preview(close))
+  writeFileSync(join(root, 'B.js'), 'v2')
+  await run('verify')
+  if (stale) {
+    const view = await api.preview(close)
+    if (view.status === 'READY') await api.apply({ ...close, digest: view.digest, operationId: view.operationId })
+    assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+    assert.ok(view.reasons.some(r => r.code === 'RESULT_CHANGED'))
+    await run('review', vote)
+  }
+  await run('complete')
+})
+
+test('C04. Оси, допуск и протокол используют один выпуск и развёртывание на выбранной среде', async t => {
+  const policy = { acceptance: { require: ['release', 'deployment'] } }
+  const observedAt = new Date(Date.now() - 1000).toISOString()
+  let release, deployment
+  const { api, root, run } = project(t, { policy, observe: () => ({ release, deployment }) })
+  await run('create', create)
+  await run('finish', finish)
+  const { plan } = ready(await api.read(request('status')))
+  const proof = { project: plan.project, plan: plan.id, generation: plan.generation, observedAt,
+    revision: coreDecision.decisionRevision(plan), policyDigest: coreDecision.decisionPolicyDigest(policy),
+    input: 'build', output: 'package', complete: true, authorized: true, revoked: false, status: 'READY' }
+  const axes = async (released, deployed) => {
+    const { axes } = ready(await api.read(request('status')))
+    assert.deepEqual([axes.released.state, axes.deployed.state], [released, deployed])
+    if (!released || !deployed) assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  }
+  release = deployment = { status: 'READY' }
+  await axes(false, false)
+  release = { ...proof, id: 'R', source: 'ci', version: '1.2.0' }
+  await axes(true, false)
+  deployment = { ...proof, id: 'D', source: 'external', version: '1.3.0', environment: 'staging' }
+  await axes(true, false)
+  const savedRelease = release
+  release = undefined
+  await axes(false, true)
+  release = savedRelease
+  deployment.version = release.version
+  for (const patch of [{ revoked: true }, { checksum: 'a'.repeat(64) }, { generation: 9 }]) {
+    const saved = deployment
+    deployment = { ...saved, ...patch }
+    await axes(true, false)
+    deployment = saved
+  }
+  await axes(true, true)
+  for (const field of ['version', 'environment']) {
+    const input = request('complete')
+    const { operationId, digest } = ready(await api.preview(input))
+    const previous = deployment[field]
+    deployment[field] = 'changed'
+    if (field === 'version') release.version = deployment.version
+    assert.notEqual((await api.apply({ ...input, operationId, digest })).status, 'READY')
+    assert.throws(() => readFileSync(join(root, '.planstage/receipts/timer/1.json')), { code: 'ENOENT' })
+    assert.equal(ready(await api.read(request('status'))).plan.status, 'active')
+    deployment[field] = previous
+    if (field === 'version') release.version = previous
+  }
+  const { receipt } = await run('complete')
+  const saved = receipt.basis.conditions.find(r => r.condition === 'deployment')
+  const published = receipt.basis.conditions.find(r => r.condition === 'release')
+  assert.equal(saved.environment, 'staging')
+  assert.equal(saved.source, 'external')
+  assert.equal(published.source, 'ci')
+  assert.equal(published.version, '1.2.0')
+  assert.equal(saved.version, published.version)
+})

@@ -14,13 +14,33 @@ export function digest(value) {
   return sha256(serialized);
 }
 
+// Текст в Markdown читается с LF. Канонизация не меняет байтовые хеши файлов.
+function semanticValue(value,key) {
+  if(typeof value==="string") return value.replace(/\r\n/g,"\n");
+  if(Array.isArray(value)) {
+    const rows=value.map(v=>semanticValue(v));
+    if(["dependsOn","paths","checks","witnesses"].includes(key)) {
+      const id=row=>String(row?.id??row);
+      rows.sort((a,b)=>id(a)<id(b)?-1:id(a)>id(b)?1:0);
+    }
+    return rows;
+  }
+  if(value && typeof value==="object")
+    return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,semanticValue(v,k)]));
+  return value;
+}
+
 // Отбрасываем только известные факты исполнения. Новые поля остаются существенными.
-export function intentOf(plan) {
+export function semanticPlan(plan) {
   const {status,phase,executionRestricted,layout,parts,history,evidence,reviews,approvals,receipts,
     createdAt,updatedAt,blockReason,archivedStatus,assignments,acceptanceRecord,units=[],checks=[],...semantic}=plan;
-  return digest({parser:1,...semantic,
+  return semanticValue({parser:1,...semantic,
     units:units.map(({progress,blocked,blockReason,blockedBy,assignment,result,...unit})=>unit),
     checks:checks.map(({result,observedAt,...check})=>check)});
+}
+
+export function intentOf(plan) {
+  return digest(semanticPlan(plan));
 }
 
 export function failure(code,status="BLOCKED",message=code) {

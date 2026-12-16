@@ -2,7 +2,7 @@
 
 [Русский](plan-delivery.ru.md) · [Runnable examples](../examples/delivery/README.md) · [Upgrading](migration.md)
 
-In a new Git project [init](coordination.md) connects a format 3 registry. These PlanStage 0.16.0-alpha.1 examples create v4 plans. For older local v2 installations see [catalog migration](migration.md#catalog-migration). Run `node examples/delivery/run.mjs` after building to see three receipts in a temporary Git repository with simulated GitLab responses.
+In a new Git project [init --schema-version 4](coordination.md) connects a format 3 registry. These PlanStage 0.16.0-alpha.2 examples create v4 plans. For older local v2 installations see [catalog migration](migration.md#catalog-migration). Run `node examples/delivery/run.mjs` after building to see three receipts in a temporary Git repository with simulated GitLab responses.
 
 | Choose this when | Deliver each stage through | Closing condition in this example |
 | --- | --- | --- |
@@ -19,8 +19,8 @@ Select a [schema](schemas.md) and strategy through `--preset` or `--composition`
 
 Run [the standalone example](../examples/delivery/reviewed-plan.mjs) with `node examples/delivery/reviewed-plan.mjs` after building. It uses real local Git branches and simulated GitLab approvals and CI. See the [Russian walkthrough](reviewed-plan.ru.md) for all commands.
 
-1. Initialize a new project with `--schema standard --provider gitlab --branch main`. Keep `git.base: origin/main`, `git.target: refs/heads/main`, `provider.type: gitlab` and `workflow.delivery: mr`. Add the block below if you need more delivery options.
-2. Fetch main, branch from origin/main and run `planstage create --name Labels --slug labels --issue DEMO-4 --base origin/main`. This saves the same direct strategy as `composition.strategy: {delivery: mr, target: main}`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
+1. Initialize a new project with `--schema-version 4 --schema standard --provider gitlab --branch main`. Keep `git.base: origin/main`, `git.target: refs/heads/main`, `provider.type: gitlab` and `workflow.delivery: mr`. Add the block below if you need more delivery options.
+2. Fetch main, branch from origin/main and run `planstage create --schema-version 4 --name Labels --slug labels --issue DEMO-4 --base origin/main`. This saves the same direct strategy as `composition.strategy: {delivery: mr, target: main}`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
 3. Run `planstage change check` on !10 before merging and again with `--merged` afterwards. Verify the source, the approved document and its presence on main in trusted CI. Require READY. Portable schemas do not bind this MR to `next --verified`. Enabling `requirePlanApproval` or `requirePlanMerge` there leaves approval unknown.
 4. Branch ST-01 from the updated main. Merge !11 into main after review and CI. Record !11 as Merged and verify CHECK-01 against its integration SHA. Require `next --verified` to allow ST-02. Repeat for !12 from fresh main.
 5. Refresh the target SHA for both MRs and regenerate evidence for the final document. Only !11 and !12 belong in `mergeRequests`. Use [acceptance and complete](#resume-and-close) without `epicRequest`. For protected main, submit the receipt and document move in a separate administrative MR !13.
@@ -29,7 +29,7 @@ Run [the standalone example](../examples/delivery/reviewed-plan.mjs) with `node 
 
 To keep GitLab as the default, add the same block below without changing the GitLab settings above. The following alternative uses local commits by default.
 
-Start with an [initialized project](../README.md) using `--schema standard --provider local --branch main`. Keep `git.base: main` and `git.target: refs/heads/main`. Add the following top-level block to `.planstage/config.yaml`.
+Start with an [initialized project](../README.md) using `--schema-version 4 --schema standard --provider local --branch main`. Keep `git.base: main` and `git.target: refs/heads/main`. Add the following top-level block to `.planstage/config.yaml`.
 
 ```yaml
 planDelivery:
@@ -39,7 +39,7 @@ planDelivery:
 
 Both lists are required. Remove `none` to require integration for every epic. Set `epicMerge: [mr]` to require GitLab review. When omitted, `epicMerge` defaults to none if allowed, otherwise the only allowed method. With `[git, mr]` specify one explicitly. New options require `delivery` and only epics take `epicMerge`.
 
-By default, `create` saves the direct mode from `workflow.delivery` and the short branch from `git.target`. For example, `mr` and `refs/heads/main` produce `strategy: { delivery: mr, target: main }`. The same mode can be selected explicitly. Without `planDelivery` only the default is available. An explicit `planDelivery.allowed` restricts every mode, including the default. List the default there to keep using it. Inherited and trusted limits apply when creating and reading plans. Before tightening them, check all saved strategies.
+By default, `create --schema-version 4` saves the direct mode from `workflow.delivery` and the short branch from `git.target`. For example, `mr` and `refs/heads/main` produce `strategy: { delivery: mr, target: main }`. The same mode can be selected explicitly. Without `planDelivery` only the default is available. An explicit `planDelivery.allowed` restricts every mode, including the default. List the default there to keep using it. Inherited and trusted limits apply when creating and reading plans. Before tightening them, check all saved strategies.
 
 | Provider for the default | Direct mode | Direct permission | Epic permission |
 | --- | --- | --- | --- |
@@ -49,9 +49,9 @@ By default, `create` saves the direct mode from `workflow.delivery` and the shor
 | manual | manual | direct-manual | — |
 
 ```sh
-planstage create --name Copy --slug copy --issue DEMO-1 --composition '{"strategy":{"delivery":"commit","target":"main"}}'
-planstage create --name Search --slug search --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","epic":"epic/team","epicMerge":"mr"}}'
-planstage create --name Timer --slug timer --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","epic":"epic/solo","epicMerge":"git"}}'
+planstage create --schema-version 4 --name Copy --slug copy --issue DEMO-1 --composition '{"strategy":{"delivery":"commit","target":"main"}}'
+planstage create --schema-version 4 --name Search --slug search --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","epic":"epic/team","epicMerge":"mr"}}'
+planstage create --schema-version 4 --name Timer --slug timer --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","epic":"epic/solo","epicMerge":"git"}}'
 ```
 
 Use `--dry-run` to preview. `--base` resolves the starting Git reference during creation. `target` names the final branch and must agree with `git.target`. `epic` selects an intermediate branch for the stages. Use short names. Commit the plans, branch from that commit and manage commits, branches and MRs through Git and GitLab.
@@ -147,7 +147,7 @@ A plan cannot override mandatory rules. Explicit `trusted.provider.type: local` 
 
 ## enterprise
 
-In a new Git project run `planstage init --non-interactive --schema enterprise --agents none`.
+In a new Git project run `planstage init --schema-version 4 --non-interactive --schema enterprise --agents none`.
 Fetch the configured target so `origin/next` resolves. For an existing installation follow the [catalog migration](migration.md#enterprise) first.
 
 The default policy allows only the first command below. Always supply the short target and delivery mode. An epic also requires its branch and an explicit integration method. The plan MR always targets next. The stage destination is `deliveryPolicy.stageTarget`. Inspect the saved `strategy` and effective `planDelivery` separately in `status`.
@@ -165,10 +165,10 @@ planDelivery:
 ```
 
 ```sh
-planstage create --name Search --slug search --issue DEMO-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}'
-planstage create --name Cards --slug cards --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","target":"next","epic":"epic/cards","epicMerge":"mr"}}'
-planstage create --name Labels --slug labels --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","target":"next"}}'
-planstage create --name Index --slug index --issue DEMO-4 --composition '{"strategy":{"delivery":"commit","target":"next","epic":"epic/index","epicMerge":"git"}}'
+planstage create --schema-version 4 --name Search --slug search --issue DEMO-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}'
+planstage create --schema-version 4 --name Cards --slug cards --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","target":"next","epic":"epic/cards","epicMerge":"mr"}}'
+planstage create --schema-version 4 --name Labels --slug labels --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","target":"next"}}'
+planstage create --schema-version 4 --name Index --slug index --issue DEMO-4 --composition '{"strategy":{"delivery":"commit","target":"next","epic":"epic/index","epicMerge":"git"}}'
 ```
 
 Every stage inherits the strategy. For MR delivery record Merged, the MR number and integration SHA. For Committed record a full regular commit SHA. Check approval and dependency order before each stage. The catalog is local. Require READY from a trusted readiness check before work. UNKNOWN stops work. Keep the epic until acceptance confirms its current tip via Git ancestry or the merged integration MR. Use MR for squash. Never use `none`.

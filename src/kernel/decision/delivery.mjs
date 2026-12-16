@@ -1,13 +1,17 @@
-import { current, descendants, outcome, own, text, validTime } from './common.mjs'
+import { descendants, outcome, own, text, validTime } from './common.mjs'
+import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
+
+export { deliveryTargets }
 
 const strategies = ['plan', 'stage', 'group', 'incremental', 'manual']
-const providers = ['manual', 'git', 'gitlab', 'github', 'ci', 'test', 'artifact', 'agent', 'external']
 const remote = ['gitlab', 'github', 'external']
 
-function coverage(input, rule, out) {
+export function coverage(input, rule, out) {
   const { plan, unit } = input
   const leaves = plan.units.filter(u => u.kind !== 'group' && !u.retired && u.required !== false && !plan.units.some(c => c.parent === u.id))
   const stages = plan.units.filter(u => u.kind === 'stage' && !u.retired && u.required !== false)
+  if (!leaves.length || plan.units.some(u => u.kind === 'group' && !u.retired && u.required !== false &&
+      !leaves.some(leaf => descendants(plan, u.id).includes(leaf)))) out.block('GROUP_EMPTY', 'Нет обязательного результата')
   const ids = stages.map(u => u.id)
   if (!ids.length || leaves.some(leaf => !stages.some(s => descendants(plan, s.id).includes(leaf)))) ids.push('plan')
   let groups
@@ -29,24 +33,21 @@ function coverage(input, rule, out) {
       }
     }
   }
+  if (input.relevant) return groups.filter(group => group.some(id => id === 'plan' || input.relevant.has(id)))
   if (unit == null) return groups
   const subset = new Set(descendants(plan, unit).map(u => u.id))
   return groups.filter(group => group.some(id => subset.has(id) || id === 'plan' || descendants(plan, id).some(u => u.id === unit)))
 }
 
 function validate(record, rule, input, out) {
-  const { plan, now, facts } = input
+  const { now, facts } = input
   const id = record.id
-  if (!current(record, now, out, 'DELIVERY_REVOKED', id)) return
-  if (!text(id) || record.project !== plan.project || record.plan !== plan.id || record.target !== rule.target ||
-      record.revision !== out.revision || record.source !== rule.provider || record.policyDigest !== out.policyDigest ||
-      record.reverted || record.superseded) out.block('DELIVERY_MISMATCH', 'Не подтверждены источник, предмет или конечная цель', id)
-  out.need(record.authorized, 'DELIVERY_AUTHORITY', 'Не подтверждены полномочия источника', id)
-  if (record.complete !== true || record.revoked == null || !validTime(record.observedAt) ||
-      !text(record.input) || !text(record.output) || !text(record.author)) {
-    out.unknown('DELIVERY_INCOMPLETE', 'Нужны полные сведения об изменении, авторе и результате', id)
-  }
-  if (rule.maxAgeMs != null && (!validTime(now) || Date.parse(now) - Date.parse(record.observedAt) > rule.maxAgeMs)) {
+  out.merge(evidenceStatus(input, 'delivery', record))
+  if (record.target !== rule.target || record.source !== rule.provider)
+    out.block('DELIVERY_MISMATCH', 'Не подтверждены источник или конечная цель', id)
+  if (!text(record.author)) out.unknown('DELIVERY_INCOMPLETE', 'Нет автора изменения', id)
+  const age = Date.parse(now) - Date.parse(record.observedAt)
+  if (rule.maxAgeMs != null && (!validTime(now) || age > rule.maxAgeMs)) {
     out.unknown('DELIVERY_STALE', 'Нужно повторное наблюдение', id)
   }
   if (record.source === 'manual') {
@@ -57,28 +58,50 @@ function validate(record, rule, input, out) {
     out.need(record.integrated, 'DELIVERY_INTEGRATION', 'Нет подтверждения конечной интеграции', id)
     out.need(record.preserved, 'DELIVERY_PRESERVATION', 'Не доказано сохранение поведения', id)
   }
-  if (remote.includes(rule.provider)) {
-    out.need(rule.server && record.server ? record.server === rule.server : undefined, 'DELIVERY_SERVER', 'Не подтверждён сервер', id)
+  if (remote.includes(rule.provider) || rule.server != null)
+    out.need(text(rule.server) && text(record.server) ? record.server === rule.server : undefined,
+      'DELIVERY_SERVER', 'Не подтверждён сервер', id)
+  if (remote.includes(rule.provider))
     out.need(record.authorVerified, 'DELIVERY_AUTHOR', 'Не подтверждён автор изменения', id)
-  }
-  if (record.source === 'agent') out.need(record.reportVerified, 'AGENT_REPORT', 'Нет проверенного отчёта', id)
   if (['squash', 'rebase'].includes(record.method) || rule.requireContent) {
     out.need(record.contentVerified, 'DELIVERY_CONTENT', 'Не доказана связь с итоговым составом', id)
   }
   if (rule.epic) out.need(record.epic === rule.epic && record.epicIntegrated === true,
     'EPIC_TARGET', 'Не подтверждено продвижение из ветки эпика', id)
-  if (rule.exactHead) out.need(facts.targetHead ? record.output === facts.targetHead : undefined,
+  const head = own(facts.targetHeads, rule.target) ?? (rule.target === input.policy.delivery.target ? facts.targetHead : undefined)
+  if (rule.exactHead) out.need(head ? record.output === head : undefined,
     'DELIVERY_HEAD', 'Неизвестна или изменилась целевая редакция', id)
   for (const name of rule.jobs ?? []) {
-    const jobs = record.jobs?.filter(job => job.name === name && job.revision === record.output && !job.superseded)
-    if (!jobs || record.complete !== true) out.unknown('JOB_UNKNOWN', 'Нет списка обязательных заданий', name)
-    else out.need(jobs.length === 1 && jobs[0].passed === true && !jobs[0].revoked, 'JOB_REQUIRED', 'Нет успеха на итоговой редакции', name)
+    if (!Array.isArray(record.jobs)) {
+      out.unknown('JOB_UNKNOWN', 'Нет списка обязательных заданий', name)
+      continue
+    }
+    const jobs = record.jobs.filter(job => job?.name === name && text(job.revision) &&
+      job.revision === record.output && job.superseded !== true &&
+      ['source', 'server', 'project', 'target'].every(key => job[key] == null || job[key] === record[key]))
+    if (record.jobsComplete === false || record.complete !== true ||
+        record.jobs.some(job => !text(job?.name) || job.name === name && !text(job.revision))) {
+      out.unknown('JOB_UNKNOWN', 'Получена только часть списка заданий', name)
+      if (jobs.some(job => job.revoked || job.cancelled || job.passed === false))
+        out.block('JOB_REQUIRED', 'Задание отменено или завершилось неудачей', name)
+      continue
+    }
+    const [job] = jobs
+    if (jobs.length !== 1 || job.revoked || job.cancelled || job.passed === false)
+      out.block('JOB_REQUIRED', 'Нет успеха на итоговой редакции', name)
+    else if (job.passed !== true) out.unknown('JOB_UNKNOWN', 'Неизвестен результат задания', name)
   }
 }
 
-function choose(records, key, input, out) {
+function choose(records, matching, key, input, out) {
   const link = own(input.facts.links, key)
-  const candidates = link == null ? records : records.filter(r => r.id === link)
+  const filtered = link == null ? matching : matching.filter(r => r.id === link)
+  // Основание адресует объект парой (цель, ID). Другая запись этой пары
+  // с иным составом не должна исчезнуть за фильтром этапа или части.
+  const candidates = filtered.length === 1 ? records.filter(r => r.id === filtered[0].id) : filtered
+  // Полнота проверяется после отбора по стабильной ссылке. Сам факт
+  // неполного списка уже отражён в DELIVERY_INCOMPLETE.
+  if (!candidates.length && input.facts.deliveriesComplete === false) return
   if (candidates.length === 0) out.block('DELIVERY_MISSING', 'Не подтверждена обязательная часть результата', key)
   else if (candidates.length > 1) {
     if (candidates.some(r => r.revoked || r.reverted)) out.block('DELIVERY_CONFLICT', 'Противоречивые свидетельства', key)
@@ -86,18 +109,31 @@ function choose(records, key, input, out) {
   } else return candidates[0]
 }
 
-export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now }) {
-  const input = { plan, policy, facts, unit, now, action: 'delivery' }
+export function linkKey(rule, key, target) {
+  return target === rule.target ? key : JSON.stringify([target, key])
+}
+
+export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, target, relevant }) {
+  const input = { plan, policy, facts, unit, now, relevant, action: 'delivery' }
   const out = outcome(input)
+  if (plan.history?.some(r => r.action === 'revert' && r.generation === plan.generation)) {
+    out.block('DELIVERY_REVERTED', 'Результат отменён')
+    return out.finish({ applicable: true, reverted: true })
+  }
   const rule = policy.delivery
   const required = policy.acceptance?.require?.includes('delivery')
   if (!rule || rule.required === false || rule.strategy === 'none') {
     if (required) out.block('DELIVERY_POLICY', 'Обязательная поставка не настроена')
     return out.finish({ applicable: false })
   }
-  if (!strategies.includes(rule.strategy) || !providers.includes(rule.provider) ||
+  if (!strategies.includes(rule.strategy) || !evidenceSources.includes(rule.provider) ||
       (rule.provider === 'manual') !== (rule.strategy === 'manual') || (rule.strategy !== 'manual' && !text(rule.target))) {
     out.block('DELIVERY_POLICY', 'Проверьте стратегию, источник и конечную цель')
+    return out.finish()
+  }
+  const targets = deliveryTargets(rule)
+  if (target != null && !targets.includes(target) || targets.length > 1 && !targets.every(text)) {
+    out.block('DELIVERY_TARGET', 'Цель не входит в обязательные поставки')
     return out.finish()
   }
   const groups = coverage(input, rule, out)
@@ -107,6 +143,16 @@ export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now }) {
     return out.finish()
   }
   const records = facts.deliveries.filter(r => !r.superseded)
+  const selected = []
+  for (const goal of target == null ? targets : [target]) {
+    const scoped = records.filter(r => r.target === goal)
+    const result = selectDeliveries(input, { ...rule, target: goal }, scoped, groups, out)
+    for (const id of result) selected.push({ id, target: goal })
+  }
+  return out.finish({ applicable: true, chosen: selected.map(r => r.id), selected, candidates: records.map(r => r.id) })
+}
+
+function selectDeliveries(input, rule, records, groups, out) {
   const chosen = []
   for (const group of groups) {
     const candidates = records.filter(r => Array.isArray(r.units) && group.every(id => r.units.includes(id)))
@@ -119,8 +165,7 @@ export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now }) {
     for (const [index, part] of parts.entries()) {
       const key = series ? part : rule.strategy === 'plan' ? 'plan' : group.join('+')
       const matching = series ? candidates.filter(r => r.part === part) : candidates
-      if (!matching.length && facts.deliveriesComplete === false) continue
-      const record = choose(matching, key, input, out)
+      const record = choose(records, matching, linkKey(input.policy.delivery, key, rule.target), input, out)
       if (!record) continue
       if (series && (record.position !== index + 1 || chosen.includes(record.id))) out.block('SERIES_ORDER', 'Неверный порядок или повтор в серии', key)
       if ((rule.strategy === 'stage' || rule.distinctPerStage) && (record.units.length !== 1 || chosen.includes(record.id))) {
@@ -131,5 +176,5 @@ export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now }) {
       chosen.push(record.id)
     }
   }
-  return out.finish({ applicable: true, chosen, candidates: records.map(r => r.id) })
+  return chosen
 }

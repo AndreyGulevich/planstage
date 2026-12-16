@@ -1,4 +1,4 @@
-import { checkRegistryState, type Outcome, type Registry, type Snapshot } from "../core/registry.js";
+import { cancelledTransfer, checkRegistryState, type Outcome, type Registry, type Snapshot } from "../core/registry.js";
 import { legacyWriteBlocked } from "../storage/transactions.mjs";
 import { checkedRegistry } from "../storage/registry.js";
 import { gitIdentity, localRegistry, readBinding, writeBinding } from "../storage/git-registry.js";
@@ -136,6 +136,7 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       const snapshot = await registry.read(project);
       if (snapshot.protocol !== 3) throw new Refused("LEGACY_REGISTRY");
       checkRegistryState(snapshot);
+      if (snapshot.operations[cancelledTransfer(project,snapshot.scope,id)]) throw new Refused("TRANSFER_CANCELLED");
       if (snapshot.state.draftsOnly) throw new Refused("INCOMPATIBLE_REGISTRY");
       if (registry.supportsV3Snapshot !== true) throw Error();
       if (snapshot.state.phase !== "active" && !matches(snapshot.state)) throw new Refused("TRANSFER_CONFLICT");
@@ -164,14 +165,18 @@ export async function transfer(input: TransferRequest): Promise<Outcome> {
       if (error instanceof Refused) await abortDrain(snapshots);
       throw error;
     }
-    const frozen = await settle(drained.map(async ({registry,snapshot})=>{
+    // Первый источник в детерминированном порядке разрешает гонку
+    // freeze с отменой. Остальные замораживаем лишь после его подтверждения.
+    const freeze = async ({registry,snapshot}: Frozen) => {
       if (snapshot.state.phase === "drain") {
         await apply(registry,snapshot,"freeze",{...snapshot.state,phase:"freeze"});
         snapshot = await registry.read(project);
       }
       if (!matches(snapshot.state) || snapshot.state.phase !== "freeze") throw Error();
       return {registry,snapshot};
-    }));
+    };
+    const first = await freeze(drained[0]!);
+    const frozen = [first, ...await settle(drained.slice(1).map(freeze))];
     const manifest = Object.fromEntries(frozen.map(({registry:r,snapshot:s})=>
       [r.source,{version:s.version,digest:s.digest}]));
     const state = {...merge(frozen),phase:"import",transfer:{...transfer,manifest,protocol:3}};

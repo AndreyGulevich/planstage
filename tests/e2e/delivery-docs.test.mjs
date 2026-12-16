@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { resolve, join, dirname } from "node:path";
+import { resolve, join, dirname, basename } from "node:path";
 import { emptyProject, manifest, project, legacyProject, temp } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { sections } from "../helpers/sections.mjs";
@@ -81,21 +81,32 @@ test("Команды руководства сочетают MR в main с тр�
   assert.equal(api.list().length,4);
 });
 
-test("Ссылки из обоих README установленного архива ведут к доступным файлам и разделам", async () => {
+test("Ссылки из обоих README и иллюстрированного руководства в архиве ведут к доступным файлам и разделам", async () => {
   const { parseDocument } = await installed();
   const root = join(temp, "node_modules/planstage");
-  for (const name of ["README.md", "README.ru.md"]) {
-    const doc = parseDocument(readFileSync(join(root, name), "utf8"));
+  const guides = manifest.files.filter(f => /^guide\/.*\.md$/.test(f.path)).map(f => f.path);
+  const pictures = new Set();
+  for (const name of ["README.md", "README.ru.md", ...guides]) {
+    const markdown = readFileSync(join(root, name), "utf8");
+    for (const [, alt, path] of markdown.matchAll(/^!\[([^\]]+)\]\(([^)]+\.svg)\)$/gm)) {
+      const file = join(dirname(name), path);
+      assert.match(file, /^assets[\\/]planstage.*\.ru\.svg$/);
+      assert.ok(!pictures.has(file), file);
+      pictures.add(file);
+      assert.ok(readFileSync(join(root, file), "utf8").includes('<desc id="desc">' + alt + '</desc>'), file);
+    }
+    const doc = parseDocument(markdown);
     for (const url of doc.urls) {
       const [path, anchor] = url.split("#");
       const source = path.match(/^https:\/\/github\.com\/Krivega\/planstage\/(?:blob|tree)\/main\/(.+)$/);
       if (path.startsWith("https://github.com/Krivega/planstage/")) assert.ok(source, url);
       else if (/^https?:/.test(path)) continue;
-      const file = source ? resolve(source[1]) : join(root, path || name);
+      const file = source ? resolve(source[1]) : join(root, dirname(name), path || basename(name));
       assert.ok(existsSync(file), name + " → " + url);
       if (anchor) assert.ok(parseDocument(readFileSync(file, "utf8")).anchors.has(anchor), url);
     }
   }
+  assert.equal(pictures.size, 50);
 });
 
 test("Установка по README переносится вместе с vendor и запускает локальный CLI", () => {

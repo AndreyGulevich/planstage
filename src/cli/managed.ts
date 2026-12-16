@@ -7,7 +7,7 @@ import { parseOptions } from "./plans.mjs";
 const actor = "[--actor NAME] [--operation-id ID]";
 const stage = "ID --stage ST " + actor;
 const version = " --assignment-version N";
-const select = "[--schema-version 4] [--preset ID] [--schema ID] [--type ID] [--composition JSON] [--stage-files JSON]";
+const select = "[--preset ID] [--schema ID] [--type ID] [--composition JSON] [--stage-files JSON]";
 const evidence = " [--file FILE] [--project HTTPS_URL]";
 const revision = "ID --revision SHA256 " + actor;
 const preview = " (--dry-run | --digest SHA256)";
@@ -22,8 +22,8 @@ const specs: Record<string,string> = {
   release: stage + version + " [--reason TEXT]",
   "publish-basis": revision + evidence,
   recover: "ID [--actor NAME] --operation-id ID [--project HTTPS_URL]",
-  "migrate-composition": revision + " " + select + preview,
-  create: "--name TITLE --slug SLUG --issue TEXT [--base REF] [--scope NAME] " +
+  "migrate-composition": revision + " [--schema-version 4] " + select + preview,
+  create: "--schema-version 4 --name TITLE --slug SLUG --issue TEXT [--base REF] [--scope NAME] " +
     actor + " " + select + " [--sections JSON] [--dry-run] [--project HTTPS_URL]",
   write: "ID SECTION|--entity KIND [--id KEY] --file PATH|- --revision SHA256 " +
     actor + " [--stage ST [--assignment-version N]] [--evidence FILE] [--dry-run] [--project HTTPS_URL]",
@@ -89,6 +89,7 @@ export async function runManaged(root:string, op:string, args:string[], trustedP
     input.assignmentVersion = Number(v["assignment-version"]);
     if (!/^[1-9]\d*$/.test(v["assignment-version"]) || !Number.isSafeInteger(input.assignmentVersion)) throw Error(usage(op));
   }
+  if (op==="create" && v["schema-version"]!=="4") throw Error(usage(op));
   if (op==="create" || op==="migrate-composition") {
     if (v["epic-merge"]) {
       input.epicMerge = v["epic-merge"];

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
-import {readFileSync,writeFileSync} from "node:fs";
+import {cpSync,existsSync,readFileSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 import {bin,emptyProject,manifest,legacyProject} from "../helpers/packed.mjs";
 
@@ -14,9 +14,22 @@ test("Установленный архив содержит оба API, тип�
   assert.equal(typeof api.coreMigration.createRegistryReturn,"function");
   const files=new Set(manifest.files.map(f=>f.path));
   for (const name of ["dist/kernel/document.d.mts","dist/application/core.d.mts","dist/cli/core.mjs",
+    "dist/kernel/extension-types.js","dist/kernel/extension-types.d.ts","dist/kernel/decision/axes.mjs",
+    "dist/kernel/planning/authoring.mjs","dist/kernel/planning/sync.mjs","dist/kernel/legacy/parity.mjs",
+    "dist/kernel/operations.mjs","dist/kernel/events.mjs","dist/kernel/layout.mjs","dist/application/core-access.mjs",
+    "dist/application/core-extension-results.mjs","dist/application/core-desktop.mjs","dist/application/core-actions.mjs","dist/application/core-migration-public.mjs",
     "skills/planstage/SKILL.md","ui/core.html","ui/core.css","ui/core.js"]) assert.ok(files.has(name),name);
   assert.ok(![...files].some(p=>/^(\.git|\.superpowers|\.planstage|docs|tests|src)\//.test(p)));
   const {cwd}=emptyProject();
+  const copy=join(cwd,"package");
+  cpSync(join(bin,"../.."),copy,{recursive:true});
+  const missing=()=>[...files].filter(path=>!existsSync(join(copy,path)));
+  assert.deepEqual(missing(),[]);
+  const path="dist/kernel/extension-types.js";
+  unlinkSync(join(copy,path));
+  assert.deepEqual(missing(),[path]);
+  await assert.rejects(import(pathToFileURL(join(copy,"dist/index.js"))),error=>
+    error.code==="ERR_MODULE_NOT_FOUND"&&error.message.includes("extension-types.js"));
   const client=api.createPlanStageCore({root:cwd});
   const data={action:"create",goal:"Таймер",tasks:["Проверить"],id:"clock"};
   const preview=await client.preview(data);
@@ -32,7 +45,33 @@ test("Установленный архив содержит оба API, тип�
 test("Строгий TypeScript-потребитель видит типы версии 5 и различает просмотр и запись",()=>{
   const {cwd}=emptyProject();
   writeFileSync(join(cwd,"consumer.mts"),`
-    import {createPlanStageCore, type CoreOptions, type CoreChange} from "planstage";
+    import {createPlanStageCore, createExtensions, type ExtensionByKind, type CoreOptions, type CoreChange} from "planstage";
+    const report:ExtensionByKind["report"]={id:"report",kind:"report",version:"1",apiVersion:1,
+      capabilities:["summarize","afterCreate"],permissions:[],dependencies:[],settings:{},
+      invoke:async(method,input)=>{
+        if(method==="afterCreate") {
+          // @ts-expect-error Событие не обещает план поставщика
+          input.plan.goal;
+        }
+        // @ts-expect-error Привязка не обещает список файлов поставщика
+        input.files.map(String);
+        if(input.invocation==="event") input.operationId.toUpperCase();
+        if(input.invocation==="binding") input.plan.goal.toUpperCase();
+        if(input.invocation==="provider") input.files.map(String);
+        return {status:"READY"};
+      }};
+    const template:ExtensionByKind["template"]={id:"text",kind:"template",version:"1",apiVersion:1,
+      capabilities:["render"],invoke:async(method,input)=>input.invocation==="provider"?
+        {status:"READY",scopeDigest:input.scopeDigest,value:{text:input.plan.goal}}:{status:"UNKNOWN"}};
+    // @ts-expect-error Результат анализатора не является шаблоном
+    const invalidTemplate:ExtensionByKind["template"]={...template,invoke:()=>({status:"READY",value:{checks:["a"]}})};
+    createExtensions({modules:[template],providers:[{id:"text",kind:"template",capability:"render"}]});
+    const extensions=createExtensions({modules:[report],required:["report"],
+      hooks:[{id:"report-created",event:"afterCreate",module:"report",mode:"auto"}]});
+    // @ts-expect-error Неизвестный вид расширения
+    createExtensions({modules:[{...report,kind:"unknown"}]});
+    // @ts-expect-error Модуль отчёта не подтверждает личность
+    const invalid:ExtensionByKind["report"]={...report,capabilities:["identify"]};
     const options:CoreOptions={root:".",actor:{id:"alice",source:"local"}};
     const app=createPlanStageCore(options);
     const input:CoreChange={action:"create",goal:"Сохранить",tasks:["Записать"]};

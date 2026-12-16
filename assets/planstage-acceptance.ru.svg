@@ -1,53 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="438" viewBox="0 0 900 438" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">От приёмки к протоколу</title>
-<desc id="desc">Для v3 и v4 подтвердите актуальность опубликованной редакции и освободите назначения. Проверьте приёмку и список файлов, подтвердите закрытие и получите протокол.</desc>
-<defs>
-  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
-    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
-  </radialGradient>
-  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
-    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
-  </pattern>
-</defs>
-<rect width="900" height="438" rx="24" fill="url(#sky)"/>
-<rect width="900" height="438" rx="24" fill="url(#grid)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="495" viewBox="0 0 960 495" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Готова ли функция к приёмке?</title>
+<desc id="desc">Код и проверки готовы, но обязательное ревью ещё не пройдено. До его завершения принимать работу рано.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="495" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="495" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
-<g transform="translate(49 47) scale(0.8)">
-<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#62efd2" stroke-width="3.2"/>
-</g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">От приёмки к протоколу</text>
-<path d="M185 156H282" fill="none" stroke="#c3aaff" stroke-width="3"/>
-<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#c3aaff" stroke-width="3.8" transform="translate(282 156) rotate(0)"/>
-<circle cx="126" cy="156" r="48" fill="#16223e" stroke="#c3aaff" stroke-width="2"/>
-<g transform="translate(126 156) scale(1.31)">
-<path d="M-16 -12l3 3 6 -6M0 -11H17M-16 0l3 3 6 -6M0 1H17M-16 12l3 3 6 -6M0 13H17" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
-</g>
-<text x="126" y="250" text-anchor="middle" font-size="26" font-weight="700" fill="#f5f7ff">Проверка</text>
-<text x="126" y="286" text-anchor="middle" font-size="22" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">acceptance</text>
-<path d="M401 156H498" fill="none" stroke="#62efd2" stroke-width="3"/>
-<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#62efd2" stroke-width="3.8" transform="translate(498 156) rotate(0)"/>
-<circle cx="342" cy="156" r="48" fill="#16223e" stroke="#79c7ff" stroke-width="2"/>
-<g transform="translate(342 156) scale(1.31)">
-<path d="M-17 -4a13 13 0 1 0 26 0a13 13 0 1 0 -26 0M6 6l12 12M-10 -4l4 4 8 -8" fill="none" stroke="#79c7ff" stroke-width="3.2"/>
-</g>
-<text x="342" y="250" text-anchor="middle" font-size="26" font-weight="700" fill="#f5f7ff">Просмотр</text>
-<text x="342" y="286" text-anchor="middle" font-size="22" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">--dry-run</text>
-<path d="M617 156H714" fill="none" stroke="#62efd2" stroke-width="3"/>
-<path d="M-7 -8 1 0 -7 8" fill="none" stroke="#62efd2" stroke-width="3.8" transform="translate(714 156) rotate(0)"/>
-<circle cx="558" cy="156" r="48" fill="#16223e" stroke="#62efd2" stroke-width="2"/>
-<g transform="translate(558 156) scale(1.31)">
-<path d="M-14 0l10 10 20 -21" fill="none" stroke="#62efd2" stroke-width="5"/>
-</g>
-<text x="558" y="250" text-anchor="middle" font-size="26" font-weight="700" fill="#f5f7ff">Закрытие</text>
-<text x="558" y="286" text-anchor="middle" font-size="22" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">complete</text>
-<circle cx="774" cy="156" r="48" fill="#16223e" stroke="#62efd2" stroke-width="2"/>
-<g transform="translate(774 156) scale(1.31)">
-<path d="M-14 -18H5L14 -9V18H-14ZM4 -18V-8H14M-7 0H7M-7 8H3" fill="none" stroke="#62efd2" stroke-width="3.2"/>
-</g>
-<text x="774" y="250" text-anchor="middle" font-size="26" font-weight="700" fill="#f5f7ff">Протокол</text>
-<text x="774" y="286" text-anchor="middle" font-size="22" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">receipt</text>
-<rect x="40" y="316" width="820" height="48" rx="13" fill="#133337" stroke="none" stroke-width="1.5"/>
-<text x="450" y="348" text-anchor="middle" font-size="24" font-weight="500" fill="#62efd2">В v3 и v4 перед закрытием освободите все назначения.</text>
-<text x="450" y="405" text-anchor="middle" font-size="23" font-weight="500" fill="#becae1">Для закрытия нужен previewDigest из предпросмотра.</text>
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">Готова ли функция к приёмке?</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">08 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<rect x="30" y="105" width="900" height="65" rx="16" fill="#1c2b49" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="115" width="5" height="45" rx="2" fill="#62efd2" stroke="none" stroke-width="1.6"/>
+<g transform="translate(69 137) scale(0.73)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<text x="100" y="146" font-size="25" fill="#62efd2" font-weight="600" text-anchor="start">Реализация</text>
+<text x="310" y="146" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Обе задачи завершены</text>
+<rect x="30" y="179" width="900" height="65" rx="16" fill="#14213b" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="189" width="5" height="45" rx="2" fill="#62efd2" stroke="none" stroke-width="1.6"/>
+<g transform="translate(69 211) scale(0.73)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<text x="100" y="220" font-size="25" fill="#62efd2" font-weight="600" text-anchor="start">Проверки</text>
+<text x="310" y="220" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Три сценария прошли</text>
+<rect x="30" y="253" width="900" height="65" rx="16" fill="#1c2b49" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="263" width="5" height="45" rx="2" fill="#ffca79" stroke="none" stroke-width="1.6"/>
+<g transform="translate(69 285) scale(0.73)"><path d="M15 -6a16 16 0 1 0 0 12M15 -17v11H4M0 -8v9l6 4" stroke="#ffca79" stroke-width="3.2" fill="none"/></g>
+<text x="100" y="294" font-size="25" fill="#ffca79" font-weight="600" text-anchor="start">Ревью</text>
+<text x="310" y="294" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Ожидается независимое решение</text>
+<rect x="30" y="327" width="900" height="65" rx="16" fill="#14213b" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="337" width="5" height="45" rx="2" fill="#ff93aa" stroke="none" stroke-width="1.6"/>
+<g transform="translate(69 359) scale(0.73)"><path d="M-12 -12l24 24M12 -12l-24 24" stroke="#ff93aa" stroke-width="3.2" fill="none"/></g>
+<text x="100" y="368" font-size="25" fill="#ff93aa" font-weight="600" text-anchor="start">Приёмка</text>
+<text x="310" y="368" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Обязательное ревью ещё не пройдено</text>
+<rect x="30" y="411" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="449" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">Пример проекта с обязательным независимым ревью.</text>
 </g>
 </svg>
