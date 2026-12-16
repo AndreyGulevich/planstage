@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {appendFileSync,mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {execFileSync} from "node:child_process";
@@ -849,5 +849,198 @@ test("Сверка внешнего ревью не подаёт локальн�
   await page.getByLabel("Тип ревью",{exact:true}).selectOption("code");
   await preview();
   assert.deepEqual((await check()).reviews.map(r=>r.source),["external"]);
+  assert.deepEqual(errors,[]);
+});
+
+async function editTitle(t,afterPreview) {
+  const {root,click,idle,fill,page,check,errors,b,apply}=await start(t);
+  const api=createPlanStageCore({root});
+  const dialog=page.locator("dialog");
+  const fields=dialog.getByLabel("Поля плана · JSON");
+  const reason="Меняю только название",title="Таймер сессии";
+  const before=await check();
+  await page.getByText("Действия с планом",{exact:true}).click();
+  await click("Изменить план");
+  const draft=JSON.stringify({...JSON.parse(await fields.inputValue()),title});
+  await fields.fill(draft);
+  await fill("Причина",reason);
+  if(afterPreview) {
+    await click("Просмотреть изменения");
+    await idle();
+    assert.ok(await b("Подтвердить").isVisible());
+  }
+  const input={action:"revise",id:"timer",reason:"Продление",change:{goal:"90"}};
+  const {digest,operationId}=await api.preview(input);
+  assert.equal((await api.apply({...input,digest,operationId})).status,"READY");
+  const concurrent=await check();
+  const response=page.waitForResponse(r=>r.url().endsWith("/api/core")&&
+    r.request().postDataJSON().method===(afterPreview?"apply":"preview"));
+  await click(afterPreview?"Подтвердить":"Просмотреть изменения");
+  const result=await (await response).json();
+  await idle();
+  assert.equal(result.reasons[0]?.code,"STALE_REVISION");
+  assert.equal((await response).request().postDataJSON().input.expectedRevision,before.revisions.files);
+  assert.equal(await b("Подтвердить").count(),0);
+  assert.equal(await fields.inputValue(),draft);
+  assert.equal(await dialog.getByLabel("Причина").inputValue(),reason);
+  assert.match(await dialog.innerText(),/60 секунд[\s\S]*90/);
+  assert.equal((await check()).revisions.files,concurrent.revisions.files);
+  const retry=b("Сравнить заново");
+  if(afterPreview) await retry.click();
+  else await retry.press("Enter");
+  await idle();
+  assert.ok(await b("Подтвердить").isVisible());
+  assert.equal((await check()).revisions.files,concurrent.revisions.files);
+  await apply();
+  const saved=(await check()).plan;
+  assert.equal(saved.goal,"90");
+  assert.equal(saved.title,title);
+  assert.deepEqual(errors,[]);
+}
+
+test("C06. Параллельная правка цели до просмотра",t=>editTitle(t,false));
+test("C06. Параллельная правка цели после просмотра",t=>editTitle(t,true));
+
+test("C06. Проверка, настройки и каталог начинают сравнение с редакции открытой формы",async t=>{
+  const {root,click,idle,fill,page,check,errors,apply}=await start(t);
+  const api=createPlanStageCore({root});
+  async function conflict(change) {
+    const input={id:"timer",action:"revise",reason:"Параллельная правка",change};
+    const {digest,operationId}=await api.preview(input);
+    assert.equal((await api.apply({...input,digest,operationId})).status,"READY");
+    const concurrent=await check();
+    await click("Просмотреть изменения");await idle();
+    assert.match(await page.locator("dialog").innerText(),/STALE_REVISION/);
+    await click("Сравнить заново");await idle();
+    assert.equal((await check()).revisions.files,concurrent.revisions.files);
+    await apply();
+    return (await check()).plan;
+  }
+  await click("Проверки");
+  await click("Добавить проверку");
+  await fill("ID","A");
+  await fill("Причина","Тест");
+  const checks=await conflict({checks:[{id:"B",type:"unit"}]});
+  assert.deepEqual(checks.checks.map(c=>c.id),["B","A"]);
+  await page.locator("nav summary").click();
+  await click("Каталог");
+  await click("Схема, процесс и шаблоны");
+  await page.locator("dialog").getByLabel("Процесс").selectOption("guided");
+  await fill("Причина","Настройки");
+  const settings=await conflict({goal:"90"});
+  assert.equal(settings.workflow,"guided");
+  assert.equal(settings.goal,"90");
+  await page.getByText("Доступность и параметры",{exact:true}).click();
+  await click("revise");
+  await fill("Параметры · JSON",JSON.stringify({id:"timer",change:{title:"Сеанс",goal:"90"},reason:"Название"}));
+  const saved=await conflict({goal:"120"});
+  assert.equal(saved.title,"Сеанс");
+  assert.equal(saved.goal,"120");
+  assert.deepEqual(errors,[]);
+});
+
+test("C06. Повторный конфликт сохраняет ручную правку и соседний документ",async t=>{
+  const {root,click,idle,fill,page,check,errors,apply}=await start(t);
+  const api=createPlanStageCore({root});
+  await page.locator("nav summary").click();
+  await click("Каталог");
+  await click("Документы");
+  const draft=JSON.stringify({decisions:"Решение"});
+  await fill("documents · JSON",draft);
+  await fill("Причина","Описание");
+  appendFileSync(root+"/docs/plans/timer.md","\nРучная правка\n");
+  await click("Просмотреть изменения");await idle();
+  assert.match(await page.locator("dialog").innerText(),/Ручная правка/);
+  const input={id:"timer",action:"revise",reason:"Уточнение",change:{documents:{proposal:"Предложение"}}};
+  const {digest,operationId}=await api.preview(input);
+  assert.equal((await api.apply({...input,digest,operationId})).status,"READY");
+  const concurrent=await check();
+  await click("Сравнить заново");await idle();
+  assert.equal(await page.getByLabel("documents · JSON").inputValue(),draft);
+  assert.match(await page.locator("dialog").innerText(),/Предложение/);
+  assert.equal((await check()).revisions.files,concurrent.revisions.files);
+  await click("Сравнить заново");await idle();
+  await apply();
+  const saved=(await check()).plan;
+  assert.equal(saved.documents.decisions,"Решение");
+  assert.equal(saved.documents.proposal,"Предложение");
+  assert.match(readFileSync(root+"/docs/plans/timer.md","utf8"),/Ручная правка/);
+  assert.deepEqual(errors,[]);
+});
+
+test("C06. Повторное сравнение не откатывает соседний шаг",async t=>{
+  const {root,click,idle,fill,page,check,apply,errors}=await start(t);
+  const api=createPlanStageCore({root});
+  const {units}=(await check()).plan;
+  await page.getByText("Действия с планом",{exact:true}).click();
+  await click("Изменить план");
+  await fill("Поля плана · JSON",JSON.stringify({units:[{...units[0],title:"Мой шаг"},units[1]]}));
+  await fill("Причина","Точность");
+  const input={id:"timer",action:"revise",reason:"Уточнение",change:{units:[units[0],{...units[1],title:"Сосед"}]}};
+  const {digest,operationId}=await api.preview(input);
+  assert.equal((await api.apply({...input,digest,operationId})).status,"READY");
+  await click("Просмотреть изменения");await idle();
+  await click("Сравнить заново");await idle();
+  await apply();
+  assert.deepEqual((await check()).plan.units.map(u=>u.title),["Мой шаг","Сосед"]);
+  assert.deepEqual(errors,[]);
+});
+
+for(const code of ["INVALID_HEADER","PLAN_MISSING","DUPLICATE_PLAN","OUTCOME_UNKNOWN","LOST_RESPONSE"])
+test("C06. Отказ после просмотра сохраняет форму при "+code,async t=>{
+  const {root,click,idle,fill,page,check,apply,errors,b}=await start(t);
+  const dialog=page.locator("dialog");
+  const fields=dialog.getByLabel("Поля плана · JSON");
+  await page.getByText("Действия с планом",{exact:true}).click();
+  await click("Изменить план");
+  const title="Длинный сеанс",reason="Только имя";
+  const draft=JSON.stringify({...JSON.parse(await fields.inputValue()),title});
+  await fields.fill(draft);
+  await fill("Причина",reason);
+  await click("Просмотреть изменения");await idle();
+  const file=join(root,"docs/plans/timer.md"),duplicate=join(root,"docs/plans/timer/plan.md");
+  const original=readFileSync(file,"utf8");
+  const other="Посторонние данные";
+  const broken=original.replace(/^title:.*$/m,"title: [")+other;
+  const calls=[];
+  page.on("request",r=>{if(r.url().endsWith("/api/core")) calls.push(r.postDataJSON().method);});
+  if(code==="INVALID_HEADER") writeFileSync(file,broken);
+  if(code==="PLAN_MISSING") renameSync(file,file+".bak");
+  if(code==="DUPLICATE_PLAN") {
+    mkdirSync(join(root,"docs/plans/timer"));
+    writeFileSync(duplicate,other);
+  }
+  if(code==="LOST_RESPONSE") await page.route("**/api/core",route=>route.fulfill({body:"{"}));
+  if(code==="OUTCOME_UNKNOWN") await page.route("**/api/core",route=>route.fulfill({
+    json:{status:"UNKNOWN",reasons:[{code}],plan:{title:other}}
+  }));
+  await click("Подтвердить");await idle();
+  assert.match(await dialog.innerText(),new RegExp(code==="LOST_RESPONSE"?"OUTCOME_UNKNOWN":code));
+  assert.equal(await b("Подтвердить").count(),0);
+  assert.ok(await b("К диагностике").isVisible());
+  assert.deepEqual(calls,["apply"]);
+  if(code==="PLAN_MISSING") {
+    assert.equal(existsSync(file),false);
+    assert.equal(readFileSync(file+".bak","utf8"),original);
+    renameSync(file+".bak",file);
+  } else assert.equal(readFileSync(file,"utf8"),code==="INVALID_HEADER"?broken:original);
+  if(code==="INVALID_HEADER") writeFileSync(file,original);
+  if(code==="DUPLICATE_PLAN") {
+    assert.equal(readFileSync(duplicate,"utf8"),other);
+    rmSync(duplicate);
+  }
+  assert.equal(await fields.count(),1);
+  assert.equal(await fields.inputValue(),draft);
+  assert.equal(await dialog.getByLabel("Причина").inputValue(),reason);
+  assert.ok(!(await dialog.textContent()).includes(other));
+  if(["OUTCOME_UNKNOWN","LOST_RESPONSE"].includes(code)) {
+    assert.ok(await b("Просмотреть изменения").isDisabled());
+  } else {
+    await click("Просмотреть изменения");await idle();
+    assert.deepEqual(calls,["apply","preview"]);
+    assert.equal(readFileSync(file,"utf8"),original);
+    await apply();
+    assert.equal((await check()).plan.title,title);
+  }
   assert.deepEqual(errors,[]);
 });

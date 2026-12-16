@@ -1,4 +1,5 @@
 import {readFileSync} from "node:fs";
+import {fromMarkdown} from "mdast-util-from-markdown";
 import {posix} from "node:path";
 import {read} from "../storage/transactions.mjs";
 import {pathParts,safe,stat} from "../config/roots.mjs";
@@ -15,7 +16,7 @@ function markdown(text,visit) {
     const mark=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if(mark) {
       if(!fence) fence=mark;
-      else if(mark.startsWith(fence)) fence=null;
+      else if(mark.startsWith(fence)&&line.trim()===mark) fence=null;
       return line;
     }
     if(fence) return line;
@@ -57,38 +58,64 @@ function resolve(path,reference) {
   return {target,suffix};
 }
 
+const sectionId=role=>anchor(role==="goal"?"Цель":role==="units"?"Задачи":role.slice(4));
+
+function headingIds(text) {
+  if(!/^ {0,3}(?:#|(?:-+|=+)[ \t]*$)/m.test(text)) return [];
+  const title=node=>node.value??node.children?.map(title).join("")??"";
+  return fromMarkdown(text).children.filter(node=>node.type==="heading").map(node=>anchor(title(node)));
+}
+
 export function layoutAnchors(entries,bodies,source) {
   const anchors=new Map();
-  function add(text,path) {
-    for(const match of text.matchAll(/^#{1,6}[ \t]+(.+)$/gm)) {
-      const key=anchor(match[1]);
-      anchors.set(key,anchors.has(key)&&anchors.get(key)!==path?null:path);
-    }
+  function add(key,role) {
+    if(key) anchors.set(key,anchors.has(key)?null:role);
   }
-  for(const [role,path] of entries) add(bodies[role],path);
-  for(const [old,fragments] of Object.entries(source?.fragments??{})) {
-    const role=old===source.main?"goal":fragments.find(f=>f.key)?.key;
-    const target=new Map(entries).get(role)??new Map(entries).get("goal");
-    for(const f of fragments) if(!f.key) add(f.text,target);
+  const fragments=Object.values(source?.fragments??{}).flat();
+  for(const [role] of entries) {
+    const section=fragments.find(f=>f.key===role);
+    if(!section||section.heading) add(sectionId(role),role);
+    for(const id of headingIds(bodies[role])) add(id,role);
+  }
+  for(const [old,parts] of Object.entries(source?.fragments??{})) {
+    const role=old===source.main?"goal":parts.find(f=>f.key)?.key;
+    for(const f of parts) if(!f.key) for(const id of headingIds(f.text)) add(id,role);
   }
   return anchors;
 }
 
-// В модели относительный адрес отсчитывается от компактной формы плана.
-// Файлы вложений остаются на месте, меняются только адреса в Markdown.
-export function rebase(text,from,to,entries,origins=[],custom=new Map()) {
-  if(from===to && !origins.length) return text;
-  const roles=new Map(entries);
-  const main=roles.get("goal");
-  const headings=new Map(entries.map(([role,path])=>[anchor(role==="goal"?"Цель":role==="units"?"Задачи":role.slice(4)),path]));
+// В едином файле явное имя плана перед якорем раздела обозначает
+// ссылку на часть целиком. Обычный #якорь обозначает сам заголовок.
+export function linkTarget(entries,from,href,anchors) {
+  const {target,suffix}=resolve(from,href);
+  const roles=entries.filter(([,path])=>target===path).map(([role])=>role);
+  if(!roles.length) return;
+  if(!suffix) return {role:roles[0]};
+  if(!suffix.startsWith("#")) return;
+  const id=anchor(decodeURIComponent(suffix.slice(1)));
+  const role=anchors?anchors.get(id):roles.length===1?roles[0]:roles.find(key=>sectionId(key)===id);
+  if(!role||!roles.includes(role)) return;
+  if(roles.length>1&&!href.startsWith("#")&&sectionId(role)===id) return {role};
+  return {role,anchor:suffix.slice(1)};
+}
+
+// Относительные адреса модели отсчитываются от компактной формы.
+// Если якорь неоднозначен, при чтении оставляем полный адрес части:
+// обычная запись обратима, а объединение с удалением адресата запрещено.
+export function rebase(text,from,to,origins,entries,anchors,reading=false) {
+  const paths=new Map(entries);
+  const single=new Set(paths.values()).size===1;
   return scan(text,value=>{
     let {target,suffix}=resolve(from,value);
-    if(origins.includes(target)) {
-      if(suffix.startsWith("#")) {
-        const key=anchor(decodeURIComponent(suffix.slice(1)));
-        if(custom.get(key)===null) throw Error("AMBIGUOUS_ANCHOR");
-        target=headings.get(key)??custom.get(key)??(target===from?to:main);
-      } else target=main;
+    if(origins.some(([,path])=>path===target)) {
+      const link=linkTarget(origins,from,value,anchors);
+      if(link && (!single || link.anchor!=null || anchors.get(sectionId(link.role))===link.role)) {
+        target=paths.get(link.role);
+        if(!target) throw Error("LAYOUT_LINK_LOST");
+        if(link.anchor!=null) suffix="#"+link.anchor;
+        else if(single) return posix.basename(target)+"#"+sectionId(link.role);
+        else suffix="";
+      } else if(!reading) throw Error("AMBIGUOUS_ANCHOR");
     }
     if(target===to && suffix.startsWith("#")) return suffix;
     return posix.relative(posix.dirname(to),target)+suffix;
@@ -109,6 +136,7 @@ export function previewLayout(plan,source,target,root) {
     for(const id of row.uses) if(row.definitions.has(id)) refs.get(id).resolved+=direction;
     return row.images;
   }
+  const headings=text=>headingIds(text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/,""));
   for(const text of Object.values(old)) count(text,1);
   for(const [from,fragments] of Object.entries(source?.fragments??{})) {
     for(const {key} of fragments) if(key) {
@@ -119,7 +147,7 @@ export function previewLayout(plan,source,target,root) {
   for(const [path,text] of Object.entries(target)) {
     if(text===null) continue;
     if(root && !Object.hasOwn(old,path) && read(root,path)!==null) conflicts.push({path,code:"LAYOUT_TARGET_EXISTS"});
-    for(const match of text.matchAll(/^#{1,6}\s+(.+)$/gm)) anchors.push({path,id:anchor(match[1])});
+    for(const id of headings(text)) anchors.push({path,id});
     scan(text,(value,image)=>{
       const {target:destination,suffix}=resolve(path,value);
       links.push({from:path,to:destination,suffix});
@@ -137,6 +165,14 @@ export function previewLayout(plan,source,target,root) {
       }
       return value;
     },count(text,-1));
+  }
+  // При сборке один незакрытый блок может скрыть разделы следующей части.
+  // Сверяем заголовки целых файлов, включая ручные участки и адреса ссылок.
+  const before=Object.values(old).flatMap(headings).sort();
+  if(digest(before)!==digest(anchors.map(a=>a.id).sort())) conflicts.push({code:"LAYOUT_ANCHOR_LOST"});
+  for(const {to,suffix} of links) if(suffix.startsWith("#")&&Object.hasOwn(target,to)) {
+    const id=anchor(decodeURIComponent(suffix.slice(1)));
+    if(anchors.filter(a=>a.path===to&&a.id===id).length!==1) conflicts.push({path:to,id,code:"AMBIGUOUS_ANCHOR"});
   }
   for(const [id,row] of refs) if(row.resolved!==0 || row.definitions!==0)
     conflicts.push({id,code:"LAYOUT_LINK_LOST"});

@@ -79,3 +79,24 @@ test("Сверка внешнего исхода требует прежних �
   assert.deepEqual(await transact(root,original,prepare),done);
   assert.equal(calls,1);
 });
+
+test("C05. Условное подтверждение после ожидания не перезаписывает правку и не повторяется",async t=>{
+  const {root,put}=fixture(t);
+  const name="docs/plans/session.md";
+  put(name,"before");
+  const req={project:"p",actor:{id:"local"},action:"finish",operationId:"finish"};
+  let calls=0,effects=0;
+  const prepare=()=>({files:{[name]:"after"},expected:{[name]:"before"},
+    owner:{
+      check:()=>({status:"READY"}),
+      confirm:async()=>{calls++;put(name,"manual");return {status:"READY"}}
+    },
+    effect:async()=>{effects++;return {status:"READY"}}});
+  const preview=await transact(root,req,prepare,true);
+  assert.equal(calls,0);
+  const accepted={...req,digest:preview.digest};
+  assert.notEqual((await transact(root,accepted,prepare)).status,"READY");
+  assert.equal(readFileSync(join(root,name),"utf8"),"manual");
+  assert.equal(calls,1);
+  assert.equal(effects,0);
+});

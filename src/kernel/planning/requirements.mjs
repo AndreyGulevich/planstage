@@ -34,6 +34,10 @@ export function createRequirements({root,sources={},clients={},authorize,project
   function guard() { check(rootIdentity(root)===identity,'ROOT_CHANGED'); }
   const clientFor=d=>own(clients,d.source);
   const sourceFor=d=>own(sources,d.source);
+  const markdownAnchors=source=>source?.type==='markdown'?Object.values(sources)
+    .filter(s=>s?.type==='markdown'&&s.path===source.path)
+    .flatMap(s=>Object.values(s.anchors??{})):undefined;
+  const markdownRevision=source=>source?.type==='markdown'?hash([source,markdownAnchors(source)]):undefined;
 
   async function snapshot(input) {
     guard();
@@ -50,7 +54,7 @@ export function createRequirements({root,sources={},clients={},authorize,project
     }
     const source=sourceFor(delta),client=clientFor(delta);
     const capability=capabilities(source,client);
-    const state=await inspect(root,source,client,delta,{actor,operationId});
+    const state=await inspect(root,source,client,delta,{actor,operationId,anchors:markdownAnchors(source)});
     guard();
     const {current,version,patches,coverage,references}=state;
     const {base,proposed}=delta;
@@ -81,6 +85,7 @@ export function createRequirements({root,sources={},clients={},authorize,project
     try {
       guard();
       const source=sourceFor(delta),client=clientFor(delta);
+      const markdown=markdownRevision(source);
       const request={project:project??plan?.project??identity,actor,operationId,action:'requirements',
         identity,source,delta,plan:plan?{id:plan.id,generation:plan.generation}:null,digest};
       if(preview && (!actor||!operationId)) return await snapshot(input);
@@ -101,9 +106,15 @@ export function createRequirements({root,sources={},clients={},authorize,project
             check(state.status==='READY' && state.sync.find(s=>s.id===delta.id)?.state==='due','SYNC_PENDING');
           }
         }
-        return {result,snapshot:{identity,policy:input.policy,plan},
+        return {result,snapshot:{identity,policy:input.policy,plan,markdown},
           effect:view.synchronized?undefined:async()=>{
             if(await authorize?.(structuredClone(input))!==true) return failure('WRITE_DENIED','Нет права изменить правило.');
+            if(markdown) {
+              guard();
+              if(markdownRevision(sourceFor(delta))!==markdown ||
+                  view.patches.some(p=>read(root,p.path)!==p.before))
+                return failure('STALE_PREVIEW','Изменились документ или карта якорей.');
+            }
             return applyStep({root,client,guard,reconcile},input,view,request);
           }};
       };

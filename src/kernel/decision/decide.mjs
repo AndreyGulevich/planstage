@@ -1,5 +1,5 @@
 import { done, outcome, publicEvidence } from './common.mjs'
-import { authority } from './authority.mjs'
+import { authority, pendingOwner } from './authority.mjs'
 import { execution } from './execution.mjs'
 import { reservation } from './reservation.mjs'
 import { checkReviews } from './review.mjs'
@@ -29,8 +29,8 @@ function validPolicy(policy) {
 /**
  * @param {{plan: object, action: string, unit?: string, subject?: import('../types.js').CoreAcceptanceSubject, planning?:object, actor?: object, policy?: object, facts?: object, now?: string}} input
  */
-export function decide({ plan, action, unit, subject, planning, actor, policy = {}, facts = {}, now }) {
-  let input = { plan, action, unit, actor, policy, facts, now, planning }
+export function decide({ plan, action, unit, subject, planning, actor, policy = {}, facts = {}, now, [pendingOwner]: pending }) {
+  let input = { plan, action, unit, actor, policy, facts, now, planning, [pendingOwner]: pending }
   if (action === 'accept') {
     try { input = acceptanceContext(input, { unit, subject }) }
     catch {

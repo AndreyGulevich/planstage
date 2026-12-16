@@ -171,7 +171,19 @@ export interface CoreOperation {
   reasons:CoreResult["reasons"];
   nextActions:string[];
 }
+export interface CoreOwnerChallenge {
+  readonly operationId: string;
+  readonly preview: string;
+}
+export interface CoreOwnerConfirmation extends CoreOwnerChallenge {
+  id: string;
+  authorized: boolean;
+  used: boolean;
+  revoked: boolean;
+  expiresAt: string;
+}
 export interface CoreResult extends Fields {
+  ownerChallenge?: CoreOwnerChallenge;
   version: 1;
   status: CoreStatus;
   reasons: {code: string; message: string; target?: string}[];
@@ -237,6 +249,9 @@ export interface CoreOptions {
     AsyncValue<Fields & {evidence?: CoreWorkspaceEvidence[]}>;
   workspaceClients?: Record<string,{observe(input:Fields):AsyncValue<Fields>;lookup(input:Fields):AsyncValue<Fields>;update(input:Fields):AsyncValue<Fields>}>;
   desktop?: Partial<import("../application/codex-types.js").Desktop>;
+  /** Условно расходует действующее согласие. READY содержит его поля и used: true.
+   * При потере ответа resolveOutcome(operationId, "owner") возвращает тот же исход. */
+  confirmOwner?: (challenge: CoreOwnerChallenge) => Promise<CoreResult & Partial<CoreOwnerConfirmation>>;
   resolveOutcome?: (operationId: string, phase?: string) => AsyncValue<Fields>;
   resolveAssignee?: (request: {id: string; project: string; unit: string; operationId: string}) => AsyncValue<CoreActor>;
   commitTransfer?: (request: Fields) => AsyncValue<Fields>;

@@ -1,4 +1,5 @@
 import {lookupOperation,reserveOperation,confirmation as confirmView} from "./operations.mjs";
+import {ownerChallenge} from "./decision/authority.mjs";
 import {migrationRecord} from "./legacy/guard.mjs";
 import {mkdirSync,writeFileSync,unlinkSync,realpathSync,linkSync,readdirSync} from "node:fs";
 import {hostname} from "node:os";
@@ -278,6 +279,21 @@ export async function transact(root,request,prepare,preview=false,authorize,pare
     const manifest=outline(changes);
     const {digest:view,expiresAt}=confirmView({input,manifest,snapshot,result,origin,inputs},confirmation);
     const response=JSON.parse(JSON.stringify({...result,version:1,status:"READY",reasons:[],operationId:request.operationId,digest:view,expiresAt,changes:manifest}));
+    const owner=prepared.owner;
+    const challenge=owner&&ownerChallenge(response);
+    const intent=owner&&lookupOperation(area,request);
+    if(challenge) {
+      response.ownerChallenge=challenge;
+      if(intent && (preview||intent.ownerPreview!==view||intent.fingerprint!==fingerprint)) return conflict();
+      if(!intent) {
+        const access=owner.check(challenge);
+        if(access.status!=="READY") {
+          if(!preview) return access;
+          // Не выдаём промежуточный допуск, квитанцию или решение до согласия.
+          return {...access,operationId:request.operationId,digest:view,expiresAt,changes:manifest,ownerChallenge:challenge};
+        }
+      }
+    }
     if(preview) return response;
     if(view!==confirmation || requestedExpiry!==undefined && requestedExpiry!==expiresAt || localArea(root)!==area || binding(root)!==origin) return failure("STALE_PREVIEW");
     const entry={version:1,project:request.project,operationId:request.operationId,actorDigest:digest(request.actor??null),
@@ -288,7 +304,21 @@ export async function transact(root,request,prepare,preview=false,authorize,pare
     }
     if(Date.parse(expiresAt)<=Date.now()) return failure("STALE_PREVIEW");
     if(entry.access?.importSource) validateInputs(root,entry);
-    if(!reserveOperation(area,{...request,kind:"core",fingerprint})) return conflict();
+    if(!reserveOperation(area,{...request,kind:"core",fingerprint},challenge?.preview)) return conflict();
+    if(owner) {
+      const current=await owner.confirm(challenge,Boolean(intent));
+      lock.guard();
+      if(current.status!=="READY") {
+        if(current.status==="BLOCKED" && localArea(root)===area && binding(root)===origin)
+          store(area,path,null,{...entry,phase:"denied",result:current,changes:[]},lock.guard);
+        return current;
+      }
+      if(current.consent) entry.access.ownerConsent=current.consent;
+      if(localArea(root)!==area || binding(root)!==origin || Date.parse(expiresAt)<=Date.now())
+        return failure("STALE_PREVIEW");
+      validateInputs(root,entry);
+      if(changes.some(step=>storedText(root,step.path)!==step.before)) return failure("STALE_REVISION");
+    }
     let raw=store(area,path,null,entry,lock.guard);
     if(before||effect) {
       let outcome;
@@ -308,7 +338,7 @@ export async function transact(root,request,prepare,preview=false,authorize,pare
       if(effect&&(!before||outcome.status==="READY")) {
         if(prepared.validateEffect) {
           let current;
-          try {current=await prepared.validateEffect({operationId:entry.operationId});}
+          try {current=await prepared.validateEffect({operationId:entry.operationId,ownerConsent:entry.access?.ownerConsent});}
           catch {current=failure("ACCESS_UNAVAILABLE","UNKNOWN");}
           if(current.status==="READY" && Date.parse(expiresAt)<=Date.now()) current=failure("STALE_PREVIEW");
           // Клиент ещё не вызван. Даже UNKNOWN при такой проверке не требует поиска эффекта.

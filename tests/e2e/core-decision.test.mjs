@@ -752,3 +752,15 @@ test('C04. Недоступность не отменяет известное �
     assert.ok(expired.reasons.some(r => r.status === 'BLOCKED'))
   }
 })
+
+test('C05. Наблюдатель не может сам выбрать ID и отпечаток подтверждаемой операции', () => {
+  const identity = { source: 'github', server: 'demo.example', project: plan.project }
+  const policy = { coordination: { ...coordination, identity: identity.source, server: identity.server, humanOnly: true } }
+  const proof = { id: actor.id, operationId: 'old', preview: 'a'.repeat(64), authorized: true, used: false,
+    expiresAt: until, revoked: false }
+  const request = { ...base, policy, actor: { ...actor, ...identity, authorized: true }, operationId: 'new',
+    facts: { owner: { ...owner(), ...identity }, operationId: proof.operationId, preview: proof.preview, ownerConfirmation: proof } }
+  expect(api.decide(request), 'UNKNOWN', 'OWNER_CONFIRMATION')
+  expect(api.decide({ ...request, actor: { ...request.actor, kind: 'human' } }), 'READY')
+  expect(api.decide({ ...request, actor: { ...request.actor, kind: 'agent' } }), 'BLOCKED', 'NOT_OWNER')
+})

@@ -298,14 +298,98 @@ function create(action="create") {
   },el("div","split",name,id),goal,units,row(button(t("+ Добавить шаг","+ Add step"),()=>add().focus())));
   modal(label(action),form);
 }
+const equalField=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function reapplyFields(original,current,draft) {
+  const keys=new Set([...Object.keys(current),...Object.keys(draft)]);
+  return Object.fromEntries([...keys].flatMap(key=>{
+    const row=equalField(original[key],draft[key])?current:draft;
+    return Object.hasOwn(row,key)?[[key,row[key]]]:[];
+  }));
+}
+function reapplyChange(original,current,change) {
+  // В полной форме неизменённые поля и соседние документы принадлежат свежей редакции.
+  const patch=Object.fromEntries(Object.entries(change).filter(([key,value])=>!equalField(original[key],value)));
+  if(patch.documents&&typeof patch.documents==="object"&&!Array.isArray(patch.documents))
+    patch.documents=reapplyFields(original.documents,current.documents,patch.documents);
+  for(const key of ["units","checks","requirements"]) {
+    const rows=patch[key];
+    if(!Array.isArray(rows)||equalField(original[key],current[key])) continue;
+    // При изменении полей без перестановки строк сохраняем новый состав и порядок по ID.
+    if(rows.length!==original[key].length||rows.some((row,i)=>!row?.id||row.id!==original[key][i].id)) continue;
+    const edits=new Map(rows.map((row,i)=>[row.id,{before:original[key][i],row}]));
+    patch[key]=current[key].map(item=>{
+      const edit=edits.get(item.id);
+      if(!edit) return item;
+      edits.delete(item.id);
+      return reapplyFields(edit.before,item,edit.row);
+    });
+    if([...edits.values()].some(({before,row})=>!equalField(before,row)))
+      throw Error(t("Изменённая строка удалена. Сверьте ID и состав списка.","An edited row was removed. Check the list and IDs."));
+  }
+  return patch;
+}
+function revisionRequest(source,input) {
+  const {plan,revisions}=source??{};
+  if(!plan||!revisions?.files||input.id!==undefined&&input.id!==plan.id)
+    throw Error(t("Сначала выберите план в шапке.","Select the plan in the header first."));
+  return {...input,action:"revise",id:plan.id,expectedRevision:revisions.files};
+}
+const staleRevision=result=>result.reasons?.some(r=>["STALE_REVISION","STALE_PREVIEW"].includes(r.code));
+const diagnosticsButton=()=>button(t("К диагностике","Diagnostics"),()=>{dialog.close();page="diagnostics";run(()=>load());});
+function revisionForm(source,collect,...fields) {
+  let base=source;
+  const form=formFor(()=>{
+    if(submit.disabled) return;
+    const input=collect(base?.plan);
+    if(input.expectedRevision!==undefined&&input.expectedRevision!==source?.revisions?.files)
+      throw Error(t("expectedRevision не совпадает с редакцией формы.","expectedRevision differs from the form revision."));
+    if(base!==source && input.change && typeof input.change==="object"&&!Array.isArray(input.change))
+      input.change=reapplyChange(source.plan,base.plan,input.change);
+    const request=revisionRequest(base,input);
+    run(()=>showPreview(request,{conflict,current:base!==source&&base.plan}));
+  },...fields);
+  const submit=form.querySelector("[type=submit]");
+  async function conflict(result,operationId) {
+    // Чтение могло прерваться ещё до сверки редакции. Возвращаем только локальный ввод и коды отказа.
+    if(operationId&&(result.status==="UNKNOWN"||!staleRevision(result))) {
+      submit.disabled=result.status==="UNKNOWN";
+      modal(label("revise"),verdict({status:result.status,reasons:result.reasons?.map(({code})=>({code}))}),
+        code(operationId),diagnosticsButton(),
+        submit.disabled?muted(t("Исход неизвестен. Сверьте операцию в диагностике.","Outcome unknown. Check the operation in Diagnostics.")):
+          muted(t("Ввод сохранён. После устранения причины повторите просмотр.","Input preserved. Resolve the issue and preview again.")),
+        form);
+      return;
+    }
+    const differences=stack();
+    modal(t("Редакция изменилась","Revision changed"),verdict(result),differences,form);
+    const fresh=await read("status",{id:source.plan.id});
+    if(fresh.status!=="READY"||!fresh.plan||!fresh.revisions?.files) return differences.append(verdict(fresh));
+    if(fresh.plan.id!==source.plan.id||fresh.plan.project!==source.plan.project)
+      return differences.append(muted(t("Выбран другой план или проект.","The plan or project has changed.")));
+    differences.append(row(t("Исходная","Original"),code(source.revisions.files.slice(0,12)),"→",
+      t("Текущая","Current"),code(fresh.revisions.files.slice(0,12))));
+    function changes(original,current) {
+      const keys=new Set([...Object.keys(original),...Object.keys(current)]);
+      return [...keys].filter(key=>key!=="history"&&!equalField(original[key],current[key]))
+        .map(key=>card(code(key),el("div","split",pre(original[key]??"—"),pre(current[key]??"—"))));
+    }
+    const rows=changes(source.plan,fresh.plan);
+    differences.append(...(rows.length?rows:changes(source.markdown,fresh.markdown)));
+    differences.append(muted(t("Ваш ввод сохранён. Проверьте различия и сравните правку с текущей редакцией.",
+      "Your input is preserved. Review the differences and compare with the current revision.")));
+    base=fresh;
+    submit.textContent=t("Сравнить заново","Compare again");
+  }
+  return form;
+}
 function revise(key) {
   const source=key ? plan[key] : {title:plan.title,goal:plan.goal,units:plan.units};
   const json=field((key??t("Поля плана","Plan fields"))+" · JSON",text(source),true);
   json.control.rows=12;
   const reason=field(t("Причина","Reason"));
-  modal(label("revise"),formFor(()=>{
+  modal(label("revise"),revisionForm(detail,()=>{
     const data=JSON.parse(json.control.value);
-    preview({action:"revise",id:plan.id,reason:reason.control.value,change:key?{[key]:data}:data});
+    return {reason:reason.control.value,change:key?{[key]:data}:data};
   },json,reason));
 }
 function chooseUnit(optional) {
@@ -352,10 +436,10 @@ function addCheck() {
   const id=field("ID"), unit=chooseUnit(true);
   const type=select(t("Тип","Type"),detail.checkTypes.map(k=>[k,k]),"unit");
   const reason=field(t("Причина","Reason"));
-  modal(t("Добавить проверку","Add check"),formFor(()=>{
+  modal(t("Добавить проверку","Add check"),revisionForm(detail,current=>{
     const check={id:id.control.value.trim(),type:type.value};
     if (unit.value) check.unit=unit.value;
-    preview({action:"revise",id:plan.id,reason:reason.control.value,change:{checks:[...plan.checks,check]}});
+    return {reason:reason.control.value,change:{checks:[...current.checks,check]}};
   },el("div","split",id,el("label","",t("Тип","Type"),type)),unit,reason));
 }
 function addRequirement() {
@@ -368,12 +452,12 @@ function addRequirement() {
   const check=select(t("Проверка","Check"),plan.checks.map(c=>[c.id,c.id]),"");
   unit.required=check.required=true;
   const value=field=>field.control.value.trim();
-  modal(t("Новое правило","New rule"),formFor(()=>{
+  modal(t("Новое правило","New rule"),revisionForm(detail,current=>{
     const delta={id:value(id),area:value(area),source:value(source),rule:value(rule),reason:value(reason),
       operation:"ADDED",units:[unit.value],checks:[check.value],base:null,
       proposed:{id:value(rule),area:value(area),text:value(content),
         scenarios:[{id:"S-01",when:value(when),then:value(then)}]}};
-    preview({action:"revise",id:plan.id,reason:value(reason),change:{requirements:[...plan.requirements,delta]}});
+    return {reason:value(reason),change:{requirements:[...current.requirements,delta]}};
   },el("div","split",id,source,area,rule),content,el("div","split",when,then),
     el("div","split",el("label","",t("Шаг","Step"),unit),el("label","",t("Проверка","Check"),check)),reason));
 }
@@ -460,18 +544,19 @@ function request(action,params,externalReview=false) {
   if (!fields.length) return preview(input);
   modal(label(action),row(code(plan.id),code(input.unit)),formFor(()=>{
     for (const bind of bindings) bind();
-    if(externalReview) return run(()=>showPreview(input,false,true));
+    if(externalReview) return run(()=>showPreview(input,{externalReview:true}));
     preview(action==="assign"?{...input,assignee:{id:input.assignee}}:input);
   },...fields));
 }
 function preview(input,recovery=false) {
-  run(()=>showPreview(input,recovery));
+  run(()=>showPreview(input,{recovery}));
 }
-async function showPreview(input,recovery=false,externalReview=false) {
+async function showPreview(input,{recovery=false,externalReview=false,conflict,current}={}) {
   const operation=recovery?"recover":input.action;
   const explain=operation==="verify"&&input.mode==="plan";
   const back=dialog.open?[...dialog.childNodes]:null;
   const result=await api(recovery?"recover":"preview",input);
+  if(conflict&&staleRevision(result)) return conflict(result);
   if(["review","accept"].includes(operation)&&result.status==="READY"&&result.decision?.revision!==detail?.revisions?.intent) {
     modal(t("Редакция изменилась","Revision changed"),
       muted(t("Обновите план и проверьте изменения перед решением.","Refresh and review the changes before voting.")),
@@ -492,6 +577,8 @@ async function showPreview(input,recovery=false,externalReview=false) {
     approval&&card(row(el("strong","",t("Голос","Vote")),badge(approval.decision),
       code(approval.scope.kind+" · "+approval.scope.id),approval.type&&code(approval.type))),
     result.importSource&&row(code(result.importSource.path),code(result.importSource.source??t("Файл отсутствует","File missing"))),
+    current&&input.change&&stack(eyebrow(t("Текущие значения","Current values")),
+      pre(Object.fromEntries(Object.keys(input.change).map(k=>[k,current[k]]))),eyebrow(t("Ваша правка","Your change"))),
     pre(input),
     result.plan&&between(title(result.plan.title),badge(result.plan.status)),
     result.decision?.warnings?.length>0 && verdict(result.decision),
@@ -509,10 +596,15 @@ async function showPreview(input,recovery=false,externalReview=false) {
   if (applicable) controls.append(button(t("Подтвердить","Confirm"),()=>run(async()=>{
     // A lost response must be reconciled by ID, never by repeating an effect.
     controls.replaceChildren();
-    const outcome=await api(recovery?"recover":"apply",args);
+    let outcome;
+    try { outcome=await api(recovery?"recover":"apply",args); }
+    catch(error) {
+      if(!conflict) throw error;
+      return conflict({status:"UNKNOWN",reasons:[{code:"OUTCOME_UNKNOWN"}]},operationId);
+    }
     if (outcome.status!=="READY") {
-      modal(label(operation),verdict(outcome),code(operationId),raw(outcome),
-        button(t("К диагностике","Diagnostics"),()=>{dialog.close();page="diagnostics";run(()=>load());}));
+      if(conflict) return conflict(outcome,operationId);
+      modal(label(operation),verdict(outcome),code(operationId),raw(outcome),diagnosticsButton());
       return;
     }
     dialog.close();
@@ -632,12 +724,12 @@ function continuePlanning() {
       const parts=structured?field(t("Разделы · JSON","Sections · JSON"),
         text({...Object.fromEntries((node.sections??[]).map(k=>[k,""])),...doc?.sections}),true):null;
       const reason=field(t("Причина","Reason"));
-      modal(node.id,formFor(()=>{
+      modal(node.id,revisionForm(result,base=>{
         const value=content.control.value;
         const next=typeof doc==="object"||parts?{...(typeof doc==="object"?doc:{}),text:value,
           ...(parts&&{sections:JSON.parse(parts.control.value)})}:value;
-        const change=tasks?{units:JSON.parse(value)}:{documents:{...current.documents,[role]:next}};
-        preview({action:"revise",id:current.id,change,expectedRevision:result.revisions.files,reason:reason.control.value.trim()});
+        const change=tasks?{units:JSON.parse(value)}:{documents:{...base.documents,[role]:next}};
+        return {change,reason:reason.control.value.trim()};
       },content,parts,reason));
     }
     modal(name,verdict(result.planning),...(result.nextNodes??[]).map(node=>card(
@@ -1007,13 +1099,13 @@ function configurePlan() {
   const templates=Object.keys(policy.templates??{});
   const template=select(t("Шаблон","Template"),[["","—"],...templates.map(k=>[k,k])],"");
   const reason=field(t("Причина","Reason"));
-  modal(t("Настройки плана","Plan settings"),formFor(()=>{
+  modal(t("Настройки плана","Plan settings"),revisionForm(detail,current=>{
     const change={schema:schema.value,workflow:workflow.value};
     if(template.value) {
-      if(Object.hasOwn(plan.documents,template.value)) throw Error(t("Документ уже существует","Document already exists"));
-      change.documents={...plan.documents,[template.value]:policy.templates[template.value]};
+      if(Object.hasOwn(current.documents,template.value)) throw Error(t("Документ уже существует","Document already exists"));
+      change.documents={...current.documents,[template.value]:policy.templates[template.value]};
     }
-    preview({action:"revise",id:plan.id,reason:reason.control.value.trim(),change});
+    return {reason:reason.control.value.trim(),change};
   },schema,workflow,template,reason));
 }
 function catalogForm(op,desktop) {
@@ -1025,10 +1117,14 @@ function catalogForm(op,desktop) {
   const initial=Object.fromEntries(parameters.filter(p=>p.required&&!p.when&&p.name!=="mode")
     .map(p=>[p.name,p.name==="id"&&kind!=="tool"?plan?.id??"":p.values?.[0]??""]));
   const json=field(t("Параметры · JSON","Parameters · JSON"),text(initial),true);
-  const form=formFor(()=>{
+  function parametersInput() {
     const input=JSON.parse(json.control.value);
     if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).some(k=>!op.inputs.includes(k)))
       throw Error(t("Проверьте имена полей","Check parameter names"));
+    return input;
+  }
+  const form=id==="revise"?revisionForm(detail,parametersInput,json):formFor(()=>{
+    const input=parametersInput();
     if(kind==="read") return run(async()=>{
       const result=await read(id,input);
       modal(id,verdict(result),pre(result));

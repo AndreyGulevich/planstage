@@ -472,3 +472,86 @@ test('workspace no longer accepts incompatible generation under current-version 
   assert.equal(run({generation:1},{compatible:false}).basis[0].generation,1);
   assert.equal(run({current:true,generation:1},{}).status,'BLOCKED');
 });
+
+test('Markdown не допускает исчезновения или подмены соседнего якоря до записи',async t=>{
+  const {localArea,pendingEntries}=await import('../../dist/kernel/store.mjs');
+  const root=temp(t),path=join(root,'rules.md');
+  const source={type:'markdown',path:'rules.md',anchors:{timer:'Active',other:'Neighbor'}};
+  const api=createRequirements({root,project:'product',sources:{main:source},authorize:()=>true});
+  const before=Buffer.from('\uFEFF# Rules\r\n## Active\r\n30\r\n\r\n## Neighbor\r\nManual  \r\n');
+  writeFileSync(path,before);
+  for(const proposed of ['60\n```','60\n<!--','60\n### Neighbor\nFake']) {
+    const input={delta:{...delta,base:'30',proposed},actor:'alice',operationId:'markdown-unsafe'};
+    const preview=await api.preview(input);
+    assert.equal(preview.status,'BLOCKED',proposed);
+    assert.equal((await api.apply({...input,digest:preview.digest})).status,'BLOCKED');
+    assert.deepEqual(readFileSync(path),before);
+    assert.deepEqual(pendingEntries(localArea(root),'product'),[]);
+  }
+  const proposed='60\n```\n## Neighbor\n```';
+  const input={delta:{...delta,base:'30',proposed},actor:'alice',operationId:'markdown-valid'};
+  const preview=await api.preview(input);
+  assert.equal(preview.status,'READY');
+  assert.equal((await api.apply({...input,digest:preview.digest})).status,'READY');
+  assert.deepEqual(readFileSync(path),Buffer.from(before.toString().replace('30',proposed.replaceAll('\n','\r\n'))));
+  assert.equal((await api.read({...delta,rule:'other'})).current,'Manual');
+});
+
+test('Markdown проверяет добавление и вложенный соседний якорь на итоговом документе',async t=>{
+  const root=temp(t),path=join(root,'rules.md');
+  const source={type:'markdown',path:'rules.md',anchors:{timer:'Active',other:'Neighbor',extra:'Extra'}};
+  const api=createRequirements({root,sources:{main:source},authorize:()=>true});
+  const before='## Active\n30\n### Neighbor\nManual\n';
+  writeFileSync(path,before);
+  const replace={...delta,base:'30\n### Neighbor\nManual',proposed:'60'};
+  const add={...delta,operation:'ADDED',rule:'extra',base:null,proposed:'60\n### Neighbor\nFake'};
+  for(const change of [replace,add]) {
+    const preview=await api.preview({delta:change});
+    assert.equal(preview.status,'BLOCKED',JSON.stringify(change));
+    assert.equal(readFileSync(path,'utf8'),before);
+  }
+});
+
+test('Вторая дельта того же Markdown учитывает новые якоря первой до записи',async t=>{
+  const {inspect}=await import('../../dist/kernel/planning/sources.mjs');
+  const root=temp(t),path=join(root,'rules.md');
+  const source={type:'markdown',path:'rules.md',anchors:{timer:'Active',other:'Neighbor'}};
+  const before='## Active\n30\n## Neighbor\nManual\n';
+  writeFileSync(path,before);
+  const first={...delta,base:'30',proposed:'60\n### Example\ntext'};
+  const second={...delta,id:'second',rule:'other',base:'Manual',proposed:'New\n### Example\nnote'};
+  const prepare=(change,overlay)=>inspect(root,source,null,change,{overlay});
+  const patch=(await prepare(first)).patches[0];
+  assert.equal((await prepare(second)).patches.length,1);
+  const overlay=new Map([[source.path,patch.after]]);
+  await assert.rejects(prepare(second,overlay),/ANCHOR_AMBIGUOUS/);
+  const valid=await prepare({...second,proposed:'New'},overlay);
+  assert.equal(valid.patches[0].after,patch.after.replace('Manual','New'));
+  assert.equal(readFileSync(path,'utf8'),before);
+});
+
+test('Markdown учитывает якоря соседнего источника того же файла и смену карты при проверке права',async t=>{
+  const {localArea,pendingEntries}=await import('../../dist/kernel/store.mjs');
+  const root=temp(t),path=join(root,'rules.md');
+  const main={type:'markdown',path:'rules.md',anchors:{timer:'Active'}};
+  const sibling={...main,anchors:{other:'Neighbor'}};
+  let calls=0;
+  const api=createRequirements({root,project:'product',sources:{main,sibling},authorize:async()=>{
+    if(++calls===2) main.anchors.timer='Neighbor';
+    return true;
+  }});
+  const before='## Active\n30\n### Neighbor\nManual\n';
+  writeFileSync(path,before);
+  const input={delta:{...delta,base:'30\n### Neighbor\nManual',proposed:'60'},actor:'alice',operationId:'markdown-shared'};
+  assert.equal((await api.preview(input)).status,'BLOCKED');
+  assert.equal(readFileSync(path,'utf8'),before);
+  const separate=before.replace('###','##');
+  writeFileSync(path,separate);
+  input.delta.base='30';
+  const preview=await api.preview(input);
+  assert.equal(preview.status,'READY');
+  assert.equal((await api.apply({...input,digest:preview.digest})).status,'BLOCKED');
+  assert.equal(calls,2);
+  assert.equal(readFileSync(path,'utf8'),separate);
+  assert.deepEqual(pendingEntries(localArea(root),'product'),[]);
+});
