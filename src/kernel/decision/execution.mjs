@@ -49,7 +49,7 @@ export function prerequisites(input, item, out) {
   if (policy.execution?.order === 'sequential') {
     for (const sibling of plan.units) {
       if (sibling.id === item.id) break
-      if (sibling.parent === item.parent && sibling.required !== false && !done(plan, sibling.id)) {
+      if (!sibling.retired && sibling.parent === item.parent && sibling.required !== false && !done(plan, sibling.id)) {
         out.block('ORDER', 'Не завершён предыдущий шаг', sibling.id)
       }
     }

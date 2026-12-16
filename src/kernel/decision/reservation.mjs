@@ -1,4 +1,4 @@
-import { current, descendants, own, text } from './common.mjs'
+import { activeTree, current, descendants, own, requiredWork, text } from './common.mjs'
 
 const intersects = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
 
@@ -18,11 +18,11 @@ function normalized(paths, out) {
   return [...normalized].sort()
 }
 
-function paths(plan, item, out) {
-  if (item.paths?.length) return normalized(item.paths, out)
-  const children = descendants(plan, item.id).filter(child => child.id !== item.id && child.kind !== 'group')
-  if (!children.length) return normalized([], out)
-  return [...new Set(children.flatMap(child => normalized(child.paths, out)))].sort()
+function paths(plan, unit, out, tree) {
+  const required = new Set(requiredWork(plan, unit, tree).required)
+  const rows = descendants(plan, unit, tree).filter(row => row.paths?.length || required.has(row))
+  if (!rows.length) return normalized([], out)
+  return [...new Set(rows.flatMap(row => normalized(row.paths, out)))].sort()
 }
 
 export function reservation(input, out, c, lineage) {
@@ -68,7 +68,8 @@ export function reservation(input, out, c, lineage) {
   }
   const advisory = c.exclusivity === 'advisory'
   const conflict = advisory ? out.warn : out.block
-  const area = c.exclusivity === 'files' ? paths(plan, item, out) : []
+  const tree = c.exclusivity === 'files' ? activeTree(plan) : undefined
+  const area = tree ? paths(plan, item.id, out, tree) : []
   const stale = e => e.revision !== out.revision || !out.matchesPolicy(e.policyDigest)
   const replacing = action === 'assign' && exact && stale(exact)
   let covered = false
@@ -81,8 +82,13 @@ export function reservation(input, out, c, lineage) {
       continue
     }
     if (parent || belongs(e) && e.ancestors?.includes(item.id)) conflict('UNIT_BUSY', 'Единица или её предок уже заняты', item.id)
-    if (area.length && normalized(e.paths, out).some(a => area.some(b => intersects(a, b)))) {
-      conflict('PATH_BUSY', 'Файлы пересекаются с действующим резервом')
+    if (area.length) {
+      const reserved = normalized(e.paths, out)
+      // Прежняя запись могла содержать только собственные пути этапа.
+      if (belongs(e) && tree.get(e.unit)?.length) reserved.push(...paths(plan, e.unit, out, tree))
+      if (reserved.some(a => area.some(b => intersects(a, b)))) {
+        conflict('PATH_BUSY', 'Файлы пересекаются с действующим резервом')
+      }
     }
   }
   if (!update && c.claimRequired && !covered) out.block('CLAIM_REQUIRED', 'Требуется действующее назначение')

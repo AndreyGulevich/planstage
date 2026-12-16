@@ -1,24 +1,80 @@
 import { digest } from '../hash.mjs'
-import { own } from './common.mjs'
-import { deliveryDecision } from './delivery.mjs'
+import { acceptanceScope, changeApproval, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
+import { coverage, deliveryDecision, deliveryTargets } from './delivery.mjs'
+import { evidenceSources, publicationFields } from './clients.mjs'
+import { checkObligations } from './obligations.mjs'
 import { resultRevision } from './result.mjs'
-import { requiredReviews } from './review.mjs'
+import { acceptanceRules, approvalRevision, byResult, requiredReviews, ruleSources, sameSubject, subjectId } from './review.mjs'
 
 const pick = (record, keys) => Object.fromEntries(keys.filter(k => own(record, k) != null).map(k => [k, record[k]]))
 const link = ['id', 'source', 'target', 'input', 'output', 'revision', 'author', 'units', 'part', 'position',
   'observedAt', 'expiresAt', 'authorized', 'checksum', 'policyDigest', 'generation', 'server']
 
-export function buildBasis(ctx, decision) {
-  const { facts, policy } = ctx
+// Для исторического основания проверяется состав решения. Актуальность
+// срока проверяет приёмка в момент использования исключения.
+export function exceptionMatches(e, { plan, policy }, scope, { revision, matchesPolicy }) {
+  const allowed = own(policy.acceptance?.exceptions, e?.condition)
+  return Array.isArray(allowed) && text(e?.kind) && allowed.includes(e.kind) &&
+    sameScope(acceptanceScope(plan, e.scope ?? e.subject), scope) &&
+    (e.subject === undefined || sameScope(acceptanceScope(plan, e.subject), scope)) &&
+    (e.project === undefined || e.project === plan.project) && (e.plan === undefined || e.plan === plan.id) &&
+    (e.generation === undefined || e.generation === plan.generation) &&
+    text(e.id) && text(e.reason) && text(e.responsible) && e.authorized === true && !e.revoked &&
+    !e.unavailable && !e.stale && !e.replaced && !e.superseded && e.decision === 'approved' &&
+    e.revision === revision && matchesPolicy(e.policyDigest) &&
+    (e.expiresAt == null || validTime(e.expiresAt)) &&
+    (!['transfer', 'defer'].includes(e.kind) || text(e.followUp)) &&
+    (!['transfer', 'exclude'].includes(e.kind) || e.revised === true)
+}
+
+function conditionsFor(ctx, checks, delivery) {
+  const { policy } = ctx
   const required = new Set(policy.acceptance?.require ?? [])
   required.add('implementation')
   if (policy.checks?.verifyImplementation) required.add('verification')
-  if (facts.checkSelection?.selected?.some(c => c.required)) required.add('checks')
+  if (checks.length) required.add('checks')
   if (requiredReviews(ctx, 'complete').groups.length) required.add('review')
+  if (delivery) required.add('delivery')
+  return required
+}
+
+function reviewScope(row) {
+  return row.scope ?? row.subject ?? 'plan'
+}
+
+function partialResult(row, mode) {
+  const scope = reviewScope(row)
+  return row.role === 'review' && byResult(row.type) && scope !== 'plan' && scope.kind !== 'plan' &&
+    (mode === 'impact' || mode === 'manual' && row.scopeResult != null)
+}
+
+function approvalResultMatches(row, basis, mode) {
+  const scope = reviewScope(row)
+  if (row.role === 'review' && !byResult(row.type) && scope.kind !== 'change') return true
+  const whole = (row.result ?? null) === (basis.result ?? null)
+  if (!partialResult(row, mode)) return whole
+  const scoped = own(basis.reviewResults, digest(scope))
+  if (mode === 'impact') return scoped !== undefined && (row.result ?? null) === scoped
+  return whole || text(scoped) && row.scopeResult === scoped
+}
+
+export function buildBasis(ctx, decision) {
+  const { facts } = ctx
   const delivery = deliveryDecision(ctx)
-  if (delivery.applicable) required.add('delivery')
+  const { required: checkIds } = checkObligations({ ...ctx, selection: facts.checkSelection })
+  const required = conditionsFor(ctx, checkIds, delivery.applicable)
   const evidence = decision.used
   const approvals = evidence.approvals
+  const scope = ctx.acceptanceScope ?? { kind: 'plan', id: ctx.plan.id }
+  const result = resultRevision(ctx, scope) ?? undefined
+  // Ручное сужение сохраняем только для реально перенесённого голоса.
+  const mode = ctx.policy.review?.mode
+  const reviewResults = Object.fromEntries(approvals.filter(row => partialResult(row, mode) &&
+    (mode === 'impact' || (row.result ?? null) !== (result ?? null))).map(reviewScope)
+    .map(subject => [digest(subject), resultRevision(ctx, subject, true)]))
+  const subjectRevisions = Object.fromEntries(approvals.filter(r => r.role === 'review')
+    .map(r => subjectId(r.subject)).filter(id => own(facts.subjectRevisions, id) != null)
+    .map(id => [id, facts.subjectRevisions[id]]))
   const exceptions = evidence.exceptions
   const deliveries = (delivery.selected ?? []).map(({ id, target }) => {
     const record = facts.deliveries.find(r => !r.superseded && r.id === id && r.target === target)
@@ -34,9 +90,8 @@ export function buildBasis(ctx, decision) {
       facts.checkSelection.selected.some(row => row.required && row.id === e.id)) : undefined
     return { condition, ...proof, checks }
   })
-  const scope = ctx.acceptanceScope ?? { kind: 'plan', id: ctx.plan.id }
-  const data = { version: 1, scope, result: resultRevision(ctx, scope) ?? undefined, conditions, approvals, exceptions, deliveries,
-    measurements: decision.measurements, workspace: ctx.workspace?.basis ?? [] }
+  const data = { version: 1, scope, fingerprint: decision.fingerprint, result, reviewResults, conditions, approvals, exceptions, deliveries,
+    requiredChecks: checkIds, subjectRevisions, measurements: decision.measurements, workspace: ctx.workspace?.basis ?? [] }
   return { ...data, checksum: digest(data) }
 }
 
@@ -46,4 +101,148 @@ export function validBasis(basis) {
   const { checksum, ...data } = basis
   return digest(data) === checksum && ['conditions', 'approvals', 'exceptions', 'deliveries', 'workspace']
     .every(k => Array.isArray(data[k]))
+}
+
+// Для чтения истории не применяем нынешнюю политику. В краткой форме
+// отсутствовали все поля локальной операции, в следующей — отпечаток решения.
+export function validHistory(receipt) {
+  if (receipt?.version !== 1 || !validBasis(receipt.basis)) return false
+  if (receipt.basis === undefined) {
+    return !['operationId', 'actor', 'evidence', 'approvals', 'exceptions', 'reason', 'syncSteps']
+      .some(key => Object.hasOwn(receipt, key))
+  }
+  return sameScope(receipt.basis.scope, { kind: 'plan', id: receipt.plan }) &&
+    (receipt.basis.fingerprint === undefined || matchesPreview(receipt))
+}
+
+export function basisMatches(receipt, plan, policy) {
+  if (receipt.basis === undefined) return validHistory(receipt) && receipt.strategy === (policy.delivery?.strategy ?? 'plan')
+  if (receipt.strategy !== (policy.delivery?.strategy ?? 'none') || !matchesPreview(receipt)) return false
+  const { basis } = receipt
+  const ctx = { plan, policy, action: 'complete' }
+  const { matchesPolicy } = policyIdentity(policy)
+  // Анализ зависимостей мог добавить обязательные CHECK. Его выбор хранится
+  // отдельно от ссылок на выполненные проверки и не отменяет правил плана.
+  const checkIds = basis.requiredChecks
+  if (!Array.isArray(checkIds) || !checkIds.every(text) || new Set(checkIds).size !== checkIds.length ||
+      checkObligations(ctx).required.some(id => !checkIds.includes(id))) return false
+  const delivery = policy.delivery && policy.delivery.required !== false && receipt.strategy !== 'none'
+  const checks = basis.conditions.find(row => row?.condition === 'checks')?.checks ?? []
+  if (!Array.isArray(checks) || checks.some(c => !checkIds.includes(c?.id) || !hash(c.key) || !hash(c.integrity)) ||
+      new Set(checks.map(c => c.id)).size !== checks.length ||
+      checkIds.some(id => !checks.some(c => c.id === id) && !basis.exceptions.some(e => e?.condition === id))) return false
+  const required = conditionsFor(ctx, checkIds, delivery)
+  if (basis.conditions.some(row => !required.delete(row?.condition) ||
+      row.policyDigest != null && !matchesPolicy(row.policyDigest) ||
+      row.revision != null && row.revision !== receipt.revision ||
+      row.generation != null && row.generation !== receipt.generation) || required.size) return false
+  if (basis.exceptions.some(e => !exceptionMatches(e, ctx, basis.scope, { revision: receipt.revision, matchesPolicy }) ||
+      !checkIds.includes(e.condition) && !basis.conditions.some(c => c.condition === e.condition && c.exception === e.id)) ||
+      basis.conditions.some(c => c.exception != null &&
+        !basis.exceptions.some(e => e.id === c.exception && e.condition === c.condition))) return false
+  const release = basis.conditions.find(row => row.condition === 'release')
+  const deployment = basis.conditions.find(row => row.condition === 'deployment')
+  for (const row of [release, deployment]) {
+    if (!row || row.exception != null) continue
+    if (!publicationFields(row.condition, row) || !linkMatches(row, receipt, matchesPolicy) ||
+        row.generation !== receipt.generation || !validTime(row.observedAt)) return false
+  }
+  if (release?.version && deployment?.version && release.version !== deployment.version) return false
+  if (!approvalsMatch(ctx, receipt, matchesPolicy)) return false
+  return delivery ? deliveriesMatch(ctx, receipt, matchesPolicy) : !basis.deliveries.length
+}
+
+function linkMatches(row, receipt, matchesPolicy) {
+  return text(row?.id) && evidenceSources.includes(row.source) && text(row.input) && text(row.output) &&
+    row.authorized === true && row.revision === receipt.revision && matchesPolicy(row.policyDigest) &&
+    (row.generation == null || row.generation === receipt.generation) &&
+    (row.checksum == null && row.source !== 'artifact' || hash(row.checksum))
+}
+
+function approvalsMatch({ plan, policy }, receipt, matchesPolicy) {
+  const { basis } = receipt
+  const review = requiredReviews({ plan, policy }, 'complete')
+  const acceptance = acceptanceRules(policy.acceptance)
+  if (review.reasons.length || !Array.isArray(acceptance) ||
+      !['automatic', 'none'].includes(policy.acceptance?.mode ?? 'none') && !acceptance.length) return false
+  const matched = new Set()
+  function covered(rule) {
+    const people = new Set()
+    const sources = ruleSources(rule)
+    for (const row of basis.approvals) {
+      if (row.role !== (rule.acceptance ? 'acceptance' : 'review') ||
+          !sources.includes(row.source) || rule.type && row.type !== rule.type ||
+          rule.after && row.id === rule.after || rule.independent && row.independent !== true ||
+          !sameSubject(row, rule, plan)) continue
+      const revision = approvalRevision(rule, basis.subjectRevisions, receipt.revision)
+      if (!text(row.id) || !validApprovalFields(row) || !matchesPolicy(row.policyDigest) || row.authorized !== true ||
+          row.decision !== 'approved' || row.revoked || row.superseded || row.revision !== revision ||
+          row.generation != null && row.generation !== receipt.generation ||
+          !approvalResultMatches(row, basis, policy.review?.mode) ||
+          changeApproval(row) && !basis.deliveries.some(d => matchesChange(row, d)) ||
+          row.remarks?.some(r => r.required && !r.resolved)) continue
+      matched.add(row)
+      people.add(row.principal ?? row.id)
+    }
+    return people.size >= (rule.quorum ?? 1)
+  }
+  return review.groups.every(group => group.rules.filter(covered).length >= group.minimum) &&
+    acceptance.every(rule => (!rule.subject || sameScope(acceptanceScope(plan, rule.subject), basis.scope)) &&
+      covered({ ...rule, subject: basis.scope, acceptance: true })) && matched.size === basis.approvals.length
+}
+
+function deliveriesMatch(ctx, receipt, matchesPolicy) {
+  const { basis } = receipt
+  const rule = ctx.policy.delivery
+  const out = outcome(ctx)
+  const groups = coverage(ctx, rule, out)
+  if (out.reasons.length || !groups.length) return false
+  const selected = new Map()
+  let i = 0
+  for (const target of deliveryTargets(rule)) for (const group of groups) {
+    const series = rule.strategy === 'incremental'
+    const parts = series ? rule.parts : [null]
+    if (!Array.isArray(parts) || !parts.length) return false
+    for (const [index, part] of parts.entries()) {
+      const row = basis.deliveries[i++]
+      if (!linkMatches(row, receipt, matchesPolicy) || row.source !== rule.provider || row.target !== target ||
+          !text(row.author) || row.source !== 'git' && !validTime(row.observedAt) ||
+          rule.server != null && row.server !== rule.server ||
+          rule.provider === 'manual' && rule.witnesses && !rule.witnesses.includes(row.author) ||
+          !Array.isArray(row.units) || !group.every(id => row.units.includes(id)) ||
+          (rule.distinctPerStage || ['group', 'stage'].includes(rule.strategy)) && row.units.length !== group.length ||
+          series && (row.part !== part || row.position !== index + 1)) return false
+      // Ручное свидетельство может покрывать несколько частей одним объектом.
+      const key = JSON.stringify([target, row.id])
+      if (selected.has(key) && (rule.strategy !== 'manual' || rule.distinctPerStage ||
+          selected.get(key) !== digest(row))) return false
+      selected.set(key, digest(row))
+    }
+  }
+  return i === basis.deliveries.length
+}
+
+export function basisSummary(basis) {
+  return {
+    approvals: basis.approvals.map(({ id, source, subject, scope }) => ({ id, source, subject, scope })),
+    exceptions: basis.exceptions.map(({ id, condition, kind }) => ({ id, condition, kind }))
+  }
+}
+
+// Связываем снимок решения с точным составом закрытия. Доверие к источнику
+// снимка независимо проверяется потребителем через verifyClosure.
+export function receiptPreview(receipt) {
+  const { project, plan, generation, revision, policyDigest, strategy, files, evidence, actor, operationId,
+    from, to, decision, basis } = receipt
+  return digest({ project, plan, generation, revision, policyDigest, strategy, files, evidence, actor, operationId,
+    from, to, decision, basis: basis.checksum })
+}
+
+function matchesPreview(receipt) {
+  const { basis } = receipt
+  return sameScope(basis?.scope, { kind: 'plan', id: receipt.plan }) && hash(basis.fingerprint) &&
+    hash(receipt.evidence) && text(receipt.actor) && text(receipt.operationId) &&
+    hash(receipt.from) && hash(receipt.to) && receipt.preview === receiptPreview(receipt) &&
+    basis.approvals.every(r => r != null) && basis.exceptions.every(e => e != null) &&
+    digest(basisSummary(basis)) === digest({ approvals: receipt.approvals, exceptions: receipt.exceptions })
 }

@@ -858,3 +858,165 @@ test('C02. Устаревший результат во время провер�
   await execute(api,complete);
   assert.match(readFileSync(path,'utf8'),/Wait 60/);
 });
+
+test('OpenSpec не экспортирует переименование, если цель заняли при проверке права',async t=>{
+  const {root}=fixture(t);
+  const {mkdirSync}=await import('node:fs');
+  mkdirSync(join(root,'openspec/specs/session'),{recursive:true});
+  const path=join(root,'openspec/specs/session/spec.md');
+  const base='### Requirement: Timer\nThe system SHALL wait.\n\n#### Scenario: Open\n- **WHEN** open\n- **THEN** wait';
+  const proposed=base.replace('Timer','Idle');
+  const before='## Requirements\n\n'+base+'\n';
+  const after=before+'\n'+proposed+'\n';
+  writeFileSync(path,before);
+  let grants=0;
+  const api=corePlanning.createRequirements({root,sources:{
+    main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Timer'}}
+  },authorize:()=>{if(++grants===2) writeFileSync(path,after);return true;}});
+  const input={actor:'alice',operationId:'rename',delta:{...delta,operation:'RENAMED',base,proposed,toName:'Idle'}};
+  const {digest}=ready(await api.preview(input));
+  const result=await api.apply({...input,digest});
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(readFileSync(path,'utf8'),after);
+  assert.equal(existsSync(join(root,'openspec/changes')),false);
+});
+
+for(const action of ['sync','complete']) test('OpenSpec ядро сохраняет подтверждённое имя при '+action,async t=>{
+  const sources={main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Session timeout'}}};
+  const {root,api,connect}=fixture(t,{sources,policy:{requirements:{manual:true}}});
+  const {mkdirSync}=await import('node:fs');
+  const spec=join(root,'openspec/specs/session/spec.md');
+  mkdirSync(join(root,'openspec/specs/session'),{recursive:true});
+  const base='### Requirement: Session timeout\nThe system SHALL wait.\n\n#### Scenario: open\n- **WHEN** open\n- **THEN** wait';
+  const proposed=base.replace('Session timeout','Timer');
+  const rule={...delta,operation:'RENAMED',base,proposed,toName:'Timer',sync:action==='sync'?'manual':'complete'};
+  const catalog=()=>corePlanning.createRequirements({root,sources});
+  writeFileSync(spec,'## Requirements\n\n'+base+'\n');
+  if(action==='sync') {
+    await execute(api,{...create,action:'propose',requirements:[rule]});
+    assert.equal((await execute(api,sync)).outcome.exported,true);
+  } else {
+    await execute(api,{...create,requirements:[rule]});
+    await execute(api,{action:'finish',unit:'T'});
+  }
+  writeFileSync(spec,'## Requirements\n\n'+proposed+'\n');
+  const command=action==='sync'?sync:complete;
+  const stale=ready(await connect().preview(command));
+  sources.main.names.other='Another';
+  const changed=await connect().apply({...command,operationId:stale.operationId,digest:stale.digest});
+  assert.equal(changed.status,'BLOCKED');
+  assert.equal(ready(await catalog().read(rule)).current,null);
+  const {operationId,digest}=ready(await connect().preview(command));
+  assert.equal(ready(await catalog().read(rule)).current,null);
+  const request={...command,operationId,digest};
+  ready(await connect().apply(request));
+  assert.equal(ready(await catalog().read(rule)).current?.name,'Timer');
+  assert.equal(ready(await catalog().search({source:'main',query:'Timer'})).matches[0].id,'R');
+  const move={...rule,id:'move',operation:'MOVED',toArea:'device',toName:undefined,base:proposed};
+  assert.equal(ready(await catalog().preview({delta:move})).patches.length,2);
+  ready(await connect().apply(request));
+});
+
+test('OpenSpec ядро перепроверяет внешний результат перед фиксацией карты',async t=>{
+  const sources={main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Session timeout'}}};
+  let committing=false,granted=false,observations=0;
+  const {root,api}=fixture(t,{sources,policy:{requirements:{manual:true}},observe(scope) {
+    if(committing&&scope.action==='sync') {
+      if(scope.delta) granted=true;
+      else if(granted&&++observations===3) writeFileSync(spec,'## Requirements\n\n'+base+'\n');
+    }
+    return implemented(scope);
+  }});
+  const {mkdirSync}=await import('node:fs');
+  const spec=join(root,'openspec/specs/session/spec.md');
+  mkdirSync(join(root,'openspec/specs/session'),{recursive:true});
+  const base='### Requirement: Session timeout\nThe system SHALL wait.\n\n#### Scenario: open\n- **WHEN** open\n- **THEN** wait';
+  const proposed=base.replace('Session timeout','Timer');
+  const rule={...delta,operation:'RENAMED',base,proposed,toName:'Timer',sync:'manual'};
+  writeFileSync(spec,'## Requirements\n\n'+base+'\n');
+  await execute(api,{...create,action:'propose',requirements:[rule]});
+  writeFileSync(spec,'## Requirements\n\n'+proposed+'\n');
+  const {operationId,digest}=ready(await api.preview(sync));
+  committing=true;
+  const result=await api.apply({...sync,operationId,digest});
+  assert.equal(readFileSync(spec,'utf8'),'## Requirements\n\n'+base+'\n');
+  assert.notEqual(result.status,'READY');
+  assert.equal(ready(await corePlanning.createRequirements({root,sources}).read(rule)).current?.name,'Session timeout');
+});
+
+test('OpenSpec complete объединяет две сверки одного источника и сохраняет протокол',async t=>{
+  const sources={main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Timeout',S:'Signal'}}};
+  const {root,api,connect}=fixture(t,{sources});
+  const {mkdirSync}=await import('node:fs');
+  const spec=join(root,'openspec/specs/session/spec.md');
+  mkdirSync(join(root,'openspec/specs/session'),{recursive:true});
+  const block=name=>'### Requirement: '+name+'\nThe system SHALL wait.\n\n#### Scenario: open\n- **WHEN** open\n- **THEN** wait';
+  const requirements=['Timer','Pulse'].map((toName,i)=>{
+    const rule=i?'S':'R';
+    return {...delta,id:'D'+i,rule,operation:'RENAMED',base:block(sources.main.names[rule]),
+      proposed:block(toName),toName,sync:'complete'};
+  });
+  const write=key=>writeFileSync(spec,'## Requirements\n\n'+requirements.map(row=>row[key]).join('\n\n')+'\n');
+  write('base');
+  await execute(api,{...create,requirements});
+  await execute(api,{action:'finish',unit:'T'});
+  write('proposed');
+  const result=await execute(api,complete);
+  assert.deepEqual(ready(await connect().read({action:'receipt',id:'A'})).receipt,result.receipt);
+  const catalog=corePlanning.createRequirements({root,sources});
+  for(const rule of requirements) assert.equal(ready(await catalog.read(rule)).current.name,rule.toName);
+});
+
+test('OpenSpec complete отказывает двум переименованиям в Timer в разных областях одного источника',async t=>{
+  const sources={main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Timeout',S:'Signal'}}};
+  const {root,api,connect}=fixture(t,{sources});
+  const {mkdirSync,readdirSync}=await import('node:fs');
+  const block=name=>'### Requirement: '+name+'\nThe system SHALL wait.\n\n#### Scenario: open\n- **WHEN** open\n- **THEN** wait';
+  const requirements=['session','device'].map((area,i)=>{
+    const rule=i?'S':'R';
+    mkdirSync(join(root,'openspec/specs',area),{recursive:true});
+    return {...delta,id:'D'+i,area,rule,operation:'RENAMED',base:block(sources.main.names[rule]),
+      proposed:block('Timer'),toName:'Timer',sync:'complete'};
+  });
+  const write=key=>requirements.forEach(row=>writeFileSync(join(root,'openspec/specs',row.area,'spec.md'),
+    '## Requirements\n\n'+row[key]+'\n'));
+  write('base');
+  await execute(api,{...create,requirements});
+  await execute(api,{action:'finish',unit:'T'});
+  write('proposed');
+  const before=ready(await api.read({id:'A',action:'status'})).plan;
+  const snapshot=()=>Object.fromEntries(readdirSync(root,{recursive:true,withFileTypes:true})
+    .filter(row=>row.isFile()).map(row=>[join(row.parentPath,row.name),readFileSync(join(row.parentPath,row.name))]));
+  const files=snapshot();
+  const preview=await api.preview(complete);
+  assert.equal(preview.status,'BLOCKED');
+  assert.equal(preview.reasons[0].code,'RULE_AMBIGUOUS');
+  assert.deepEqual(snapshot(),files);
+  assert.equal(existsSync(join(root,'.planstage/receipts/A/1.json')),false);
+  assert.deepEqual(ready(await connect().read({id:'A',action:'status'})).plan,before);
+  write('base');
+  const catalog=corePlanning.createRequirements({root,sources});
+  for(const row of requirements) assert.equal(ready(await catalog.read(row)).current.name,sources.main.names[row.rule]);
+});
+
+test('замкнутая синхронизация через приёмку и итоговые условия запрещена до записи',async t=>{
+  const policy={acceptance:{mode:'manual',require:['sync']},requirements:{sync:'complete',manual:true}};
+  const {api,path,before}=fixture(t,{policy});
+  const cycle=['complete','acceptance','sync','complete'];
+  function blocked(result,expected) {
+    const issue=result.reasons.find(r=>r.code==='SYNC_UNREACHABLE');
+    assert.ok(issue,JSON.stringify(result.reasons));
+    assert.equal(result.status,'BLOCKED');
+    assert.equal(issue.id,'D');
+    assert.deepEqual(issue.path,expected);
+  }
+  blocked(await api.preview({...create,requirements:[delta]}),cycle);
+  assert.deepEqual(ready(await api.read({action:'list'})).plans,[]);
+  await execute(api,{...create,action:'propose',requirements:[{...delta,sync:'manual'}]});
+  blocked(await api.preview({action:'revise',id:'A',reason:'Change event',change:{requirements:[delta]}}),cycle);
+  ready(await api.preview({action:'activate',id:'A'}));
+  const other=createPlanStageCore({root:join(path,'..'),policy:{requirements:{manual:true,events:{
+    manual:{require:['complete']}}},complete:{require:['sync']}}});
+  blocked(await other.preview({action:'activate',id:'A'}),['manual','complete','sync','manual']);
+  assert.equal(readFileSync(path,'utf8'),before);
+});

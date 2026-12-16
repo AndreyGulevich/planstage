@@ -61,19 +61,34 @@ export function validApprovalFields(record) {
       ['text', 'response', 'author'].every(k => r[k] === undefined || typeof r[k] === 'string')))
 }
 
+export function changeApproval(record) {
+  return (record.scope ?? record.subject)?.kind === 'change' && ['gitlab', 'github'].includes(record.source)
+}
+
+export function matchesChange(record, delivery) {
+  return delivery?.id === (record.scope ?? record.subject).id && delivery.source === record.source &&
+    (record.server == null || record.server === delivery.server) && text(record.target) &&
+    delivery.target === record.target && delivery.input === record.input && delivery.output === record.output
+}
+
 export function publicApproval(record) {
   const subject = typeof record.subject === 'string' ? record.subject : pick(record.subject, ['kind', 'id'])
   const scope = record.scope ? pick(record.scope, ['kind', 'id']) : undefined
   const remarks = Array.isArray(record.remarks) ? record.remarks.map(r =>
     pick(r, ['id', 'text', 'required', 'resolved', 'response', 'author'])) : undefined
-  return { ...pick(record, decisionFields), subject, scope, remarks }
+  const change = changeApproval(record) ? pick(record, ['target', 'input', 'output', 'server']) : {}
+  return { ...pick(record, decisionFields), ...change, subject, scope, remarks }
 }
 
-export function publicEvidence(used) {
+export function publicEvidence(used, reviews = undefined) {
+  const approvals = [...new Set(used.approvals)].map(publicApproval)
   return {
-    approvals: [...new Set(used.approvals)].map(publicApproval),
-    exceptions: used.exceptions.map(e => pick(e, [...decisionFields, 'subject', 'kind', 'condition', 'reason',
-      'responsible', 'followUp', 'revised']))
+    approvals: reviews ? [
+      ...[...new Set(reviews)].map(r => ({ ...publicApproval(r), role: 'review' })),
+      ...approvals.map(r => ({ ...r, role: 'acceptance' }))
+    ] : approvals,
+    exceptions: used.exceptions.map(e => ({ ...pick(e, [...decisionFields, 'subject', 'kind', 'condition', 'reason',
+      'responsible', 'followUp', 'revised']), scope: pick(e.scope, ['kind', 'id']) }))
   }
 }
 
@@ -135,10 +150,18 @@ export function current(record, now, out, code, target) {
   return true
 }
 
-export function descendants(plan, unit) {
-  if (unit == null) return plan.units
+export function activeTree(plan) {
+  const tree = new Map()
+  for (const item of plan.units) if (!item.retired) tree.set(item.id, [])
+  for (const item of plan.units) if (!item.retired) tree.get(item.parent)?.push(item.id)
+  return tree
+}
+
+export function descendants(plan, unit, tree = activeTree(plan)) {
+  if (unit == null) return plan.units.filter(item => tree.has(item.id))
+  if (!tree.has(unit)) return []
   const ids = new Set([unit])
-  for (const id of ids) for (const child of plan.units) if (child.parent === id) ids.add(child.id)
+  for (const id of ids) for (const child of tree.get(id)) ids.add(child)
   return plan.units.filter(item => ids.has(item.id))
 }
 
@@ -153,14 +176,34 @@ export function scopeIds(plan, unit) {
   return ids
 }
 
+function workScope(plan, unit, tree = activeTree(plan)) {
+  const items = descendants(plan, unit, tree)
+  const parents = new Map(items.map(item => [item.id, item.parent]))
+  // Необязательная работа не заменяет результат этапа. При этом обязательная
+  // задача учитывается и через промежуточную необязательную группу.
+  const covered = new Set()
+  for (const item of items) {
+    if (item.required !== false && item.kind !== 'group' && item.parent) covered.add(item.parent)
+  }
+  for (const id of covered) if (parents.get(id)) covered.add(parents.get(id))
+  const terminal = items.filter(item => !covered.has(item.id))
+  return { leaves: terminal.filter(item => item.kind !== 'group' &&
+      (item.required !== false || !tree.get(item.id).length)),
+    emptyGroups: terminal.filter(item => item.kind === 'group' && item.required !== false) }
+}
+
 export function leaves(plan, unit) {
-  const parents = new Set(plan.units.map(u => u.parent))
-  return descendants(plan, unit).filter(u => !parents.has(u.id))
+  return workScope(plan, unit).leaves
+}
+
+export function requiredWork(plan, unit, tree) {
+  const { leaves, emptyGroups } = workScope(plan, unit, tree)
+  return { required: leaves.filter(item => item.required !== false), emptyGroups }
 }
 
 export function done(plan, unit) {
-  const required = leaves(plan, unit).filter(item => item.required !== false)
-  return required.length > 0 && required.every(item => item.kind !== 'group' && item.progress === 'done')
+  const { required, emptyGroups } = requiredWork(plan, unit)
+  return !emptyGroups.length && required.length > 0 && required.every(item => item.progress === 'done')
 }
 
 // Строки старого протокола обозначают только план или единицу работы.

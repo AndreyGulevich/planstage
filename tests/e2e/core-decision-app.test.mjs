@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createPlanStageCore, coreDecision } from '../../dist/index.js'
+import { createPlanStageCore, coreDecision, createExtensions } from '../../dist/index.js'
 
 const create = { action: 'create', id: 'timer', title: 'Таймер', tasks: [{ id: 'T', title: 'Сигнал' }] }
 const request = (action, fields = {}) => ({ id: 'timer', action, ...fields })
@@ -1236,4 +1236,313 @@ test('C05. Установленный человек сменился агент
   assert.equal(bytes(), before)
   assert.equal(result.status, 'BLOCKED')
   assert.equal(client.calls, 0)
+})
+
+test('C08. После снятия последней задачи остаётся обязательный этап', async t => {
+  const { api, run } = project(t)
+  await run('create', { ...create, tasks: [
+    { id: 'S', kind: 'stage', title: 'Время' }, { id: 'A', title: 'Отсчёт', parent: 'S' }, ...create.tasks] })
+  await run('finish', { unit: 'A' })
+  await run('finish', { unit: 'S' })
+  await run('retire', { unit: 'A', reason: 'Отсчёт больше не нужен' })
+  await run('finish', finish)
+  const { plan, axes } = ready(await api.read(request('status')))
+  assert.equal(plan.units.find(u => u.id === 'S').progress, 'pending')
+  assert.equal(plan.units.find(u => u.id === 'A').retired, true)
+  assert.equal(axes.execution.total, 2)
+  assert.equal(axes.execution.done, 1)
+  const close = await api.preview(request('complete'))
+  assert.equal(close.status, 'BLOCKED')
+  assert.ok(close.reasons.some(r => r.code === 'IMPLEMENTATION_PENDING'))
+  await run('finish', { unit: 'S' })
+  await run('complete')
+})
+
+test('C08. Завершения обязательных листьев достаточно для родителя с вложенной группой', async t => {
+  const { run } = project(t)
+  await run('create', { ...create, tasks: [{ id: 'S', kind: 'stage', title: 'Этап' },
+    { id: 'G', kind: 'group', parent: 'S', title: 'Группа' }, { ...create.tasks[0], parent: 'G' }] })
+  await run('finish', finish)
+  await run('accept', { unit: 'S' })
+  await run('finish', { unit: 'S' })
+  await run('complete')
+})
+
+for (const action of ['create', 'activate', 'revise']) {
+  test('C08. Недостижимая поставка блокируется до записи при ' + action, async t => {
+    const policy = { delivery: { strategy: 'group', provider: 'git', target: 'main', groups: [['A', 'B']] } }
+    const { api, root, run } = project(t, { policy })
+    const stages = ['A', 'B'].map(id => ({ id, kind: 'stage', title: id }))
+    const tasks = [...stages, { id: 'b', title: 'Вывод', parent: 'B', dependsOn: [{ id: 'A', condition: 'merged' }] }]
+    if (action === 'activate') await run('propose', { title: create.title, tasks })
+    if (action === 'revise') await run('create', { ...create, tasks: stages })
+    const path = join(root, 'docs/plans/timer.md')
+    const before = action === 'create' ? null : readFileSync(path)
+    const input = action === 'create' ? { ...create, tasks } : action === 'activate' ? request('activate') :
+      request('revise', { change: { units: tasks }, reason: 'Добавлена зависимость' })
+    const view = await api.preview(input)
+    assert.equal(view.status, 'BLOCKED')
+    assert.ok(view.reasons.some(r => r.code === 'DELIVERY_CYCLE'))
+    if (before) assert.deepEqual(readFileSync(path), before)
+    else assert.throws(() => readFileSync(path), { code: 'ENOENT' })
+  })
+}
+
+test('C08. При захвате соседней работы повторно сверяется область потомков в локальном реестре', async t => {
+  const policy = { coordination: { mode: 'self', identity: 'local', registry: 'local', exclusivity: 'files' } }
+  const { root, run } = project(t, { policy, actor: { id: 'alice' } })
+  await run('create', { ...create, tasks: [{ id: 'S', kind: 'stage', title: 'Время', paths: ['a.js'] },
+    { id: 'A', parent: 'S', title: 'Отсчёт', paths: ['b.js'] }, { id: 'B', title: 'Вывод', paths: ['b.js'] }] })
+  const bob = createPlanStageCore({ root, policy, actor: { id: 'bob' } })
+  const input = request('claim', { unit: 'B' })
+  const { operationId, digest } = ready(await bob.preview(input))
+  await run('claim', { unit: 'S' })
+  const claimB = await bob.preview(input)
+  assert.equal(claimB.status, 'BLOCKED')
+  assert.ok(claimB.reasons.some(r => r.code === 'PATH_BUSY'))
+  assert.equal((await bob.apply({ ...input, operationId, digest })).status, 'BLOCKED')
+  assert.equal((await bob.preview(request('release', { unit: 'B' }))).status, 'BLOCKED')
+  await run('release', { unit: 'S' })
+  ready(await bob.preview(input))
+})
+
+test('C08. Необязательная задача не подменяет этап после снятия последнего обязательного потомка', async t => {
+  const { api, run } = project(t)
+  await run('create', { ...create, tasks: [
+    { id: 'S', kind: 'stage', title: 'Время' }, { id: 'A', title: 'Отсчёт', parent: 'S' },
+    { id: 'O', title: 'Цвет', parent: 'S', required: false }, ...create.tasks] })
+  await run('retire', { unit: 'A', reason: 'Отсчёт больше не нужен' })
+  await run('finish', finish)
+  const { axes } = ready(await api.read(request('status')))
+  assert.equal(axes.execution.total, 2)
+  assert.equal(axes.execution.done, 1)
+  assert.equal((await api.preview(request('complete'))).status, 'BLOCKED')
+  await run('finish', { unit: 'S' })
+  await run('complete')
+})
+
+test('C08. При пересмотре в sequential сохраняются снятая работа и её история', async t => {
+  const { run } = project(t, { policy: { execution: { order: 'sequential' } } })
+  const tasks = [{ id: 'A', title: 'Отсчёт' }, ...create.tasks]
+  await run('create', { ...create, tasks })
+  const { plan: before } = await run('retire', { unit: 'A', reason: 'Отменён' })
+  const { plan } = await run('revise', { change: { units: [tasks[0], { ...tasks[1], title: 'Звонок' }] }, reason: 'Уточнение' })
+  await run('begin', finish)
+  assert.deepEqual(plan.units[0], before.units[0])
+})
+
+for (const link of [{ parent: 'S' }, { dependsOn: ['S'] }, { dependsOn: [{ id: 'S', condition: 'merged' }] }]) {
+  test('C08. Нельзя связать действующую работу со снятым этапом ' + JSON.stringify(link), async t => {
+    const { api, run, root } = project(t)
+    const tasks = [{ id: 'S', kind: 'stage', title: 'Время' }, { id: 'A', parent: 'S', title: 'Отсчёт' }, ...create.tasks]
+    await run('create', { ...create, tasks })
+    for (const unit of ['A', 'S']) await run('retire', { unit, reason: 'Отменён' })
+    const path = join(root, 'docs/plans/timer.md')
+    const before = readFileSync(path)
+    const change = { units: tasks.map(u => u.id === 'T' ? { ...u, ...link } : u) }
+    const view = await api.preview(request('revise', { change, reason: 'Смена этапа' }))
+    assert.equal(view.status, 'BLOCKED')
+    assert.ok(view.reasons.some(r => r.code === 'UNIT_RETIRED'))
+    assert.deepEqual(readFileSync(path), before)
+    const { plan } = await run('revise', { change: { units: tasks }, reason: 'Без новых связей' })
+    assert.equal(plan.units.find(u => u.id === 'A').parent, 'S')
+    await run('finish', finish)
+    await run('complete')
+  })
+}
+
+test('C09. Истечение минимального срока CHECK после просмотра не позволяет записать закрытие', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { api, run } = project(t, {
+    policy: { checks: { rules: [{ ...check, ttl: 3600000 }] } },
+    runners: { C: { version: '1', noFilesReason: 'Модель', run: () => passed } }
+  })
+  await run('create', { ...create, checks: [{ ...check, ttl: 1 }] })
+  await run('finish', finish)
+  await run('verify')
+  const { digest, operationId } = ready(await api.preview(request('complete')))
+  t.mock.timers.tick(1)
+  assert.equal((await api.preview(request('complete'))).status, 'UNKNOWN')
+  assert.notEqual((await api.apply(request('complete', { digest, operationId }))).status, 'READY')
+  assert.equal((await api.read(request('status'))).plan.status, 'active')
+  assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+  await run('verify')
+  await run('complete')
+})
+
+test('C09. CHECK устарел во время опроса клиента перед закрытием', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  let expire = false
+  const { api, run } = project(t, { project: 'demo', workspace: () => {
+    if (expire) t.mock.timers.tick(1)
+    return { projects: [{ id: 'demo' }], links: [] }
+  }, runners: { C: { version: '1', ttl: 1, noFilesReason: 'Модель', run: () => passed } } })
+  await run('create', { ...create, checks: [check] })
+  await run('finish', finish)
+  await run('verify')
+  ready(await api.preview(request('complete')))
+  expire = true
+  assert.notEqual((await api.preview(request('complete'))).status, 'READY')
+  assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+})
+
+const areas = ['completeness', 'correctness', 'architecture', 'scenarios', 'regressions', 'scope', 'documentation']
+function implementationFindings(plan, result) {
+  return areas.map(area => {
+    const behavior = ['correctness', 'scenarios', 'regressions'].includes(area)
+    return { area, subject: { kind: 'plan', id: plan.id }, revision: coreDecision.decisionRevision(plan), result,
+      source: behavior ? 'test' : 'review', kind: behavior ? 'behavior' : 'structure', status: 'VERIFIED',
+      authorized: true, revoked: false, location: 'timer.test.js:1', reason: 'Проверен сигнал',
+      observed: 'Один сигнал через 60 секунд', severity: 'info', gaps: [], recommendation: 'Сохранить тест' }
+  })
+}
+
+test('C09. Семь отметок схемы не подтверждают поведение. Выводы относятся к проверенному результату', async t => {
+  const policy = { checks: { verifyImplementation: true } }
+  let findings = areas.map(area => ({ area, reason: 'checked', source: 'schema', status: 'VERIFIED' }))
+  const { root, run, api } = project(t, { policy, observe: () => ({ verification: { status: 'READY', findings } }) })
+  writeFileSync(join(root, 'timer.js'), 'v1')
+  await run('create', { ...create, tasks: [{ ...create.tasks[0], paths: ['timer.js'] }] })
+  await run('finish', finish)
+  const close = () => api.preview(request('complete'))
+  const complete = await close()
+  assert.notEqual(complete.status, 'READY')
+  const { plan } = ready(await api.read(request('status')))
+  const current = async () => implementationFindings(plan,
+    ready(await api.preview(request('review', { type: 'code' }))).approval.result)
+  const valid = await current()
+  for (const patch of [
+    { subject: { kind: 'task', id: 'T' } }, { result: 'a'.repeat(64) }, { revision: 'b'.repeat(64) },
+    { authorized: false }, { revoked: true }, { location: '' }, { severity: '' }, { reason: ' ' },
+    { gaps: undefined }, { gaps: ['Нет таймера'] }, { recommendation: undefined }, { source: 'schema' },
+    { kind: 'structure' }, { observed: '' }, { status: 'NOT_VERIFIED' }, { status: 'NOT_APPLICABLE' }
+  ]) {
+    findings = valid.map(row => row.area === 'correctness' ? { ...row, ...patch } : row)
+    assert.notEqual((await close()).status, 'READY', JSON.stringify(patch))
+  }
+  findings = [...valid, { ...valid[0], status: 'NOT_VERIFIED' }]
+  assert.notEqual((await close()).status, 'READY')
+  findings = [...valid, { ...valid[0], status: 'FAILED' }]
+  assert.equal((await close()).status, 'BLOCKED')
+  findings = valid
+  findings.at(-1).status = 'NOT_APPLICABLE'
+  findings.at(-1).reason = ''
+  assert.notEqual((await close()).status, 'READY')
+  findings.at(-1).reason = 'Правка не меняет документацию'
+  ready(await close())
+  writeFileSync(join(root, 'timer.js'), 'v2')
+  assert.notEqual((await close()).status, 'READY')
+  assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+  findings = await current()
+  await run('complete')
+})
+
+async function verifyTransition(t, delta, behavior, observed) {
+  const { api, run } = project(t)
+  await run('create', { ...create, checks: [check] })
+  await run('finish', finish)
+  const { plan } = ready(await api.read(request('status')))
+  plan.requirements = [{ id: 'D', units: ['T'], checks: ['C'], base: { name: 'Timer', scenarios: [{ id: 'open' }] }, ...delta }]
+  const result = 'd'.repeat(64)
+  const findings = implementationFindings(plan, result)
+  const evaluate = () => coreDecision.decide({ action: 'complete', plan, policy: { checks: { verifyImplementation: true } },
+    facts: { result, checks: { status: 'READY', passed: ['C'] }, verification: { status: 'READY', findings } } })
+  assert.equal(evaluate().status, 'UNKNOWN')
+  const proof = { ...findings.find(f => f.area === 'scenarios'), requirement: 'D', scenario: 'open', check: 'C',
+    behavior, observed }
+  for (const patch of [{ behavior: behavior === 'absent' ? 'preserved' : 'absent' }, { requirement: 'X' },
+    { check: 'C2' }, { scenario: 'closed' }, { status: 'NOT_APPLICABLE' }, { kind: 'structure', source: 'schema' }]) {
+    findings.push({ ...proof, ...patch })
+    assert.notEqual(evaluate().status, 'READY', JSON.stringify(patch))
+    findings.pop()
+  }
+  findings.push(proof)
+  ready(evaluate())
+}
+
+test('C09. Удаление требует свидетельства отсутствия прежнего поведения', t =>
+  verifyTransition(t, { operation: 'REMOVED', absenceCheck: 'C', proposed: null }, 'absent', 'Сигнал больше не звучит'))
+
+test('C09. Переименование требует свидетельства сохранности прежнего поведения', t =>
+  verifyTransition(t, { operation: 'RENAMED', toName: 'Alarm', proposed: { name: 'Alarm', scenarios: [{ id: 'open' }] } },
+    'preserved', 'После смены имени сигнал звучит через 60 секунд'))
+
+test('C09. CHECK истекает во время dispatch после решения, до записи протокола', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const extensions = createExtensions()
+  const { dispatch } = extensions
+  let expire = false
+  let calls = 0
+  let previews = 0
+  extensions.dispatch = async (event, context, preview, progress) => {
+    const response = await dispatch(event, context, preview, progress)
+    if (event === 'afterComplete' && preview) {
+      previews++
+      if (expire) t.mock.timers.tick(1)
+    }
+    return response
+  }
+  const { api, run } = project(t, { extensions, runners: { C: { version: '1', noFilesReason: 'Модель',
+    run() { calls++; return { passed: true, observed: 'Без ошибок' } } } } })
+  await run('create', { ...create, checks: [{ id: 'C', type: 'lint', ttl: 1 }] })
+  await run('finish', finish)
+  await run('verify')
+  const { digest, operationId } = ready(await api.preview(request('complete')))
+  expire = true
+  const refused = await api.apply(request('complete', { digest, operationId }))
+  expire = false
+  assert.notEqual(refused.status, 'READY')
+  assert.equal(previews, 2)
+  assert.equal(calls, 1)
+  assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+  await run('verify')
+  await run('complete')
+  assert.equal(calls, 2)
+  assert.equal(previews, 4)
+})
+
+for (const required of [true, false]) test('C09. Истечение срока выводов во время dispatch, обязательность ' + required, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const extensions = createExtensions()
+  const { dispatch } = extensions
+  let expire = false
+  let previews = 0
+  let findings
+  let observations = 0
+  extensions.dispatch = async (event, context, preview, progress) => {
+    const response = await dispatch(event, context, preview, progress)
+    if (event === 'afterComplete' && preview) {
+      previews++
+      if (expire) t.mock.timers.tick(1)
+    }
+    return response
+  }
+  const { api, root, run } = project(t, {
+    extensions, policy: { checks: { verifyImplementation: required } },
+    observe: () => { observations++; return { verification: { status: 'READY', findings } } }
+  })
+  writeFileSync(join(root, 'timer.js'), 'v1')
+  await run('create', { ...create, tasks: [{ ...create.tasks[0], paths: ['timer.js'] }] })
+  await run('finish', finish)
+  const { plan } = ready(await api.read(request('status')))
+  const { result } = ready(await api.preview(request('review', { type: 'code' }))).approval
+  const fresh = () => implementationFindings(plan, result)
+    .map(row => ({ ...row, expiresAt: new Date(Date.now() + 1).toISOString() }))
+  findings = fresh()
+  const beforePreviews = previews
+  const { digest, operationId } = ready(await api.preview(request('complete')))
+  expire = true
+  const before = observations
+  const applied = await api.apply(request('complete', { digest, operationId }))
+  expire = false
+  assert.equal(observations, before + 1)
+  assert.equal(previews, beforePreviews + 2)
+  if (required) {
+    assert.equal(applied.status, 'UNKNOWN')
+    assert.ok(applied.reasons.some(reason => reason.code === 'NOT_VERIFIED'))
+    assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
+    findings = fresh()
+    await run('complete')
+  } else ready(applied)
+  ready(await api.read(request('receipt')))
 })

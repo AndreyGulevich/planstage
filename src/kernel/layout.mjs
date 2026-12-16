@@ -6,56 +6,71 @@ import {pathParts,safe,stat} from "../config/roots.mjs";
 import {digest,sha256,failure} from "./hash.mjs";
 
 const anchor=text=>text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,"").replace(/\s+/g,"-");
-const local=/(!?\[[^\]\n]*\]\(|^\s*\[([^\]\n]+)\]:\s*)(?:<([^>\n]+)>|([^<>\s)]+)(?=\s|\)|$))/gm;
 const external=value=>/^(?:[\w+.-]+:|\/)/.test(value);
 export const canonicalPath=id=>"docs/plans/"+id+".md";
 
-function markdown(text,visit) {
-  let fence;
-  return text.replace(/^.*$/gm,line=>{
-    const mark=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if(mark) {
-      if(!fence) fence=mark;
-      else if(mark.startsWith(fence)&&line.trim()===mark) fence=null;
-      return line;
+// Разборщик различает подпись, код, ссылку и определение. Меняем только
+// диапазон адреса, сохраняя исходные байты подписи, заголовка и скобок.
+function markdownLinks(text) {
+  const links=[],definitions=new Set(),uses=[],images=new Set();
+  if(text.includes("[")) {
+    const bom=text.startsWith("\uFEFF")?1:0;
+    function destination(token) {
+      const node=this.stack.at(-1);
+      const start=bom+token.start.offset,end=bom+token.end.offset;
+      const angle=text[start]==="<";
+      if(node.url && !external(node.url))
+        links.push({start:start+Number(angle),end:end-Number(angle),node});
     }
-    if(fence) return line;
-    return line.split(/(`+[^`]*`+)/).map((part,i)=>i%2?part:visit(part)).join("");
-  });
-}
-
-const label=value=>value.trim().toLowerCase().replace(/\s+/g," ");
-
-function scan(text,visit,images=new Set()) {
-  return markdown(text,part=>part.replace(local,(full,prefix,id,angle,plain)=>{
-    const value=angle??plain;
-    if(external(value)) return full;
-    const updated=visit(value,prefix.startsWith("!")||Boolean(id&&images.has(label(id))));
-    return prefix+(angle?"<"+updated+">":updated);
-  }));
-}
-
-// Метки Markdown действуют только внутри одного файла. Сравниваем
-// разрешённые ссылки до и после разделения или объединения документов.
-function references(text) {
-  const definitions=new Set(),uses=[],images=new Set();
-  markdown(text,part=>{
-    const definition=/^ {0,3}\[([^\]]+)\]:/.exec(part);
-    if(definition) definitions.add(label(definition[1]));
-    else for(const [,image,title,explicit] of part.matchAll(/(!?)\[([^\]]+)\](?:\[([^\]]*)\])?(?!\()/g)) {
-      const key=label(explicit||title);
-      uses.push(key);
-      if(image) images.add(key);
+    const exit={resourceDestination:destination,definitionDestination:destination};
+    const tree=fromMarkdown(text.slice(bom),{mdastExtensions:[{exit}]});
+    function visit(node) {
+      if(node.type==="definition") definitions.add(node.identifier);
+      if(node.type==="imageReference"||node.type==="linkReference") {
+        uses.push(node.identifier);
+        if(node.type==="imageReference") images.add(node.identifier);
+      }
+      node.children?.forEach(visit);
     }
-    return part;
-  });
-  return {definitions,uses,images};
+    visit(tree);
+  }
+  return {links,definitions,uses,images};
 }
+
+// При смене каталога оставляем исходное экранирование общей части URL.
+// В node.url разборщик уже снял обратные косые черты и раскрыл сущности.
+function markdownAddress(raw,url,next) {
+  const prior=url.split("/"),original=raw.split("/"),updated=next.split("/");
+  let keep=0;
+  if(prior.length===original.length)
+    while(keep<Math.min(prior.length,updated.length)&&prior.at(-1-keep)===updated.at(-1-keep)) keep++;
+  const changed=updated.slice(0,updated.length-keep).map(part=>part.replace(/[\\()<>]/g,"\\$&"));
+  return changed.concat(original.slice(original.length-keep)).join("/");
+}
+
+function scan(text,visit,{links,images}=markdownLinks(text)) {
+  let out="",offset=0;
+  for(const {start,end,node} of links) {
+    const value=visit(node.url,node.type==="image" || node.type==="definition"&&images.has(node.identifier));
+    if(value===node.url) continue;
+    out+=text.slice(offset,start)+markdownAddress(text.slice(start,end),node.url,value);
+    offset=end;
+  }
+  return out+text.slice(offset);
+}
+
+// Одиночный % в имени файла не задаёт байт URL.
+const decode=value=>decodeURIComponent(value.replace(/%(?![0-9a-f]{2})/gi,"%25"));
 
 function resolve(path,reference) {
   const [,file,suffix]=/^([^?#]*)(.*)$/.exec(reference);
-  const target=file?posix.join(posix.dirname(path),file):path;
-  return {target,suffix};
+  const decoded=file.split("/").map(segment=>{
+    const value=decode(segment);
+    if(value.includes("/")||value!==segment&&[".",".."].includes(value)) throw Error("LAYOUT_LINK_LOST");
+    return value;
+  }).join("/");
+  const relative=value=>value?posix.join(posix.dirname(path),value):path;
+  return {target:relative(decoded),raw:relative(file),suffix};
 }
 
 const sectionId=role=>anchor(role==="goal"?"Цель":role==="units"?"Задачи":role.slice(4));
@@ -78,7 +93,9 @@ export function layoutAnchors(entries,bodies,source) {
     for(const id of headingIds(bodies[role])) add(id,role);
   }
   for(const [old,parts] of Object.entries(source?.fragments??{})) {
-    const role=old===source.main?"goal":parts.find(f=>f.key)?.key;
+    // Вне управляемых диапазонов единый файл не хранит владельца
+    // фрагмента. Его нельзя восстановить по одному заголовку.
+    const role=old===source.main?"goal":null;
     for(const f of parts) if(!f.key) for(const id of headingIds(f.text)) add(id,role);
   }
   return anchors;
@@ -92,7 +109,7 @@ export function linkTarget(entries,from,href,anchors) {
   if(!roles.length) return;
   if(!suffix) return {role:roles[0]};
   if(!suffix.startsWith("#")) return;
-  const id=anchor(decodeURIComponent(suffix.slice(1)));
+  const id=anchor(decode(suffix.slice(1)));
   const role=anchors?anchors.get(id):roles.length===1?roles[0]:roles.find(key=>sectionId(key)===id);
   if(!role||!roles.includes(role)) return;
   if(roles.length>1&&!href.startsWith("#")&&sectionId(role)===id) return {role};
@@ -106,7 +123,7 @@ export function rebase(text,from,to,origins,entries,anchors,reading=false) {
   const paths=new Map(entries);
   const single=new Set(paths.values()).size===1;
   return scan(text,value=>{
-    let {target,suffix}=resolve(from,value);
+    let {target,raw,suffix}=resolve(from,value);
     if(origins.some(([,path])=>path===target)) {
       const link=linkTarget(origins,from,value,anchors);
       if(link && (!single || link.anchor!=null || anchors.get(sectionId(link.role))===link.role)) {
@@ -115,10 +132,11 @@ export function rebase(text,from,to,origins,entries,anchors,reading=false) {
         if(link.anchor!=null) suffix="#"+link.anchor;
         else if(single) return posix.basename(target)+"#"+sectionId(link.role);
         else suffix="";
+        raw=target.split("/").map(part=>encodeURIComponent(part).replaceAll("(","%28").replaceAll(")","%29")).join("/");
       } else if(!reading) throw Error("AMBIGUOUS_ANCHOR");
     }
     if(target===to && suffix.startsWith("#")) return suffix;
-    return posix.relative(posix.dirname(to),target)+suffix;
+    return posix.relative(posix.dirname(to),raw)+suffix;
   });
 }
 
@@ -127,17 +145,18 @@ export function previewLayout(plan,source,target,root) {
   const old=source?.files??{};
   const refs=new Map();
   function count(text,direction) {
-    const row=references(text);
+    const row=markdownLinks(text);
     for(const id of row.definitions) {
       const record=refs.get(id)??{definitions:0,resolved:0};
       record.definitions+=direction;
       refs.set(id,record);
     }
     for(const id of row.uses) if(row.definitions.has(id)) refs.get(id).resolved+=direction;
-    return row.images;
+    return row;
   }
-  const headings=text=>headingIds(text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/,""));
-  for(const text of Object.values(old)) count(text,1);
+  const body=text=>text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/,"");
+  const headings=text=>headingIds(body(text));
+  for(const text of Object.values(old)) count(body(text),1);
   for(const [from,fragments] of Object.entries(source?.fragments??{})) {
     for(const {key} of fragments) if(key) {
       const to=Object.keys(target).find(p=>target[p]?.includes("<!-- planstage:"+key+" -->"));
@@ -148,30 +167,30 @@ export function previewLayout(plan,source,target,root) {
     if(text===null) continue;
     if(root && !Object.hasOwn(old,path) && read(root,path)!==null) conflicts.push({path,code:"LAYOUT_TARGET_EXISTS"});
     for(const id of headings(text)) anchors.push({path,id});
-    scan(text,(value,image)=>{
+    const content=body(text);
+    scan(content,(value,image)=>{
       const {target:destination,suffix}=resolve(path,value);
       links.push({from:path,to:destination,suffix});
       if(Object.hasOwn(old,destination) && !Object.hasOwn(target,destination))
         conflicts.push({path,code:"LAYOUT_LINK_LOST"});
       if(image) {
         try {
-          const decoded=decodeURIComponent(destination);
-          pathParts(decoded);
-          const pathOnDisk=root && safe(root,decoded);
+          pathParts(destination);
+          const pathOnDisk=root && safe(root,destination);
           const info=pathOnDisk && stat(pathOnDisk);
           if(info && (!info.isFile() || info.nlink!==1)) throw Error("UNSAFE_ASSET");
-          assets.push({path:decoded,from:path,sha256:info?sha256(readFileSync(pathOnDisk)):null});
+          assets.push({path:destination,from:path,sha256:info?sha256(readFileSync(pathOnDisk)):null});
         } catch {conflicts.push({path,code:"UNSAFE_ASSET"});}
       }
       return value;
-    },count(text,-1));
+    },count(content,-1));
   }
   // При сборке один незакрытый блок может скрыть разделы следующей части.
   // Сверяем заголовки целых файлов, включая ручные участки и адреса ссылок.
   const before=Object.values(old).flatMap(headings).sort();
   if(digest(before)!==digest(anchors.map(a=>a.id).sort())) conflicts.push({code:"LAYOUT_ANCHOR_LOST"});
   for(const {to,suffix} of links) if(suffix.startsWith("#")&&Object.hasOwn(target,to)) {
-    const id=anchor(decodeURIComponent(suffix.slice(1)));
+    const id=anchor(decode(suffix.slice(1)));
     if(anchors.filter(a=>a.path===to&&a.id===id).length!==1) conflicts.push({path:to,id,code:"AMBIGUOUS_ANCHOR"});
   }
   for(const [id,row] of refs) if(row.resolved!==0 || row.definitions!==0)

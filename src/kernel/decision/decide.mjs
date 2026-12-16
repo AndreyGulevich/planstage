@@ -50,6 +50,8 @@ export function decide({ plan, action, unit, subject, planning, actor, policy = 
   const lineage = execution(input, out)
   const allocation = reservation(input, out, c, lineage)
   checkReviews(input, out)
+  // Один проверяющий может голосовать и за ревью, и за приёмку.
+  const reviews = action === 'complete' ? out.used.approvals.splice(0) : undefined
   assessment(input, out)
   if (action === 'accept' || action === 'complete') out.merge(deliveryDecision(input))
   if (action === 'deliver') {
@@ -68,7 +70,7 @@ export function decide({ plan, action, unit, subject, planning, actor, policy = 
     coordination.owner = facts.owner.id
     coordination.ownershipGeneration = facts.owner.ownershipGeneration ?? 1
   }
-  return out.finish({ allocation, coordination, used: publicEvidence(out.used) })
+  return out.finish({ allocation, coordination, used: publicEvidence(out.used, reviews) })
 }
 
 export function assessmentDecision(input) {

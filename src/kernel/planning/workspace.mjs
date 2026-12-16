@@ -151,7 +151,8 @@ function resolveLink(edge,projects,evidence,policy,now) {
   if(closure && !closureConflict) {
     const data=result.closure;
     if(!result.closed||!data?.plan||data.plan.project!==subject.project||data.plan.id!==subject.plan||
-      data.plan.generation!==result.generation) errors.push(issue('CLOSURE_REQUIRED'));
+      data.plan.generation!==result.generation||
+      subject.kind==='plan'&&data.receipt&&data.receipt.revision!==result.revision) errors.push(issue('CLOSURE_REQUIRED'));
     else {
       const verified=verifyClosure({plan:data.plan,receipt:data.receipt,checksum:data.checksum,proof:data.proof,
         policy:owner.policy??{},now,requireIndependent:independent});

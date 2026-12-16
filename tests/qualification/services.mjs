@@ -124,7 +124,11 @@ async function requirements({api,adapter,scenario:type,fault,report}) {
   if(markdown) return;
   const named=openspec?value(60).replace('Requirement: Timer','Requirement: Idle'):{...value(60),name:'Idle'};
   await change(input('RENAMED',value(60),named,{toName:'Idle'}));
-  if(openspec) source.names.timer='Idle';
+  if(openspec) {
+    const key={source:'main',rule:'timer',area:'session'};
+    assert.equal(expect(await connect().read(key)).current.name,'Idle');
+    assert.equal(expect(await connect().search({...key,query:'Idle'})).matches[0].id,'timer');
+  }
   const moved=openspec?named:{...named,area:'device'};
   await change(input('MOVED',named,moved,{toArea:'device'}));
   await change(input('REMOVED',moved,null,{area:'device',transition:'No consumers',absenceCheck:'absence'}));

@@ -1,5 +1,5 @@
 import { intentOf } from '../hash.mjs'
-import { acceptanceScope, acceptanceUnit, requestScope, descendants, scopeIds, outcome, leaves } from './common.mjs'
+import { acceptanceScope, acceptanceUnit, requestScope, descendants, scopeIds, outcome, requiredWork } from './common.mjs'
 import { planChecks } from '../checks.mjs'
 import { prerequisites } from './execution.mjs'
 
@@ -17,7 +17,7 @@ export function resolveAcceptanceSubject(plan, { unit, subject } = {}) {
       !Array.isArray(delta.checks) || !delta.checks.length || delta.checks.some(id => !plan.checks.some(c => c.id === id)))) {
     throw Error('INVALID_SUBJECT')
   }
-  const units = [...new Set(roots.flatMap(id => descendants(plan, id).filter(u => !u.retired).map(u => u.id)))]
+  const units = [...new Set(roots.flatMap(id => descendants(plan, id).map(u => u.id)))]
   const relevant = withAncestors(plan, units)
   const checks = new Set(delta?.checks ?? [])
   for (const c of plan.checks ?? []) if (!c.unit || relevant.has(c.unit)) checks.add(c.id)
@@ -75,8 +75,12 @@ export function resultObligations(ctx, unit = ctx.unit) {
   const results = []
   const selected = ctx.relevant && new Set(ctx.acceptanceSubject.units)
   const checked = new Set()
-  for (const leaf of leaves(ctx.plan, unit)) {
-    if (leaf.retired || leaf.required === false || selected && !selected.has(leaf.id)) continue
+  const { required, emptyGroups } = requiredWork(ctx.plan, unit)
+  for (const group of emptyGroups) {
+    if (!selected || selected.has(group.id)) out.block('GROUP_EMPTY', 'Нет обязательного результата', group.id)
+  }
+  for (const leaf of required) {
+    if (selected && !selected.has(leaf.id)) continue
     let item = leaf
     const before = out.reasons.length
     while (item && !checked.has(item.id)) {
@@ -84,7 +88,7 @@ export function resultObligations(ctx, unit = ctx.unit) {
       prerequisites(ctx, item, out)
       item = ctx.plan.units.find(u => u.id === item.parent)
     }
-    results.push({ id: leaf.id, implemented: leaf.kind !== 'group' && leaf.progress === 'done',
+    results.push({ id: leaf.id, implemented: leaf.progress === 'done',
       reasons: out.reasons.slice(before) })
   }
   return out.finish({ results })

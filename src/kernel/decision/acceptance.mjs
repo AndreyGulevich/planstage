@@ -1,33 +1,50 @@
+import { scenarios } from '../planning/sources.mjs'
 import { deltaRevision } from '../planning/preparation.mjs'
 import { reservation } from './reservation.mjs'
 import { resolveCoordination } from './authority.mjs'
 import { resultRevision } from './result.mjs'
-import { validBasis } from './basis.mjs'
+import { basisMatches, exceptionMatches, validBasis } from './basis.mjs'
 import { evidenceStatus } from './clients.mjs'
 import { digest } from '../hash.mjs'
 import { decisionPolicyDigest, acceptanceScope, sameScope, current, descendants, fresh, hash, outcome, own, publicEvidence, text } from './common.mjs'
 import { verifyImplementation } from '../checks.mjs'
 import { acceptanceContext, checkObligations, resultObligations } from './obligations.mjs'
 import { deliveryDecision } from './delivery.mjs'
-import { checkReviews, quorum } from './review.mjs'
+import { acceptanceRules, checkReviews, quorum } from './review.mjs'
+
+export { acceptanceRules }
 
 const modes = ['none', 'automatic', 'manual', 'independent', 'combined', 'agent', 'external']
 const controls = ['checks', 'verification', 'release', 'deployment', 'planning', 'sync']
 
 function exception(input, out, condition) {
-  const { facts, policy, unit, now } = input
-  const allowed = own(policy.acceptance?.exceptions, condition)
-  if (!Array.isArray(allowed) || !Array.isArray(facts.exceptions)) return false
+  const { facts, unit, now } = input
+  if (!Array.isArray(facts.exceptions)) return false
   const scope = input.acceptanceScope ?? acceptanceScope(input.plan, unit ?? 'plan')
-  const valid = facts.exceptions.find(e => e.condition === condition &&
-    sameScope(acceptanceScope(input.plan, e.scope ?? e.subject), scope) &&
-    allowed.includes(e.kind) && text(e.id) && text(e.reason) && e.authorized === true && !e.revoked &&
-    e.revision === out.revision && out.matchesPolicy(e.policyDigest) && e.decision === 'approved' &&
-    (e.expiresAt == null || fresh(e, now)) && (!['transfer', 'defer'].includes(e.kind) || text(e.followUp)) &&
-    (!['transfer', 'exclude'].includes(e.kind) || e.revised === true))
-  if (valid) out.used.exceptions.push(valid)
+  const valid = facts.exceptions.find(e => e?.condition === condition &&
+    exceptionMatches(e, input, scope, out) && (e.expiresAt == null || fresh(e, now)))
+  if (valid) out.used.exceptions.push({ ...valid, scope })
   if (valid) out.warn('EXCEPTION', 'Разрешено исключение для условия', condition)
   return Boolean(valid)
+}
+
+function requiredBehavior({ plan, relevant }, scope) {
+  const required = []
+  for (const delta of plan.requirements) {
+    const removal = delta.operation === 'REMOVED'
+    if (!removal && delta.operation !== 'RENAMED') continue
+    if (scope.kind === 'requirement' ? scope.id !== delta.id :
+      relevant && !delta.units.some(id => relevant.has(id))) continue
+    let ids
+    try {
+      ids = typeof delta.base === 'string' ? scenarios(delta.base) : delta.base?.scenarios?.map(s => s.id)
+    } catch { /* Нет гарантии полного перечня сценариев. */ }
+    for (const scenario of ids?.length ? ids : [undefined]) required.push({
+      requirement: delta.id, scenario, behavior: removal ? 'absent' : 'preserved',
+      checks: removal ? [delta.absenceCheck] : delta.checks
+    })
+  }
+  return required
 }
 
 function requirements(input, out, approval) {
@@ -61,9 +78,17 @@ function requirements(input, out, approval) {
     checks.reasons.length && checks.reasons.every(r => r.status === 'BLOCKED' && r.code === 'CHECK_FAILED' &&
       checks.required.includes(r.target) && exception(input, out, r.target))
   if (checks.status !== 'READY' && !deferred) out.merge(checks)
-  if (checks.required.length) required.add('checks')
+  if (checks.required.length) {
+    required.add('checks')
+    if (coverage?.validUntil != null && !(Date.parse(input.now) < coverage.validUntil))
+      out.unknown('CHECK_NOT_CURRENT', 'Истёк срок проверки')
+  }
   if (input.policy.checks?.verifyImplementation) {
-    const verification = verifyImplementation(facts.verification?.findings ?? [])
+    const scope = input.acceptanceScope ?? acceptanceScope(plan, unit ?? 'plan')
+    const verification = verifyImplementation(facts.verification?.findings, {
+      subject: scope, revision: out.revision, result: resultRevision(input, scope), now: input.now,
+      required: requiredBehavior(input, scope)
+    })
     if (verification.status !== 'READY') out.merge({ reasons: verification.reasons.map(r => ({ ...r, status: verification.status })) })
     required.add('verification')
   }
@@ -81,13 +106,6 @@ function requirements(input, out, approval) {
         (condition === 'checks' ? deferred : exception(input, out, condition))) continue
     out.merge(result)
   }
-}
-
-/** @param {{mode?:string,approvals?:object[]}} [rule] */
-export function acceptanceRules({ mode, approvals } = {}) {
-  const sources = { manual: ['user'], independent: ['user', 'gitlab', 'github', 'external'], agent: ['agent'], external: ['external', 'gitlab', 'github'] }
-  if (mode === 'combined') return approvals ?? []
-  return sources[mode] ? [{ sources: sources[mode], independent: mode === 'independent' }] : []
 }
 
 export function assessment(input, out) {
@@ -175,22 +193,41 @@ export function verifyClosure({ plan, receipt, checksum, policy = {}, now, proof
   const files = receipt.files
   if (plan.history?.some(r => r.action === 'revert' && r.generation === plan.generation))
     out.block('DELIVERY_REVERTED', 'Результат отменён')
-  if (receipt.version !== 1 || !validBasis(receipt.basis) || digest(receipt) !== checksum || receipt.project !== plan.project ||
+  if (receipt.version !== 1 || !validBasis(receipt.basis) || !basisMatches(receipt, plan, policy) ||
+      digest(receipt) !== checksum || receipt.project !== plan.project ||
       receipt.plan !== plan.id || receipt.generation !== plan.generation || receipt.revision !== out.revision ||
       !out.matchesPolicy(receipt.policyDigest) || receipt.decision !== 'accepted' || !hash(receipt.preview) ||
       !text(receipt.strategy) || !text(receipt.from) || !text(receipt.to) || !Array.isArray(files) || !files.length ||
-      files.some(file => !text(file.path) || (file.before !== null && !hash(file.before)) || (file.after !== null && !hash(file.after)) ||
+      files.some(file => !text(file?.path) || (file.before !== null && !hash(file.before)) || (file.after !== null && !hash(file.after)) ||
         file.before === null && file.after === null) || new Set(files.map(f => f.path)).size !== files.length) {
     out.block('RECEIPT_MISMATCH', 'Не совпадает состав протокола, предмет или редакция')
+  } else if (receipt.basis) {
+    for (const key of ['exceptions', 'approvals', 'deliveries', 'conditions']) {
+      for (const row of receipt.basis[key]) {
+        current(row, now, out, 'CLOSURE_EVIDENCE', row.condition ?? row.id)
+        if (row.superseded) out.block('CLOSURE_EVIDENCE', 'Основание закрытия заменено', row.id)
+      }
+    }
   }
-  if (requireIndependent || policy.acceptance?.independentClosure) {
-    if (current(proof, now, out, 'CLOSURE_PROOF')) {
+  // Краткая историческая форма не даёт нового локального допуска.
+  if (requireIndependent || policy.acceptance?.independentClosure || receipt.basis === undefined) {
+    current(proof, now, out, 'CLOSURE_PROOF')
+    if (proof) {
+      if (proof.superseded) out.block('CLOSURE_PROOF', 'Независимое подтверждение заменено')
       if (proof.status != null && proof.status !== 'READY') {
         out.need(proof.status === 'BLOCKED' ? false : undefined, 'CLOSURE_PROOF', 'Недоступное или отрицательное подтверждение')
       }
-      if (!text(proof.id) || proof.checksum !== checksum) out.block('CLOSURE_SUBJECT', 'Не совпадает независимое подтверждение')
+      out.need(proof.id === undefined ? undefined : text(proof.id), 'CLOSURE_PROOF', 'Не установлен проверяющий')
       for (const key of ['independent', 'authorized', 'reproduced']) out.need(proof[key], 'CLOSURE_PROOF', 'Нет независимого воспроизведения закрытия')
       out.need(proof.revoked == null ? undefined : proof.revoked === false, 'CLOSURE_REVOCATION', 'Не проверен отзыв')
+      for (const key of ['checksum', 'project', 'plan', 'generation', 'revision', 'policyDigest', 'strategy',
+        'preview', 'from', 'to', 'decision', 'files']) {
+        // Прежний проверяющий возвращал только сумму краткого протокола.
+        if (receipt.basis === undefined && key !== 'checksum' && proof[key] === undefined) continue
+        const expected = key === 'checksum' ? checksum : receipt[key]
+        const match = proof[key] === undefined ? undefined : expected !== undefined && digest(proof[key]) === digest(expected)
+        out.need(match, 'CLOSURE_SUBJECT', 'Не совпадает независимое подтверждение', key)
+      }
     }
   }
   return out.finish()
