@@ -1,5 +1,6 @@
 import {lookupOperation,reserveOperation,confirmation as confirmView} from "./operations.mjs";
 import {ownerChallenge} from "./decision/authority.mjs";
+import {uniqueSpecName} from "./planning/specifications.mjs";
 import {migrationRecord} from "./legacy/guard.mjs";
 import {mkdirSync,writeFileSync,unlinkSync,realpathSync,linkSync,readdirSync} from "node:fs";
 import {hostname} from "node:os";
@@ -93,11 +94,23 @@ function importDigest(root,path) {
   const bytes=read(root,path,true);
   return bytes===null?null:sha256(Buffer.from(bytes,"base64"));
 }
-function validateInputs(root,entry,source=entry.access?.importSource) {
+function validateInputs(root,entry,source=entry.access?.importSource,rollback=false) {
   // Источник импорта доступен только на чтение, в том числе при восстановлении.
   if(source && importDigest(root,source.path)!==source.source) throw Error("STALE_IMPORT");
+  if(!rollback && entry.access?.ruleInputs) for(const row of [entry.access,...(entry.access.group??[])]) {
+    for(const rule of row.ruleInputs) {
+      if(rule.uniqueness) {
+        if(!uniqueSpecName(root,rule.uniqueness)) throw Error("ARCHIVE_CHANGED");
+        continue;
+      }
+      const current=rule.local?storedText(root,rule.path):read(root,rule.path);
+      if((current===null?digest(null):sha256(current))!==rule.digest) throw Error("ARCHIVE_CHANGED");
+    }
+  }
   for(const [key,expected] of Object.entries(entry.inputs??{})) {
-    const value=storedText(root,key);
+    // Декларации — входы просмотра. В список разрешённых целей записи они не входят.
+    const declaration=/^\.planstage\/(?:templates\/.+\.md|(?:schemas|workflows|rules|checks|presets)\/.+\.ya?ml)$/.test(key);
+    const value=declaration?read(root,key):storedText(root,key);
     if((value===null?null:sha256(value))!==expected) throw Error("STALE_REVISION");
   }
 }
@@ -114,7 +127,7 @@ function persist(root,area,path,entry,previous,guard,rollback=false,rollbackSour
   const verify=()=>{
     guard();
     if(localArea(root)!==area || entry.root!==binding(root)) throw Error("BINDING_CHANGED");
-    validateInputs(root,entry,rollbackSource);
+    validateInputs(root,entry,rollbackSource,rollback);
     rawState(root,changes);
   };
   verify();
@@ -221,13 +234,27 @@ export function unfinished(root,project,area=localArea(root)) {
   return pendingEntries(area,project).map(row=>row.operationId);
 }
 
-export function pendingEntries(area,project) {
+function journalEntries(area,project,include) {
   const folder=safe(area,"operations");
   if(!stat(folder)) return [];
   return readdirSync(folder).filter(n=>n.endsWith(".json")).flatMap(name=>{
     const row=checked(read(area,"operations/"+name));
-    return row.project===project && ["pending","external","after"].includes(row.phase)?[row]:[];
+    return row.project===project && include(row,name)?[row]:[];
   });
+}
+
+export function pendingEntries(area,project) {
+  return journalEntries(area,project,row=>["pending","external","after"].includes(row.phase));
+}
+
+// Список кандидатов для recover. Не выдаём содержимое чужих операций.
+export function verificationIds(area,plan,actor) {
+  const author=digest(actor);
+  return journalEntries(area,plan.project,(row,name)=>row.phase==="done" && row.actorDigest===author &&
+    row.access?.action==="verify" && row.access.plan?.id===plan.id && row.access.plan.generation===plan.generation &&
+    row.result?.outcome?.results && name===digest([plan.project,row.operationId])+".json")
+    .sort((a,b)=>a.committedAt.localeCompare(b.committedAt))
+    .map(row=>row.operationId);
 }
 
 // Подготовка повторяется под блокировкой. Все удалённые эффекты начинаются
@@ -273,6 +300,9 @@ export async function transact(root,request,prepare,preview=false,authorize,pare
         throw Error("STALE_REVISION");
       return {path,before,after};
     });
+    // Обе стороны переноса входят в журнал. Сначала создаём все новые
+    // части, затем удаляем старые. Обратный проход сохраняет тот же порядок.
+    if(result.archive) changes.sort((a,b)=>Number(a.after===null)-Number(b.after===null));
     const inputs=Object.fromEntries(Object.entries(prepared.expected??{}).filter(([key])=>!Object.hasOwn(files,key))
       .map(([key,value])=>[key,value===null?null:sha256(value)]));
     validateInputs(root,{inputs,access:prepared.access});
@@ -302,8 +332,12 @@ export async function transact(root,request,prepare,preview=false,authorize,pare
       const current=await prepared.recheck();
       if(current.status!=="READY") return current;
     }
-    if(Date.parse(expiresAt)<=Date.now()) return failure("STALE_PREVIEW");
-    if(entry.access?.importSource) validateInputs(root,entry);
+    // После последнего await новый просмотр ещё может отозвать старый.
+    if(Date.parse(expiresAt)<=Date.now() || prepared.previewCurrent && !prepared.previewCurrent())
+      return failure("STALE_PREVIEW");
+    const conditional=result.archive||request.action==="revert"||request.action==="rollback";
+    if(entry.access?.importSource||conditional) validateInputs(root,entry);
+    if(conditional&&changes.some(step=>storedText(root,step.path)!==step.before)) return failure("STALE_REVISION");
     if(!reserveOperation(area,{...request,kind:"core",fingerprint},challenge?.preview)) return conflict();
     if(owner) {
       const current=await owner.confirm(challenge,Boolean(intent));
@@ -384,7 +418,7 @@ export async function recover(root,request,resolve,authorize) {
   const source=entry.access?.importSource;
   const rollbackSource=rollback&&source?{path:source.path,source:importDigest(root,source.path)}:undefined;
   const {digest:view,expiresAt}=confirmView({entry,direction:rollback?"rollback":"finish",rollbackSource},request.digest);
-  validateInputs(root,entry,rollbackSource);
+  validateInputs(root,entry,rollbackSource,rollback);
   rawState(root,entry.changes);
   if(!request.digest) return {version:1,status:"READY",reasons:[],digest:view,expiresAt,phase:entry.phase,sync:Boolean(entry.access?.syncSteps),
     ...(rollbackSource&&{importSource:rollbackSource}),changes:outline(entry.changes),operationId:entry.operationId};

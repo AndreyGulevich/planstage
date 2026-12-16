@@ -31,6 +31,7 @@ const labels = {
   begin:["Начать","Start"], finish:["Завершить","Finish"], block:["Приостановить","Block"], resume:["Возобновить","Resume"],
   review:["Отзыв","Review"], accept:["Приёмка","Acceptance"], complete:["Закрыть план","Complete plan"],
   verify:["Запустить проверки","Run checks"], deliver:["Подтвердить поставку","Confirm delivery"],
+  rollback:["Восстановить продукт","Restore product"],
   archive:["В архив","Archive"], restore:["Восстановить","Restore"], cancel:["Отменить план","Cancel plan"],
   reopen:["Открыть заново","Reopen"], retire:["Снять с исполнения","Retire"], revert:["Связать откат","Link revert"],
   layout:["Формат хранения","Layout"], transfer:["Передать владение","Transfer ownership"],
@@ -39,6 +40,7 @@ const labels = {
   supersede:["Заменить","Supersede"], "follow-up":["Продолжение","Follow-up"],
   READY:["Разрешено","Ready"], BLOCKED:["Заблокировано","Blocked"], UNKNOWN:["Нет подтверждения","Unknown"],
   pending:["В очереди","Pending"], in_progress:["В работе","In progress"], partial:["Частично","Partial"], done:["Готово","Done"],
+  delivered:["Поставлено","Delivered"], reverted:["Отменено","Reverted"],
   active:["Активен","Active"], blocked:["Приостановлен","Paused"], completed:["Закрыт","Completed"],
   draft:["Черновик","Draft"], cancelled:["Отменён","Cancelled"], archived:["В архиве","Archived"],
   task:["Задача","Task"], stage:["Этап","Stage"], group:["Группа","Group"],
@@ -263,10 +265,14 @@ function formFor(submit,...fields) {
   };
   return form;
 }
-function create(action="create") {
-  const id=field(t("ID плана (необязательно)","Plan ID (optional)"),"",false,false);
+function create(action="create",thread) {
+  const id=thread?field(t("ID плана","Plan ID")):field(t("ID плана (необязательно)","Plan ID (optional)"),"",false,false);
   const name=field(t("Название","Title"));
   const goal=field(t("Цель","Goal"),"",true);
+  const recovery=action==="rollback";
+  const reason=recovery&&field(t("Причина","Reason"));
+  const check=recovery&&field(t("ID проверки","Check ID"));
+  const checkType=recovery&&select(t("Тип проверки","Check type"),detail.checkTypes.map(k=>[k,k]),"unit");
   const units=stack();
   let seq=0;
   function add() {
@@ -294,9 +300,18 @@ function create(action="create") {
     const input={action,title:name.control.value.trim(),goal:goal.control.value.trim(),
       units:[...units.children].map(node=>node.collect())};
     if (id.control.value.trim()) input.id=id.control.value.trim();
-    if (action==="follow-up") input.previous=plan.id;
+    if(thread) {
+      const {id,action:_,...candidate}=input;
+      const request={tool:"desktop",mode:"preview",thread,id,candidate,intent:"plan"};
+      return toolView("Desktop",request,{...request,mode:"apply"});
+    }
+    if (action==="follow-up"||recovery) input.previous=plan.id;
+    if(recovery) {
+      input.reason=reason.control.value.trim();
+      input.checks=[{id:check.control.value.trim(),type:checkType.value}];
+    }
     preview(input);
-  },el("div","split",name,id),goal,units,row(button(t("+ Добавить шаг","+ Add step"),()=>add().focus())));
+  },el("div","split",name,id),goal,reason,check,checkType,units,row(button(t("+ Добавить шаг","+ Add step"),()=>add().focus())));
   modal(label(action),form);
 }
 const equalField=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -527,6 +542,29 @@ function request(action,params,externalReview=false) {
       });
     } else fields.push(muted(t("Сверка без локального голоса","Check without a local vote")));
   }
+  if(action==="archive"||action==="restore") {
+    const ids=field(t("ID планов через запятую","Plan IDs separated by commas"),plan.id);
+    fields.push(ids);
+    bindings.push(()=>{
+      delete input.id;
+      input.ids=ids.control.value.split(",").map(value=>value.trim());
+    });
+    if(action==="archive") {
+      const when=select(t("Условие","Condition"),[
+        ["manual",t("Вручную","Manual")],["after-close",t("После закрытия","After close")],
+        ["age",t("По сроку","By age")],["release",t("После выпуска","After release")]],"manual");
+      const age=field(t("Дней после закрытия","Days since close"),"1",false,false);
+      age.control.type="number";age.control.min="0";
+      age.hidden=true;
+      when.onchange=()=>{age.hidden=when.value!=="age";age.control.required=!age.hidden;};
+      fields.push(when,age);
+      bindings.push(()=>{
+        input.when=when.value;
+        if(input.when==="age") input.ageDays=age.control.valueAsNumber;
+        else delete input.ageDays;
+      });
+    }
+  }
   if (action==="transfer") ask("owner",t("Новый владелец","New owner"));
   if (action==="assign") ask("assignee",t("Исполнитель","Assignee"));
   if (action==="supersede") ask("replacement",t("ID замены","Replacement ID"));
@@ -591,6 +629,10 @@ async function showPreview(input,{recovery=false,externalReview=false,conflict,c
           preview({...input,action:"follow-up",previous:other.id})))),
       muted(t("Подтверждение создаст независимый план.","Confirm to create an independent plan."))),
     result.decision?.warnings?.length>0 && verdict(result.decision),
+    result.archive&&stack(...result.archive.map(item=>card(row(code(item.id),badge(item.status)),
+      ...((item.paths??[]).map(move=>row(code(move.from),"→",code(move.to)))),
+      item.reasons.length>0&&verdict(item),item.rules?.length>0&&pre(item.rules),
+      item.dependencies?.length>0&&pre(item.dependencies),item.conflicts?.length>0&&pre(item.conflicts)))),
     result.changes?.length>0 && stack(...result.changes.map(c=>row(code(c.path),muted(!c.before?"+":!c.after?"−":"Δ")))),
     result.capability && stack(eyebrow(result.capability.type),pre(result.current??"—"),pre(result.proposed??"—")),
     result.synchronized && muted(t("Источник уже обновлён","The source is already up to date")),
@@ -618,7 +660,7 @@ async function showPreview(input,{recovery=false,externalReview=false,conflict,c
     }
     dialog.close();
     message(row(explain?t("Проверки не запускались","No checks were run"):t("Изменения применены","Changes applied"),code(operationId)));
-    if (["create","propose","follow-up"].includes(operation)) { page="overview"; filter=""; view="list"; }
+    if (["create","propose","follow-up","rollback"].includes(operation)) { page="overview"; filter=""; view="list"; }
     await load(outcome.id??input.id??plan?.id);
   },operationId),"primary"));
   modal(t("Просмотр изменений","Preview changes"),...content,controls);
@@ -626,6 +668,16 @@ async function showPreview(input,{recovery=false,externalReview=false,conflict,c
 function inspect(name,action,params={}) {
   run(async()=>{
     const result=await read(action,{id:plan?.id,...params});
+    if(action==="context" && result.text) {
+      const assignment=field(t("Поручение","Assignment"),result.text,true,false);
+      assignment.control.readOnly=true;
+      const copy=button(t("Скопировать поручение","Copy assignment"),()=>run(async()=>{
+        assignment.control.select();
+        await navigator.clipboard.writeText(result.text);
+        copy.textContent=t("Скопировано","Copied");
+      }));
+      return modal(name,verdict(result),assignment,copy,pre(result));
+    }
     modal(name,verdict(result),pre(result));
   });
 }
@@ -637,7 +689,8 @@ function desktopOptions(result,decision) {
     CODEX_VERSION:t("Версии Desktop и CLI не прошли совместную проверку.","This Desktop and CLI pair is unsupported."),
     DESKTOP_INTENT_REQUIRED:t("Клиент не подтверждает режим чата.","The client cannot confirm the thread intent."),
     DESKTOP_LOOKUP_REQUIRED:t("Клиент не поддерживает поиск исхода.","The client cannot look up the outcome."),
-    USE_BOUND_PLANNING:t("Используйте отдельный процесс planstage-planning.","Use the separate planstage-planning flow.")
+    DESKTOP_PLAN_UNAVAILABLE:t("Клиент не поддерживает связанное планирование.","The client does not support linked planning."),
+    DESKTOP_HISTORY_REQUIRED:t("Нужны сведения об очереди и последнем ходе.","Queue and turn history are required.")
   };
   const choices=[],messages=[];
   for(const [key,title] of Object.entries(titles)) {
@@ -665,6 +718,10 @@ function contextButton(unit) {
     const intent=select(t("Действие Desktop","Desktop action"),choices,choices[0][0]);
     modal(name,manual,notice,fold("Desktop",thread,intent,button(t("Проверить доступ","Check access"),()=>{
       const input={tool:"desktop",mode:"preview",id:plan.id,unit,thread:thread.control.value.trim(),intent:intent.value};
+      if(input.intent==="plan") {
+        if(!input.thread) return thread.control.focus();
+        return create("propose",input.thread);
+      }
       toolView("Desktop",input,{...input,mode:"apply"});
     })));
   }),"flat");
@@ -761,14 +818,14 @@ function plans() {
     button(t("Импорт Markdown","Import Markdown"),importMarkdown),button(label("propose"),()=>create("propose")))),body);
 }
 function overview() {
-  const active=plan.units.filter(u=>!u.retired&&u.kind!=="group");
-  const count=active.filter(u=>u.progress==="done").length;
+  const {execution,confirmed}=detail.axes;
   const progress=el("progress");
-  progress.max=active.length||1;
-  progress.value=count;
+  progress.max=execution.total||1;
+  progress.value=execution.done;
   progress.setAttribute("aria-label",t("Выполнено","Complete"));
   const summary=panel(row(eyebrow(plan.schema),muted("· ",plan.workflow)),title(plan.title),muted(plan.goal),
-    plan.blockReason,between(muted(t("Выполнено","Complete")),code(count+" / "+active.length)),progress);
+    plan.blockReason,between(muted(t("Выполнено","Complete")),code(execution.done+" / "+execution.total)),progress,
+    between(muted(t("Подтверждено","Confirmed")),code(confirmed.done+" / "+confirmed.total)));
   const next=detail.next && plan.units.find(u=>u.id===detail.next.id);
   const focus=el("div","stack panel next",eyebrow(t("Следующий шаг","Next step")));
   if (next) focus.append(title(next.title),muted(next.criterion===next.title?next.id:next.criterion),
@@ -784,6 +841,7 @@ function overview() {
     detail.planning.status!=="READY"&&panel(verdict(detail.planning)),
     detail.planning.nextNodes?.length>0&&fold(t("Следующие документы","Next documents"),pre(detail.planning.nextNodes)),
     fold(t("Действия с планом","Plan actions"),row(button(label("revise"),()=>revise()),button(label("follow-up"),()=>create("follow-up")),
+      button(label("rollback"),()=>create("rollback")),
       ...["activate","block","resume","cancel","reopen","archive","restore","revert","supersede","layout","transfer"].map(a=>actionButton(a)))));
 }
 function unitDecision(u) { return detail.eligible.find(e=>e.id===u.id); }
@@ -1026,7 +1084,11 @@ function planSection() {
     case "delivery":
       return panel(title(t("Условия поставки","Delivery rules")),
         catalog.policy?.delivery?pre(catalog.policy.delivery):muted(t("Поставка не настроена","Delivery is not configured")),
-        verdict(detail.delivery),pre(detail.links),
+        verdict(detail.delivery),
+        detail.axes.delivery.observedAt&&muted(detail.axes.delivery.known?t("Наблюдение","Observation"):
+          t("Актуальность неизвестна · последнее наблюдение","Current status unknown · last observation"),
+          " · ",label(detail.axes.delivery.state)," · ",detail.axes.delivery.observedAt),
+        pre(detail.links),
         row(button(t("Кандидаты","Candidates"),chooseDelivery),actionButton("link")),
         row(actionButton("deliver"),...plan.units.filter(u=>u.kind==="stage"&&!u.retired)
           .map(u=>actionButton("deliver",{unit:u.id},"",u.id))),history("deliver"));
@@ -1056,28 +1118,65 @@ function planSection() {
     }
   }
 }
-function toolView(name,input,apply) {
+function toolView(name,input,apply,resume) {
   run(async()=>{
     const result=await api("tools",input);
     const confirmation=apply&&result.digest&&result.status==="READY"?{...apply,digest:result.digest,operationId:result.operationId??apply.operationId}:null;
     const settings=input.tool==="settings";
-    const body=settings?settingsResult(result,confirmation):stack(pre(result),confirmation&&pre(confirmation));
+    const planning=input.tool==="desktop"&&input.intent==="plan";
+    const bind=input.tool==="desktop"&&input.intent==="bind-planning";
+    const body=input.tool==="workspace"&&result.scenarios?workspaceSummary(result):
+      settings?settingsResult(result,confirmation):bind&&confirmation?
+      stack(title(t("Привязать чат","Bind thread")),code(input.thread),
+        muted(t("Привязка разрешит планирование в этом сеансе и отменит прежние просмотры. Сообщение не отправляется.",
+          "Binding enables planning in this session and invalidates earlier previews. No message is sent.")),raw(result)):
+      planning&&confirmation?
+      stack(title(t("Дизайн","Design")),pre(input.candidate),pre(result.independentReview),
+        title(t("Точный текст","Exact text")),pre(result.text),raw(result)):
+      stack(pre(result),confirmation&&pre(confirmation));
     function manual(reply) {
       if(input.tool!=="desktop") return null;
       if(reply.nextActions?.some(action=>action==="list"||action==="recover"))
         return button(t("К диагностике","Diagnostics"),()=>{dialog.close();page="diagnostics";run(()=>load());});
+      if(reply.nextActions?.includes("bind-planning")) {
+        const name=t("Привязать чат","Bind thread");
+        const request={tool:"desktop",mode:"preview",intent:"bind-planning",thread:input.thread};
+        return row(button(name,()=>toolView(name,request,{...request,mode:"apply"},()=>toolView("Desktop",input,apply))),
+          button(label("propose"),()=>create("propose")));
+      }
+      if(reply.nextActions?.includes("propose"))
+        return button(label("propose"),()=>create("propose"));
       if(reply.nextActions?.includes("context"))
         return button(t("Контекст","Context"),()=>inspect(t("Контекст","Context"),"context",{id:input.id,unit:input.unit,mode:"adaptive"}));
     }
-    modal(name,verdict(result),body,manual(result),confirmation&&button(t("Подтвердить","Confirm"),()=>{
+    const consents=[];
+    function consent(key,label,value=true) {
+      const input=el("input");
+      input.type="checkbox";
+      input.onchange=()=>{
+        confirmation[key]=input.checked?value:undefined;
+        confirm.disabled=consents.some(item=>!item.control.checked);
+      };
+      consents.push(el("label","row",input,label));
+    }
+    if(confirmation && input.tool==="desktop" && result.intent!=="open" && result.permissions==="desktop-current")
+      consent("acceptDesktopPermissions",t("Разрешаю использовать текущие права Desktop","Allow current Desktop permissions"));
+    if(planning && confirmation) {
+      consent("acceptDesign",t("Подтверждаю дизайн","Approve design"),result.designDigest);
+      consent("acceptText",t("Подтверждаю точный текст черновика","Approve exact draft text"),result.textDigest);
+    }
+    const confirm=confirmation&&button(t("Подтвердить","Confirm"),()=>{
       run(async()=>{
         const reply=await api("tools",confirmation);
         if(settings&&reply.status==="READY"&&confirmation.change.language) sessionStorage.removeItem("lang");
-        modal(name,verdict(reply),settings?settingsResult(reply):pre(reply),manual(reply));
+        modal(name,verdict(reply),settings?settingsResult(reply):pre(reply),manual(reply),
+          resume&&reply.status==="READY"&&button(t("Вернуться к кандидату","Return to candidate"),resume));
         await load();
         if(settings) modal(t(...sections.settings),verdict(reply),settingsResult(reply));
       },confirmation.operationId);
-    },"primary"));
+    },"primary");
+    if(confirm) confirm.disabled=consents.length>0;
+    modal(name,verdict(result),body,manual(result),...consents,confirm);
   });
 }
 function clientTools() {
@@ -1095,7 +1194,7 @@ function extensionTools() {
     button(t("Проверить настройки","Validate configuration"),()=>toolView(name,{tool:"extensions",mode:"validate"})),
     ...(catalog.extensions??[]).map(mod=>card(row(code(mod.id),code(mod.kind)),pre(mod),
       button(t("Сведения","Inspect"),()=>toolView(name,{tool:"extensions",mode:"inspect",id:mod.id})),
-      button(mod.enabled?t("Отключить","Disable"):t("Включить","Enable"),()=>{
+      mod.declaration?muted(t("Из файла проекта","From project file")):button(mod.enabled?t("Отключить","Disable"):t("Включить","Enable"),()=>{
         const input={tool:"extensions",mode:mod.enabled?"disable":"enable",id:mod.id};
         toolView(name,input,input);
       }))));
@@ -1221,6 +1320,21 @@ function configuration() {
     detail?.checkTypes&&fold(t("Типы проверок","Check types"),row(...detail.checkTypes.map(c=>code(c)))),
     plan&&row(eyebrow(t("Схема","Schema")),plan.schema,eyebrow(t("Процесс","Workflow")),plan.workflow),
     plan&&row(button(label("revise"),()=>revise()),button(t("Документы","Documents"),()=>revise("documents"))),raw(catalog));
+}
+function workspaceSummary(result) {
+  const {projects,total,scenarios,plans,acceptance,conflicts,warnings}=result;
+  const pair=({from,to})=>row(code(from.project+"/"+from.plan+"/"+from.id),"↔",code(to.project+"/"+to.plan+"/"+to.id));
+  return stack(title(t("Проекты","Projects")+" · "+projects.length+" / "+total),
+    projects.map(({id,status,update,freshness})=>card(row(code(id),badge(status),code(update)),
+      muted(freshness.source??t("Источник неизвестен","Unknown source")," · ",
+        freshness.observedAt??t("Время неизвестно","Unknown time")),
+      plans.filter(p=>p.project===id).map(p=>row(code(p.id),badge(p.status))))),
+    conflicts.length>0&&stack(title(t("Противоречия","Conflicts")),conflicts.map(pair)),
+    warnings.length>0&&stack(title(t("Возможные дубликаты","Possible duplicates")),warnings.map(pair)),
+    scenarios.map(s=>card(row(code(s.id),code(s.status)),verdict(s),
+      s.basis.map(b=>row(code(b.project),code(b.target),code(b.contract),code(b.revision),code(b.proof))))),
+    row(title(t("Общая приёмка","Overall acceptance")),code(acceptance.status),
+      acceptance.accepted?t("Принято","Accepted"):t("Нет подтверждения приёмки","Acceptance unconfirmed")),raw(result));
 }
 function workspaceTools() {
   const name=t("Рабочее пространство","Workspace");

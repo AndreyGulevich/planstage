@@ -1,11 +1,16 @@
 import {readdirSync} from "node:fs";
-import {canonicalPath,rebase,layoutAnchors} from "./layout.mjs";
+import {canonicalPath,rebase,layoutAnchors,relocateLinks} from "./layout.mjs";
 import {parseDocument,stringify,isMap,isSeq} from "yaml";
 import {read} from "../storage/transactions.mjs";
 import {pathParts,safe,stat} from "../config/roots.mjs";
 import {digest,intentOf,sha256} from "./hash.mjs";
 
-const base="docs/plans/";
+const base="docs/plans/",archive=base+".archive/";
+export function planPaths(id,archived=false) {
+  need(validId(id));
+  const prefix=(archived?archive:base)+id;
+  return [prefix+".md",prefix+"/plan.md"];
+}
 export const validId=id=>typeof id==="string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,126}$/.test(id)
   && !id.endsWith(".") && !Object.hasOwn(Object.prototype,id);
 const need=(ok,code="INVALID_PLAN")=>{ if (!ok) throw Error(code); };
@@ -77,10 +82,10 @@ export function revisions(plan,files={}) {
     files:digest(Object.entries(files).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,v===null?null:sha256(v)]))};
 }
 
-function paths(plan,roles) {
-  need(validId(plan.id));
-  const folder=base+plan.id+"/";
-  const main=plan.layout==="directory"?folder+"plan.md":base+plan.id+".md";
+function paths(plan,roles,archived=plan.status==="archived") {
+  const [file,directory]=planPaths(plan.id,archived);
+  const folder=directory.slice(0,-"plan.md".length);
+  const main=plan.layout==="directory"?directory:file;
   const used=new Set([main.toLowerCase()]);
   const entries=roles.map(role=>{
     if (plan.layout==="file" || role==="goal") return [role,main];
@@ -167,6 +172,56 @@ const normalized=(text,eol)=>text.replace(/\r?\n/g,eol);
 const heading=(key,eol)=>eol+"## "+(key==="units"?"Задачи":key==="goal"?"Цель":key.slice(4))+eol+eol;
 const block=(key,text,eol)=>normalized("<!-- planstage:"+key+" -->\n"+text+"\n<!-- /planstage:"+key+" -->",eol);
 
+function archiveLinks(plan,reverse=false) {
+  if(plan.status!=="archived") return;
+  const paths=plan.history?.findLast(row=>row.action==="archive")?.linkedParts;
+  if(paths?.length) return new Map(paths.map(path=>{
+    need(path.startsWith(base)&&!path.startsWith(archive),"INVALID_ARCHIVE_LINK");
+    pathParts(path);
+    const moved=archive+path.slice(base.length);
+    return reverse?[moved,path]:[path,moved];
+  }));
+}
+
+// В историю входят только адреса, уже упомянутые в самом документе.
+// При чтении возвращаем их в систему координат исходной редакции.
+function referencedParts(source,moves) {
+  const used=new Set();
+  for(const [path,text] of Object.entries(source.files)) {
+    const body=path===source.main?text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/,""):text;
+    relocateLinks(body,path,moves,used);
+  }
+  return [...used].filter(path=>!Object.hasOwn(source.files,path));
+}
+
+// У обеих сторон есть условие совместного восстановления. В принимающий
+// документ не добавляем имена планов, которые на него ссылаются.
+export function bindArchiveLinks(parts,moves) {
+  const sources=new Map(),edges=new Map();
+  for(const part of parts) {
+    for(const path of Object.keys(part.source.files)) sources.set(path,part);
+    edges.set(part,new Set());
+  }
+  for(const part of parts) {
+    const linked=referencedParts(part.source,moves);
+    if(!linked.length) continue;
+    part.plan.history.at(-1).linkedParts=linked;
+    for(const path of linked) {
+      const peer=sources.get(path);
+      edges.get(part).add(peer.plan.id);
+      edges.get(peer).add(part.plan.id);
+    }
+  }
+  for(const [{plan,source,files},peers] of edges) {
+    if(!peers.size) continue;
+    const event=plan.history.at(-1);
+    event.restoreWith=[...peers].map(id=>digest([event.operationId,id])).sort();
+    const target=render(plan,source);
+    need(digest(parseRendered(target,plan.id).plan)===digest(plan),"RENDER_MISMATCH");
+    Object.assign(files,target);
+  }
+}
+
 export function render(plan,source) {
   validatePlan(plan);
   const {bodies,header}=sections(plan);
@@ -174,8 +229,8 @@ export function render(plan,source) {
   const single=canonicalPath(plan.id);
   const compact=entries.map(([key])=>[key,single]);
   const moving=source && digest(source.entries)!==digest(entries);
-  const anchors=(plan.layout==="directory"||moving)&&layoutAnchors(entries,bodies,source);
-  if(plan.layout==="directory") for(const [role,path] of entries)
+  const anchors=(main!==single||moving)&&layoutAnchors(entries,bodies,source);
+  if(main!==single) for(const [role,path] of entries)
     if(role!=="doc.legacy") bodies[role]=rebase(bodies[role],single,path,compact,entries,anchors);
   const eol=source?.eol??"\n";
   const prefix=(source?.bom??"")+"---"+eol+normalized(headerText(header,source),eol)+eol+"---"+eol;
@@ -200,6 +255,11 @@ export function render(plan,source) {
   for(const [key,path] of remaining) {
     out[path]??="";
     out[path]+=heading(key,eol)+block(key,bodies[key],eol)+eol;
+  }
+  const moves=archiveLinks(plan);
+  if(moves) for(const [path,text] of Object.entries(out)) {
+    const offset=path===main?prefix.length:0;
+    out[path]=text.slice(0,offset)+relocateLinks(text.slice(offset),path,moves);
   }
   return out;
 }
@@ -238,33 +298,35 @@ export function parseRendered(files,id) {
 }
 function loadDocument(root,id,known,readPath=path=>read(root,path)) {
   need(validId(id));
-  const a=base+id+".md",b=base+id+"/plan.md";
-  const file=known?.path===a?known.raw:readPath(a),dir=known?.path===b?known.raw:readPath(b);
-  if(file===null && dir===null) return null;
-  need(file===null || dir===null,"DUPLICATE_PLAN");
-  const main=file===null?b:a;
-  const raw=file??dir;
+  const pathsToCheck=[...planPaths(id),...planPaths(id,true)];
+  const foundFiles=pathsToCheck.map(path=>[path,known?.path===path?known.raw:readPath(path)]).filter(([,raw])=>raw!==null);
+  if(!foundFiles.length) return null;
+  need(foundFiles.length===1,"DUPLICATE_PLAN");
+  const [[main,raw]]=foundFiles;
+  const archived=main.startsWith(archive);
   const match=/^(\uFEFF?)---(\r?\n)([\s\S]*?)\r?\n---\r?\n/.exec(raw);
   need(match,"INVALID_HEADER");
   const [,bom,eol,rawHeader]=match;
   const yaml=parseDocument(rawHeader);
   need(!yaml.errors.length && !yaml.warnings.length,"INVALID_HEADER");
   const plan=yaml.toJS({maxAliasCount:0});
-  need(plan?.version===5 && plan.id===id && plan.layout===(file===null?"directory":"file")
+  need(plan?.version===5 && plan.id===id && plan.layout===(main.endsWith("/plan.md")?"directory":"file")
+    && (!archived||plan.status==="archived")
     && typeof plan.documents==="object" && plan.documents!==null && !Array.isArray(plan.documents)
     && Array.isArray(plan.units),"INVALID_HEADER");
   const roles=["goal","units",...Object.keys(plan.documents).map(k=>{need(validId(k));return "doc."+k})];
-  const {entries}=paths(plan,roles);
-  const files={[main]:raw},fragments={},found=new Map();
+  const {entries}=paths(plan,roles,archived);
+  const files={[main]:raw},fragments={},found=new Map(),moves=archiveLinks(plan,true);
   for(const path of new Set(entries.map(([,p])=>p))) {
     const body=path===main?raw.slice(match[0].length):(files[path]=readPath(path));
     need(body!==null,"MISSING_PART");
-    fragments[path]=parseParts(path===main?body:body.replace(/^\uFEFF/,""),found);
+    const original=moves?relocateLinks(body,path,moves):body;
+    fragments[path]=parseParts(path===main?original:original.replace(/^\uFEFF/,""),found);
     const keys=fragments[path].filter(f=>f.key).map(f=>f.key);
     need(keys.every(k=>entries.some(([key,p])=>key===k && p===path)),"WRONG_PART");
   }
   need(roles.every(k=>found.has(k)),"MISSING_ROLE");
-  if(plan.layout==="directory") {
+  if(plan.layout==="directory"||archived) {
     const single=canonicalPath(id);
     const compact=entries.map(([key])=>[key,single]);
     const anchors=layoutAnchors(entries,Object.fromEntries(found),{fragments,main});
@@ -300,16 +362,18 @@ export function inspectCatalog(root,cache=new Map(),project=source=>source.plan)
   const ids=new Map(),invalid=new Set(),issues=[];
   let entries;
   try {
-    const directory=safe(root,"docs/plans");
-    entries=stat(directory)?readdirSync(directory,{withFileTypes:true}):[];
+    entries=[base,archive].flatMap(prefix=>{
+      const directory=safe(root,prefix.slice(0,-1));
+      return stat(directory)?readdirSync(directory,{withFileTypes:true}).map(entry=>({prefix,entry})):[];
+    });
   } catch {
     cache?.clear();
     return {plans:[],issues:[{code:"CATALOG_UNAVAILABLE",message:"Каталог недоступен.",status:"UNKNOWN"}],partial:true};
   }
-  for(const entry of entries) {
+  for(const {prefix,entry} of entries) {
     const id=entry.isFile() && entry.name.endsWith(".md") ? entry.name.slice(0,-3) : entry.name;
     if(!validId(id) || invalid.has(id)) continue;
-    const path=entry.isFile()?base+entry.name:base+entry.name+"/plan.md";
+    const path=entry.isFile()?prefix+entry.name:prefix+entry.name+"/plan.md";
     if(!path.endsWith(".md")) continue;
     try {
       if(entry.isSymbolicLink()) throw Error("UNSAFE_PATH");
@@ -320,10 +384,10 @@ export function inspectCatalog(root,cache=new Map(),project=source=>source.plan)
       need(!ids.has(id),"DUPLICATE_PLAN");
       // Повторно используем только представление списка. Перед каждым чтением
       // сверяем все байты. Допуск всегда строится заново через load().
-      const key=cache && entry.isFile()?sha256(raw):null;
+      const key=cache && entry.isFile()?path+sha256(raw):null;
       const prior=cache?.get(id);
       let summary;
-      if(key && key===prior?.key && read(root,base+id+"/plan.md")===null) summary=structuredClone(prior.summary);
+      if(key && key===prior?.key && read(root,prefix+id+"/plan.md")===null) summary=structuredClone(prior.summary);
       else {
         summary=project(loadDocument(root,id,{path,raw}));
         if(key) cache.set(id,{key,summary:structuredClone(summary)});

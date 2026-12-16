@@ -1,7 +1,8 @@
 import test from 'node:test';
+import {interrupted} from './core-document-faults.mjs';
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createPlanStageCore,corePlanning,createExtensions,coreDecision} from '../../dist/index.js';
@@ -1115,3 +1116,235 @@ for(const mode of ['acceptance','complete']) {
     ready(await alternative.api.preview({...create,requirements:[{...delta,sync:'manual'}]}));
   });
 }
+
+for(const patch of [{authorized:false},{replaced:true},{expiresAt:'2000-01-01T00:00:00Z'},{observedAt:'2100-01-01T00:00:00Z'},{expiresAt:'2100-01-01T00:00:00Z'}])
+  test('ARCH-1. Актуальность свидетельства D '+JSON.stringify(patch),async t=>{
+    const {api,path,before,fact,accept,update}=await contractDelta(t,'requirement','D');
+    await execute(api,accept);
+    const {digest,operationId}=ready(await api.preview(update));
+    Object.assign(fact,patch);
+    ready(await api.preview({action:'begin',id:'P',unit:'B'}));
+    const result=await api.apply({...update,digest,operationId});
+    const allowed=patch.expiresAt?.startsWith('2100')===true;
+    if(allowed) assert.match(readFileSync(path,'utf8'),/Wait 60/);
+    else assert.equal(readFileSync(path,'utf8'),before);
+    assert.equal(result.status,allowed?'READY':'BLOCKED');
+  });
+
+for(const [kind,id] of [['requirement','D'],['task','T']]) test('ARCH-2. Дельта complete включает необязательный предмет '+kind,async t=>{
+  const from={project:'demo',plan:'A',kind,id};
+  const to={project:'sdk',plan:'deliver',kind:'contract',id:'api'};
+  const fact={...to,generation:1,revision:'v1',verified:true,published:true,source:'ci',proof:'job1'};
+  const snapshot={projects:[{id:'demo'},{id:'sdk'}],evidence:[fact],links:[{type:'depends-on',condition:'published',current:true,from,to}]};
+  const {api,path,root,before}=fixture(t,{project:'demo',workspace:()=>snapshot});
+  execFileSync('git',['init','-q'],{cwd:root});
+  const units=['T','B'].map(id=>({id,kind:'task',title:id,required:kind!=='task'||id!=='T'}));
+  await execute(api,{...create,units,requirements:[{...delta,required:kind!=='requirement'}]});
+  for(const unit of ['T','B']) await execute(api,{action:'finish',unit});
+  const {digest,operationId}=ready(await api.preview(complete));
+  fact.revoked=true;
+  const result=await api.apply({...complete,digest,operationId});
+  assert.equal(readFileSync(path,'utf8'),before);
+  assert.notEqual(result.status,'READY');
+  assert.equal(existsSync(join(root,'.planstage/receipts/A/1.json')),false);
+  delete fact.revoked;
+  assert.equal((await execute(api,complete)).receipt.basis.workspace[0].proof,'job1');
+  assert.match(readFileSync(path,'utf8'),/Wait 60/);
+});
+
+test('ARCH-3a. Протокол связывает шаг с операцией, дельтой и её событием',async t=>{
+  const {receiptPreview,validHistory}=await import('../../dist/kernel/decision/basis.mjs');
+  const digest=coreDecision.decisionPolicyDigest;
+  for(const previous of [false,true]) {
+    const {api,path}=fixture(t);
+    if(previous) writeFileSync(path,JSON.stringify({rules:[rule(60)]}));
+    await execute(api,{...create,requirements:[delta]});
+    await execute(api,{action:'finish',unit:'T'});
+    const {plan,receipt}=await execute(api,complete);
+    const verify=r=>coreDecision.verifyClosure({plan,receipt:r,checksum:digest(r)});
+    ready(verify(receipt));
+    assert.equal(receipt.syncSteps.length,previous?0:1);
+    if(previous) continue;
+    const history=structuredClone(receipt);
+    delete history.basis.synchronized;
+    const {checksum,...data}=history.basis;
+    history.basis.checksum=digest(data);
+    history.preview=receiptPreview({...history,syncSteps:undefined});
+    assert.ok(validHistory(history));
+    const statuses=[];
+    for(const change of [r=>r.syncSteps=[],r=>r.syncSteps[0].id='other',r=>r.syncSteps[0].operationId='other',
+      ...['subject','revision','generation','target','mode','confirmed','proof'].map(key=>r=>r.syncSteps[0].event[key]='other')]) {
+      const copy=structuredClone(receipt);
+      change(copy);
+      statuses.push(verify(copy).status);
+      copy.preview=receiptPreview(copy);
+      statuses.push(verify(copy).status);
+    }
+    assert.deepEqual([...new Set(statuses)],['BLOCKED']);
+  }
+});
+
+for(const delay of [1,0]) test('ARCH-5. Срок CHECK в момент внешней записи, задержка '+delay,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  let applying=false,grants=0,observed=0;
+  const observe=scope=>{
+    if(applying && scope.action==='sync' && scope.subject?.kind==='requirement') grants++;
+    return implemented(scope);
+  };
+  const workspace=()=>{
+    if(grants===2&&observed++===0) t.mock.timers.tick(delay);
+    return {projects:[{id:'demo'}],links:[]};
+  };
+  const runner={version:'1',noFilesReason:'Проверяется модель',run:()=>({passed:true,observed:'OK'})};
+  const {root,api,path,before}=fixture(t,{project:'demo',observe,workspace,policy:{acceptance:{mode:'manual'}},runners:{C:runner}});
+  execFileSync('git',['init','-q'],{cwd:root});
+  await execute(api,{...create,checks:[{id:'C',unit:'T',type:'lint',ttl:1}],requirements:[boundDelta]});
+  await execute(api,{action:'finish',unit:'T'});
+  await execute(api,{action:'verify'});
+  await execute(api,acceptDelta);
+  const {digest,operationId}=ready(await api.preview(sync));
+  applying=true;
+  const result=await api.apply({...sync,digest,operationId});
+  assert.ok(observed);
+  if(delay) {
+    assert.equal(readFileSync(path,'utf8'),before);
+    assert.ok(result.reasons.some(r=>r.code==='CHECK_NOT_CURRENT'));
+  } else {
+    ready(result);
+    assert.match(readFileSync(path,'utf8'),/Wait 60/);
+  }
+});
+
+for(const kind of ['direct','module','native']) test('ARCH-7. Право чтения сохранённого sync '+kind,async t=>{
+  let current=delta.base,writes=0,allowed=true;
+  const {root,path}=fixture(t);
+  const client={
+    read:()=>allowed?{current,version:writes,references:['linked-source-only']}:{status:'BLOCKED'},
+    search:()=>({matches:[]}),
+    compare:({expectedVersion,delta})=>({expectedVersion,synchronized:current.text===delta.proposed.text}),
+    preview:({expectedVersion})=>({expectedVersion,preview:'a'.repeat(64)}),
+    apply({delta,operationId,fingerprint}){writes++;current=delta.proposed;return {status:'applied',operationId,fingerprint};},
+    lookup:()=>({status:'absent'})
+  };
+  const provider={id:'remote',kind:'requirements',capability:'search',source:'main',write:true};
+  const mod={id:provider.id,kind:provider.kind,version:'1',apiVersion:1,capabilities:Object.keys(client),
+    invoke(method,input){const value=client[method](input);
+      return {status:value.status==='BLOCKED'?'BLOCKED':'READY',scopeDigest:input.scopeDigest,value};}};
+  const open=(write=true)=>createPlanStageCore({root,policy:{requirements:{manual:true}},...(kind==='module'?
+    {extensions:createExtensions({modules:[mod],providers:[provider]})}:kind==='direct'?
+      {sources:{main:{type:'external',write}},requirementClients:{main:client}}:
+      {sources:{main:{type:'native',path:'rules.yaml',access:{read:allowed,write}}}})});
+  await execute(open(),{...create,action:'propose',requirements:[{...delta,sync:'manual'}]});
+  const {operationId,digest}=ready(await open().preview(sync)),request={...sync,operationId,digest};
+  const first=ready(await open().apply(request));
+  const content=readFileSync(path,'utf8');
+  for(allowed of [false,true]) {
+    const replay=await open(false).apply(request),history=await open(false).recover({operationId});
+    assert.equal(writes,Number(kind!=='native'));
+    assert.equal(readFileSync(path,'utf8'),content);
+    for(const result of [replay,history]) {
+      if(allowed) {
+        ready(result);
+        assert.deepEqual(result.patches,first.patches);
+        assert.deepEqual(result.references,first.references);
+      } else {
+        assert.notEqual(result.status,'READY');
+        assert.doesNotMatch(JSON.stringify(result),/linked-source-only|rules.yaml|Wait 60/);
+      }
+    }
+  }
+});
+
+for(const mode of ['apply','finish','rollback','unchanged','patch'])
+  test('ARCH-8. Архив группы OpenSpec '+mode,t=>archiveOpenSpec(t,mode));
+for(const mode of ['apply','finish','rollback']) for(const name of ['Timer','Widget']) for(const empty of [false,true])
+  test('ARCH-8r. Новая область '+[mode,name,empty],t=>archiveOpenSpec(t,mode,name,empty));
+
+async function archiveOpenSpec(t,mode,name,empty) {
+  const {root}=fixture(t);
+  const base='### Requirement: Timer\nThe system SHALL wait 30.\n\n#### Scenario: open\n- **WHEN** open\n- **THEN** wait';
+  const write=(dir,text)=>{
+    mkdirSync(join(root,dir),{recursive:true});
+    writeFileSync(join(root,dir,'spec.md'),text);
+  };
+  const other='openspec/specs/other';
+  if(empty) mkdirSync(join(root,other),{recursive:true});
+  const path='openspec/specs/session',patch='openspec/changes/D/specs/session';
+  write(path,'## Requirements\n\n'+base+'\n');
+  const sources={main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Timer'}}};
+  let armed=false,scans=0;
+  const resume=['finish','rollback'].includes(mode);
+  const api=createPlanStageCore({root,sources,observe:({plan,action})=>{
+    if(armed&&action==='archive'&&plan.id==='B'&&++scans===(resume?2:1)) {
+      if(name) write(other,'## Requirements\n\n'+base.replace('Timer',name)+'\n');
+      else if(mode==='patch') write(patch,'## MODIFIED Requirements\n\n'+base+'\n');
+      else write(path,'## Requirements\n\n'+base.replace('30','90')+'\n');
+    }
+    return {};
+  }});
+  const ids=['A','B'];
+  for(const id of ids) {
+    await execute(api,{...create,id,requirements:id==='A'?[{...delta,base,proposed:base.replace('30','60')}]:[]});
+    await execute(api,{action:'cancel',id,reason:'x'});
+  }
+  const action={action:'archive',ids}, {operationId,digest}=ready(await api.preview(action));
+  const run=()=>api.apply({...action,operationId,digest});
+  const files=()=>ids.flatMap(id=>['','.archive/'].map(dir=>{
+    const f=join(root,'docs/plans',dir+id+'.md');
+    return existsSync(f)?readFileSync(f,'utf8'):null;
+  }));
+  const original=files();
+  if(resume) await interrupted(root,1,run);
+  const before=files();
+  const view=resume&&ready(await api.recover({operationId,mode}));
+  armed=mode!=='unchanged';
+  const result=await (resume?api.recover({operationId,mode,digest:view.digest}):run());
+  if(mode==='unchanged'||name==='Widget'&&mode!=='rollback') {
+    ready(result);
+    assert.deepEqual(files().map(Boolean),[false,true,false,true]);
+  } else if(mode==='rollback') {
+    ready(result);
+    assert.deepEqual(files(),original);
+  } else {
+    assert.equal(result.reasons[0]?.code,'ARCHIVE_CHANGED');
+    assert.deepEqual(files(),before);
+    if(!resume) assert.equal((await api.recover({operationId})).reasons[0]?.code,'OPERATION_NOT_FOUND');
+  }
+  if(name) assert.ok(readFileSync(join(root,other,'spec.md'),'utf8').includes('Requirement: '+name));
+  else if(armed) assert.match(readFileSync(join(root,mode==='patch'?patch:path,'spec.md'),'utf8'),mode==='patch'?/30/:/90/);
+}
+
+for(const include of [false,true]) test('ARCH-9. Кандидат verifying с явной декларацией '+include,async t=>{
+  const {installLegacy}=await import('../helpers/legacy-setup.mjs');
+  const {root}=fixture(t);
+  execFileSync('git',['init','-q','-b','main',root]);
+  installLegacy(root,{schema:'lightweight',provider:'local'});
+  const id='PLAN-20261216-TEST',path=join(root,'docs/plans/verifying/2026-12-16-test.md');
+  const sections=['goal','scope','| ST-01 | test | Нет | 1 | 0 | 1 | - | Pending |','| CHECK-01 | test | Pending |'];
+  const original=readFileSync(join(root,'docs/plans/active/_feature-template.md'),'utf8').replace('{{ID}}',id)
+    .replace('** active','** verifying').replace('schemaVersion: 2','schemaVersion: 2\nstrategy: {delivery: commit, target: main}')
+    .replace(/^## .*$/gm,h=>h+'\n\n'+sections.shift());
+  writeFileSync(path,original);
+  const template='templates/intro.md',key='.planstage/'+template,body='Тема {{goal}}';
+  mkdirSync(join(root,'.planstage/templates'),{recursive:true});
+  writeFileSync(join(root,key),body);
+  writeFileSync(join(root,'.planstage/core.yaml'),JSON.stringify({version:3,project:'demo',
+    ...(include&&{declarations:{templates:[template]}})}));
+  const app=createPlanStageCore({root,migration:{exclusive:true}});
+  ready(await app.tools({tool:'extensions',mode:'validate'}));
+  ready(await app.migration.inspect());
+  const {inventory,digest}=ready(await app.migration.preview());
+  assert.deepEqual(inventory.admissions.checks.map(({action,before,after})=>[action,before,after]),
+    [['status','READY','READY'],['begin','BLOCKED','BLOCKED']]);
+  assert.equal(inventory.files.some(f=>f.path===key),include);
+  const request={operationId:'migrate',digest};
+  writeFileSync(join(root,key),body+'\n');
+  if(include) {
+    assert.equal((await app.migration.apply(request)).reasons[0]?.code,'STALE_PREVIEW');
+    assert.equal(existsSync(join(root,'docs/plans',id+'.md')),false);
+    writeFileSync(join(root,key),body);
+  }
+  ready(await app.migration.apply(request));
+  assert.equal(readFileSync(path,'utf8'),original);
+  assert.notEqual((await app.preview({action:'begin',id,unit:'ST-01'})).status,'READY');
+});

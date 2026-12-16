@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,readdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,renameSync,writeFileSync,readdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createPlanStageCore,corePlanning} from '../../dist/index.js';
@@ -240,3 +240,160 @@ test('перед созданием и предложением видны до�
   assert.equal(next.related[0].path,'docs/plans/PRIVATE/plan.md');
   assert.deepEqual(ready(await api.preview({...draft,id:'R',goal:'Another request'})).related,[]);
 });
+
+test('C20. Ручной режим не обращается к клиенту, показывает время источника и предупреждает о дубликате',async t=>{
+  const root=temp(t);
+  let clientCalls=0;
+  const observedAt='2026-12-12T10:20:30Z';
+  const snapshot={mode:'manual',projects:[{id:'product',source:'local',observation:{observedAt,source:'local'}},projects[1]],
+    bindings:[{project:'product',root,source:'local'}],links:[{from:task,to:peer,type:'duplicates'}]};
+  const api=createPlanStageCore({root,workspace:()=>snapshot,workspaceClients:{product:{observe(){clientCalls++;}}}});
+  const view=ready(await api.tools({tool:'workspace',mode:'inspect'}));
+  assert.equal(clientCalls,0);
+  assert.deepEqual(view.projects[0].freshness,{source:'local',observedAt,known:true});
+  assert.deepEqual(view.projects[1].freshness,{source:null,observedAt:null,known:false});
+  assert.deepEqual(view.warnings.map(r=>r.code),['WORKSPACE_DUPLICATE']);
+  assert.deepEqual(readdirSync(root),[]);
+});
+
+test('C20. Дубликат предупреждает без запрета и скрывается вместе с недоступным участником',()=>{
+  const inspect=access=>corePlanning.evaluateWorkspace({projects,access,links:[{from:task,to:peer,type:'duplicates'}]});
+  const visible=ready(inspect());
+  assert.equal(visible.warnings?.[0].code,'WORKSPACE_DUPLICATE');
+  assert.deepEqual(visible.warnings[0].from,task);
+  const hidden=ready(inspect({backend:false}));
+  assert.deepEqual(hidden.warnings,[]);
+  assert.doesNotMatch(JSON.stringify(hidden),/backend/);
+});
+
+test('C20. observe сверяет право после ожидания до следующего клиента и выдачи данных',async t=>{
+  const root=temp(t),calls=[];
+  let revoked=false;
+  const snapshot=()=>({projects:projects.map(({id})=>({id,source:id,target:'main'})),
+    access:{backend:!revoked},bindings:projects.map(({id})=>({project:id,root,source:id}))});
+  const clients=Object.fromEntries(projects.map(({id})=>[id,{observe:async()=>{
+    calls.push(id);
+    revoked=true;
+    return {source:id,target:'main',revision:'a',next:'b'};
+  },update:()=>calls.push('write')}]));
+  const api=createPlanStageCore({root,workspace:snapshot,workspaceClients:clients});
+  const view=await api.tools({tool:'workspace',mode:'inspect'});
+  assert.deepEqual(calls,['product']);
+  assert.doesNotMatch(JSON.stringify(view),/backend/);
+  assert.deepEqual(readdirSync(root),[]);
+});
+
+test('C20. CLI с подключённым источником показывает тот же обзор, что и API',async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const root=temp(t);
+  const component={project:'product',plan:'A',kind:'contract',id:'api',inputs:[],target:'main',contract:'v1'};
+  const snapshot={projects,scenarios:[{id:'CHECK',participants:[{...component,condition:'published'}]}]};
+  const api=createPlanStageCore({root,workspace:()=>snapshot});
+  const cli=new URL('../../dist/cli/core.mjs',import.meta.url);
+  for(const [expected,evidence] of [[2,[]],[0,[{...component,revision:'r',generation:1,published:true,verified:true,
+    compatible:true,source:'ci',proof:'job'}]]]) {
+    snapshot.evidence=evidence;
+    const run=spawnSync(process.execPath,['--input-type=module','-e',
+      'import {runCore} from '+JSON.stringify(cli.href)+'; await runCore(process.cwd(),["workspace","inspect"],true,{workspace:()=>('+
+      JSON.stringify(snapshot)+')});'],{cwd:root,input:'{}',encoding:'utf8'});
+    assert.equal(run.status,expected,run.stderr);
+    const view=await api.tools({tool:'workspace',mode:'inspect'});
+    assert.equal(view.scenarios[0].status,expected?'UNKNOWN':'READY');
+    assert.deepEqual(JSON.parse(run.stdout),view);
+  }
+  assert.deepEqual(readdirSync(root),[]);
+});
+
+test('C20. Смена настроек проекта во время чтения закрывает просмотр',async t=>{
+  const root=temp(t);
+  const api=createPlanStageCore({root,workspace:()=>{
+    mkdirSync(join(root,'.planstage'),{recursive:true});
+    writeFileSync(join(root,'.planstage/core.yaml'),'version: 3\nproject: changed\n');
+    return {projects:[{id:'secret'}]};
+  }});
+  const view=await api.tools({tool:'workspace',mode:'inspect'});
+  assert.notEqual(view.status,'READY');
+  assert.doesNotMatch(JSON.stringify(view),/secret/);
+});
+
+test('C20. observe использует время от клиента, смена времени чтения не меняет снимок',async t=>{
+  const root=temp(t),observedAt='2026-12-10T00:00:00Z';
+  let reads=0;
+  const calls=[];
+  const api=createPlanStageCore({root,workspace:()=>({now:new Date(++reads*1000).toISOString(),
+    projects:[{id:'sdk',source:'git',target:'main'}],bindings:[{project:'sdk',root,source:'git'}]}),
+    workspaceClients:{sdk:{
+      observe:()=>{calls.push('observe');return {source:'git',target:'main',observedAt,revision:'r1',next:'r2',fastForward:true};},
+      update:()=>calls.push('write')}}});
+  const result=ready(await api.tools({tool:'workspace',mode:'inspect'}));
+  assert.deepEqual(result.projects[0],{id:'sdk',status:'READY',update:'behind',freshness:{source:'git',observedAt,known:true}});
+  assert.deepEqual(calls,['observe']);
+  assert.deepEqual(readdirSync(root),[]);
+});
+
+test('C20. Управляемый просмотр не возвращает подтверждение после отзыва доступа в observe',async t=>{
+  const root=temp(t);
+  let read=true;
+  const api=createPlanStageCore({root,workspace:()=>({mode:'managed',projects:[{id:'secret',source:'git',access:{read}}],
+    bindings:[{project:'secret',source:'git',root}]}),workspaceClients:{secret:{
+      observe:()=>{read=false;return {target:'main',source:'git',revision:'a',next:'b',clean:true,fastForward:true};},
+      lookup:()=>({status:'absent'}),update:()=>assert.fail()}}});
+  const result=await api.tools({tool:'workspace',mode:'preview',steps:[{id:'pull',project:'secret',target:'main',expected:'a',revision:'b'}]});
+  assert.notEqual(result.status,'READY');
+  assert.equal(result.digest,undefined);
+  assert.doesNotMatch(JSON.stringify(result),/secret/);
+});
+
+function observeCopies(t,{snapshot=()=>{},inspect=()=>{},...options}) {
+  const calls=[];
+  const bindings=projects.map(({id})=>({project:id,root:temp(t),source:id}));
+  const state={projects:projects.map(({id})=>({id,source:id,target:'main'})),bindings};
+  const workspaceClients=Object.fromEntries(projects.map(({id})=>[id,{observe:async()=>{
+    calls.push(id);
+    inspect(id,bindings);
+    return {source:id,target:'main',revision:'a',next:'a'};
+  },update:()=>calls.push('write')}]));
+  const api=createPlanStageCore({root:temp(t),workspaceClients,...options,workspace:async()=>{
+    snapshot(calls.at(-1));
+    return state;
+  }});
+  return {calls,state,read:()=>api.tools({tool:'workspace',mode:'inspect'})};
+}
+
+for(const after of ['product','backend']) for(const revoke of ['read','identity'])
+  test('C20 R1.1. Отзыв '+revoke+' при сверке снимка после '+after,async t=>{
+    let revoked=false;
+    const {calls,read}=observeCopies(t,{
+      snapshot:last=>{if(last===after) revoked=true;},
+      identify:()=>({id:revoked&&revoke==='identity'?'bob':'alice'}),
+      observe:()=>({permissions:{read:!(revoked&&revoke==='read')}})
+    });
+    const view=await read();
+    assert.deepEqual(calls,after==='product'?['product']:['product','backend']);
+    assert.equal(view.status,'BLOCKED');
+    assert.doesNotMatch(JSON.stringify(view),/backend|product/);
+  });
+
+for(const [during,replace] of [['backend',0],['product',1],['snapshot',0],[null,null]])
+  test('C20 R1.2. Согласованность привязок при наблюдении '+(during??'без подмены'),async t=>{
+    const change=()=>{
+      const root=state.bindings[replace].root;
+      renameSync(root,join(temp(t),'old'));
+      mkdirSync(root);
+    };
+    const {calls,read,state}=observeCopies(t,{
+      inspect:id=>{if(id===during) change();},
+      snapshot:last=>{if(during==='snapshot'&&last==='backend') change();}
+    });
+    const before=ready(corePlanning.evaluateWorkspace(state));
+    const view=await read();
+    assert.deepEqual(calls,during==='product'?['product']:['product','backend']);
+    if(during) {
+      assert.equal(view.status,'UNKNOWN');
+      assert.equal(view.projects,undefined);
+    } else {
+      assert.deepEqual(ready(view).revisions,before.revisions);
+      assert.deepEqual(view.projects.map(p=>p.update),['current','current']);
+      for(const binding of state.bindings) assert.deepEqual(readdirSync(binding.root),[]);
+    }
+  });

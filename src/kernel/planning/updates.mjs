@@ -37,6 +37,7 @@ export function createWorkspaceUpdates({root,project,bindings,clients,authorize,
       const rows=structuredClone(participants);
       for(const step of steps) {
         const observed=await observe(step);
+        if(authorize&&await authorize(structuredClone(request))!==true) return denied();
         if(!observed) return unknown();
         rows.find(p=>p.id===step.project).observation=observed.observation;
       }
@@ -60,6 +61,8 @@ export function createWorkspaceUpdates({root,project,bindings,clients,authorize,
               bindings,mode:'managed',operationId,steps:[step],expected:revisions});
             if(allowed.status!=='READY') return unknown();
             if(await authorize?.(structuredClone(request))!==true) return unknown();
+            const current=base();
+            if(identity!==rootIdentity(root)||current.status!=='READY'||!same(current.revisions,revisions)) return unknown();
             outcome=await client.update(params);
           }
           if(outcome?.status!=='applied'||outcome.operationId!==child||outcome.revision!==step.revision) return unknown();
@@ -70,7 +73,7 @@ export function createWorkspaceUpdates({root,project,bindings,clients,authorize,
       }
       return decision([],{completed});
     };
-    if(!preview && await authorize?.(structuredClone(request))!==true) return denied();
+    if((!preview||authorize) && await authorize?.(structuredClone(request))!==true) return denied();
     const check=async()=>await authorize?.(structuredClone(request))===true?decision():denied();
     if(resumeOnly) {
       const current=await recover(root,{project,operationId,actor,original:request},undefined,check);
@@ -95,19 +98,20 @@ export function createWorkspaceUpdates({root,project,bindings,clients,authorize,
 
 // Конфигурацию, источники, копии и клиентов выбирает интегратор.
 // Публичный запрос перечисляет только желаемые шаги и подтверждение.
-export async function workspaceTool({root,project,options,actor,mode,input,authorize}) {
+export async function workspaceTool({root,project,options,actor,mode,input,authorize,validate}) {
   if(!['inspect','preview','apply','recover'].includes(mode)) return denied();
   const permitted=async()=>{
     const result=await authorize();
-    return result===true||result?.status==='READY';
+    return (result===true||result?.status==='READY')&&validate();
   };
   if(!await permitted()) return denied();
   const snapshot=async()=>{
-    let data;
-    try {data=await options.workspace?.(structuredClone({project,actor}));}
-    catch {return null;}
-    if(!data||data.status&&data.status!=='READY'||!Array.isArray(data.projects)) return null;
-    return data;
+    try {
+      const data=await options.workspace?.(structuredClone({project,actor}));
+      if(!data||data.status&&data.status!=='READY'||!Array.isArray(data.projects)) return null;
+      const {now,...state}=data;
+      return structuredClone(state);
+    } catch {return null;}
   };
   const current=await snapshot();
   if(!current) return unknown();
@@ -116,23 +120,32 @@ export async function workspaceTool({root,project,options,actor,mode,input,autho
   const update=current.mode??'observe';
   if(mode==='inspect') {
     const rows=structuredClone(projects);
+    if(!await permitted()) return denied();
+    // Строка пути не фиксирует копию. Сохраняем привязки всех видимых
+    // участников до первого обращения к клиенту, включая следующие цели.
+    const revisions=()=>evaluateWorkspace({projects,bindings,expected:current.expected}).revisions;
+    const initial=revisions();
     if(update!=='manual') for(const row of rows) {
       const client=own(clients,row.id);
-      if(!client?.observe) continue;
-      const check=evaluateWorkspace({projects:[{...row,local:true}],bindings});
+      if(!client?.observe||!own(initial,row.id)) continue;
       const binding=bindings.find(b=>b.project===row.id&&(!row.copy||row.copy===b.copy));
-      if(check.status!=='READY'||!binding) continue;
+      if(!binding) continue;
       try {
         const observed=await client.observe({project:row.id,source:row.source,root:binding.root,scope:row.scope,actor,target:row.target});
-        const fresh=evaluateWorkspace({projects:[{...row,local:true}],bindings,expected:check.revisions});
-        if(fresh.status!=='READY'||observed?.source!==row.source||observed?.target!==row.target||
+        if(observed?.source!==row.source||observed?.target!==row.target||
            observed?.status&&observed.status!=='READY'||!filled(observed.revision)||!filled(observed.next)) throw Error('WORKSPACE_UNKNOWN');
-        row.observation={state:observed.revision===observed.next?'current':observed.fastForward===true?'behind':'diverged'};
+        row.observation={source:observed.source,observedAt:observed.observedAt,
+          state:observed.revision===observed.next?'current':observed.fastForward===true?'behind':'diverged'};
       } catch {row.observation={state:'unknown'};}
+      // Следующий клиент и выдача данных требуют прежних прав и редакций.
+      if(!await permitted()) return denied();
+      const latest=await snapshot();
+      if(!await permitted()) return denied();
+      if(!same(latest,current)||!same(initial,revisions())) return unknown();
     }
-    if(!await permitted()) return denied();
     const observedProjects=current.projects.map(p=>rows.find(r=>r.id===p.id)??p);
-    return evaluateWorkspace({...current,projects:observedProjects,mode:update==='manual'?'manual':'observe',steps:[]});
+    return evaluateWorkspace({...current,subject:undefined,now:new Date().toISOString(),projects:observedProjects,
+      mode:update==='manual'?'manual':'observe',steps:[]});
   }
   if(update!=='managed'||!Array.isArray(input.steps)||!input.steps.length||
       mode!=='preview'&&(!filled(input.operationId)||!filled(input.digest))) return denied();

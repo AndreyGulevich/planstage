@@ -1,5 +1,41 @@
 # Границы проверки PlanStage Core 0.16.0-alpha.2
 
+<a id="conformance-cases"></a>
+
+## После C01–C21 и сквозного ревью
+
+16 декабря 2026 года. Проверен [локальный архив](core-qualification.ru.md#conformance) с SHA-256 `0cbf4638e98dacff5cf0301204440c0192b25d41a8c02228138576ab0c69a5d6`. Для всех строк версия API, CLI и UI PlanStage — `0.16.0-alpha.2`, модель 5, конфигурация 3, ответ 1. Среда проверки — macOS 15.8.2 arm64, Node.js 26.13.1, npm 11.20.0, Git 2.46.1. В столбце policy указаны режимы из тестовых данных. У них нет отдельного номера выпуска. Ранее проверенный [архив после B01–B08](#q14-cases) и его результаты сохранены ниже.
+
+Для каждого из [15 критериев](superpowers/specs/2026-12-15-planstage-core/migration.md#qualification) выбран наблюдаемый пример. Поля соответствуют [CaseResult](../tests/qualification/run.mjs). Вход и граница обобщения указаны рядом. Для составного случая READY означает совпадение проверяемых исходов, в том числе контрольных отказов. В effects учитываются только названные изменения, без подготовки и очистки. Для всех приведённых случаев manualShaEdits=0 и limitations=[]. Ручной перенос SHA не требовался. В CLI это проверяет счётчик. Для остальных строк таблица составлена по утверждениям тестов и результатам имитаторов.
+
+| scenario | environment | client | policy | actorRole | expected | actual | reasons | effects | Вход, свидетельство и ограничение |
+|---|---|---|---|---|---|---|---|---:|---|
+| 01.start-to-receipt | local | CLI | default | author | READY | READY | [] | 6 | [Два этапа без Git](../tests/bench/core-qualification.mjs), преждевременные begin и complete отклонены. CHECK проверены отдельно |
+| 01.start-to-receipt | local | CLI | single-owner | owner | READY | READY | [] | 6 | Те же переходы в локальном Git, внешнего реестра нет |
+| 02.inheritance | local | API | schemas | author | READY | READY | [] | 0 | [Наследование](../tests/e2e/core-planning-authoring.test.mjs) обязательных разделов четырёх схем и пяти типов. Другие шаблоны требуют сверки |
+| 03.valid | local | OpenSpec-2.4.1 | strict | editor | READY | READY | [] | 1 | [Архивация 30 → 60](../tests/e2e/core-planning-openspec.test.mjs). Изменение имени и удаление сценария исключают запись. Удалённый клиент имитирован |
+| 04.sync-after-quorum | simulation | API | combined | reviewer | READY | READY | [] | 1 | [Синхронизация требования](../tests/e2e/core-planning-sync.test.mjs) после второго голоса. Наблюдатель подставной |
+| 05.slot | simulation | registry-v1 | registry-2-clients | assignee | READY | READY | [] | 1 | [Два процесса и последний слот](../tests/qualification/services.mjs). Открыта гонка на общем сервере |
+| 06.source-ci | simulation | gitlab | plan | owner | BLOCKED | BLOCKED | [JOB_REQUIRED] | 0 | [Успех CI для входной редакции](../tests/qualification/delivery.mjs) не подтверждает результат слияния. Реальный GitLab не подключался |
+| 06.source-ci | simulation | github | plan | owner | BLOCKED | BLOCKED | [JOB_REQUIRED] | 0 | Та же проверка на имитаторе GitHub |
+| 07.explain | local | API | focused | author | READY | READY | [] | 0 | [Объяснение отбора A](../tests/e2e/core-app.test.mjs) без запуска проверки и обработчика. Доверенный CI не подключался |
+| 08.archive-restore-reopen | local | API | default | author | READY | READY | [] | 3 | [Архив, возврат, новое поколение](../tests/e2e/core-app.test.mjs). Сохранён первый протокол, независимое хранение не проверено |
+| 09.closure | simulation | receipt-v1 | storage-1-clients | reviewer | READY | READY | [] | 3 | [Протокол и две версии](../tests/qualification/services.mjs) на имитаторе |
+| 10.ST-01 | simulation | desktop | single-owner | other | BLOCKED | BLOCKED | [NOT_OWNER] | 0 | [Чужая задача](../tests/bench/core-desktop.mjs), отправок нет |
+| 10.ST-01 | simulation | desktop | single-owner | owner | READY | READY | [] | 1 | Владелец без claim, запись в локальную очередь. Настоящий Desktop не запускался |
+| 11.create-replay | local | API | default | author | READY | READY | [] | 1 | Создание clock и точный повтор в новом экземпляре API. Один вызов afterCreate. Межсерверная однократность не проверялась |
+| 11.create-conflict | local | API | default | author | BLOCKED | BLOCKED | [OPERATION_CONFLICT] | 0 | Смена цели clock с тем же ID операции, неизменные байты, второго вызова нет. Также [проверены исполнитель и действие](../tests/e2e/core-storage.test.mjs) |
+| 12.separate | simulation | workspace-v1 | workspaceClients-1-clients | coordinator | READY | READY | [] | 4 | [Четыре репозитория](../tests/qualification/services.mjs), отдельные серверы не проверены |
+| 13.registration | local | API | extensions | integrator | READY | READY | [] | 0 | [Регистрация и типы](../tests/e2e/core-installed.test.mjs). Проверены встроенные примеры, сторонним модулям нужна собственная проверка |
+| 14.apply-rollback | simulation | migration | single-owner | owner | READY | READY | [] | 4 | [Две независимые копии](../tests/e2e/core-legacy.test.mjs), два переноса и два возврата с клиентом 0.15.0. Адаптер Vinteo не проверялся |
+| 15.package | local | npm-11.20.0 | files | maintainer | READY | READY | [] | 0 | [Сверка архива и описи](core-qualification.ru.md#conformance), чтение 464 файлов. Windows остаётся открытой |
+
+В симуляции поставки [проверены](../tests/e2e/core-decision-app.test.mjs) по 23 сценария GitLab и GitHub с нулём ложных допусков и отказов, в том числе совпадение функции и CLI стенда. [Проверка служб](../tests/e2e/core-legacy.test.mjs) включает 12 сценариев с 56 эффектами по [прежней разбивке](#q14-services), включая один эффект после потери ответа в реестре. Между последней локальной проверкой и действием во внешней системе остаётся возможность изменения прав или данных. Гарантия условной записи зависит от внешнего клиента.
+
+**Все [десять строк внешних испытаний](#q14-open) остаются открытыми и для нового SHA-256.** Для них сохранены scenario, client, policy, actorRole и limitations. Применительно к новому архиву каждый результат имеет `environment=not-run`, `expected=READY`, `actual=UNKNOWN`, `reasons=[NOT_RUN]`, `effects=0`, `manualShaEdits=0`. Включены удалённый источник требований, общий реестр, GitLab, GitHub, независимое хранилище, обнаружение и исполнение у семи клиентов, отправка в Desktop, несколько Git-серверов, Vinteo и Windows. В [пробе Desktop](../tests/bench/core-desktop.mjs) 14 проверок семи клиентов и отправка в настоящий Desktop отмечены UNKNOWN без запуска.
+
+## Предыдущая проверка после B01–B08
+
 16 декабря 2026 года. **Квалифицирован только указанный локальный объём.** Реальные сервисы, реальная отправка агенту и Windows в этот прогон не входят. [Состав пакета, способ установки и регрессии B01–B08](core-qualification.ru.md#q14) приведены отдельно. [Повтор после итогового ревью](core-qualification.ru.md#q14-review) охватывает условия приёмки, кворум, обработку прав, цели расширений и сверку внешнего ревью.
 
 <a id="q14-cases"></a>

@@ -149,6 +149,21 @@ function graph(api,{bindings,participants}) {
   const dependencies=[null,0,1,1];
   const evidence=refs.map((ref,i)=>({...ref,generation:1,revision:'v1',published:true,verified:true,
     target:'main',source:'ci',proof:ref.project,inputs:i?[{...refs[dependencies[i]],revision:'v1'}]:[]}));
+  const participantsForCheck=refs.map((ref,i)=>({...ref,target:'main',condition:'published',contract:'v1',
+    inputs:i?[refs[dependencies[i]]]:[]}));
+  const checked=evidence.map(row=>({...row,accepted:true,compatible:true,contract:'v1',
+    inputs:row.inputs.map(input=>({...input,generation:1,target:'main',contract:'v1'}))}));
+  const check=(evidence,access)=>api.corePlanning.evaluateWorkspace({projects:participants,bindings,
+    plans:[{project:'backend',id:'P',status:'active',generation:1}],
+    scenarios:[{id:'CHECK',participants:participantsForCheck}],evidence,access});
+  const overview=expect(check(checked));
+  assert.equal(overview.total,4);
+  assert.equal(overview.scenarios?.[0].basis.length,4);
+  assert.equal(overview.acceptance.accepted,true);
+  assert.equal(expect(check(checked,{backend:false}),'UNKNOWN').total,4);
+  expect(check(checked.map(row=>row.project==='desktop'?{...row,inputs:[]}:row)),'BLOCKED');
+  expect(check(checked.map(row=>row.project==='backend'?{...row,revoked:true}:row)),'BLOCKED');
+  expect(check(checked.filter(row=>row.project!=='frontend')),'UNKNOWN');
   const links=refs.map((to,i)=>({from:subject,to,inputs:evidence[i].inputs,type:'consumes',target:'main',current:true}));
   const edges=refs.slice(1).map((from,i)=>({from,to:refs[dependencies[i+1]],type:'consumes',target:'main',current:true}));
   const evaluate=rows=>api.corePlanning.evaluateWorkspace({projects:[{id:'product'},...participants],
@@ -170,7 +185,7 @@ function graph(api,{bindings,participants}) {
   assert.equal(previous.basis.length,4);
   expect(evaluate([...evidence,{...current,current:undefined,revoked:false}]),'UNKNOWN','DEPENDENCY_AMBIGUOUS');
   expect(evaluate(evidence.map(e=>e.project==='desktop'?{...e,inputs:[]}:e)),'BLOCKED','DEPENDENCY_MISMATCH');
-  return {basis:accepted.basis,reasons:rejected.reasons};
+  return {basis:accepted.basis,reasons:rejected.reasons,scenarios:overview.scenarios};
 }
 
 async function workspace({api,adapter,report,fault}) {

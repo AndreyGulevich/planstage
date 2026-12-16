@@ -140,6 +140,17 @@ export function rebase(text,from,to,origins,entries,anchors,reading=false) {
   });
 }
 
+// Меняем адреса только при точном совпадении с файлом в том же переносе.
+export function relocateLinks(body,path,moves,used) {
+  return scan(body,href=>{
+    const {target,suffix}=resolve(path,href);
+    if(!moves.has(target)) return href;
+    used?.add(target);
+    const relative=posix.relative(posix.dirname(path),moves.get(target));
+    return relative.split("/").map(encodeURIComponent).join("/")+suffix;
+  });
+}
+
 export function previewLayout(plan,source,target,root) {
   const moves=[],links=[],anchors=[],assets=[],conflicts=[];
   const old=source?.files??{};

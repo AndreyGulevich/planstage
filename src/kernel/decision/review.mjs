@@ -84,6 +84,7 @@ function verifyRecord(record, rule, input, out, subject) {
   }
   out.need(record.authorized, 'APPROVAL_AUTHORITY', 'Не подтверждены полномочия проверяющего', subject)
   out.need(record.decision === 'approved', 'APPROVAL_REJECTED', 'Предмет не согласован', subject)
+  if (record.decision === 'rejected') (out.used.rejectionTimes ??= []).push(record.at)
   if (!text(record.id)) out.unknown('APPROVER', 'Не установлен проверяющий', subject)
   if (record.remarks?.some(item => item.required && !item.resolved)) out.block('OPEN_REMARK', 'Не снято обязательное замечание', subject)
   if (rule.independent) {
@@ -99,16 +100,23 @@ function verifyRecord(record, rule, input, out, subject) {
     out.need(record[field], 'MERGE_REQUIRED', 'Нужно подтверждение слияния точной редакции в выбранную базу', subject)
   }
   if (record.source === 'agent') out.need(record.reportVerified, 'AGENT_REPORT', 'Нет проверенного отчёта агента', subject)
-  if (rule.after) {
-    const prior = facts.reviews?.find(r => r.id === rule.after && validApprovalFields(r) && sameSubject(r, rule, input.plan) && r.decision === 'approved' && !r.revoked &&
-      r.authorized === true && !r.superseded && !r.stale && !r.unavailable && out.matchesPolicy(r.policyDigest) &&
-      (r.generation == null || r.generation === input.plan.generation) &&
-      (!byResult(r.type) || matchesResult(input, rule, r)) &&
-      r.revision === (own(facts.subjectRevisions, subject) ?? out.revision))
-    out.need(validTime(prior?.at) && validTime(record.at) ? Date.parse(prior.at) < Date.parse(record.at) : undefined,
-      'REVIEW_ORDER', 'Не подтверждён порядок согласования', subject)
-  }
   return true
+}
+
+// Предшествующее решение подтверждает порядок, но не входит в кворум.
+function predecessor(input, rule, record, out, subject) {
+  const priorRule = { subject: rule.subject }
+  const eligible = (input.facts.reviews ?? []).filter(r => {
+    if (r.id !== rule.after || r.superseded || !sources.includes(r.source) ||
+        !sameSubject(r, rule, input.plan) || !validTime(r.at) || !validTime(record.at) ||
+        Date.parse(r.at) >= Date.parse(record.at)) return false
+    const probe = outcome(input)
+    return verifyRecord(r, priorRule, input, probe, subject) && !probe.reasons.length
+  })
+  const prior = eligible.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) ||
+    digest(publicApproval(a)).localeCompare(digest(publicApproval(b))))[0]
+  if (!prior) out.unknown('REVIEW_ORDER', 'Не подтверждён порядок согласования', subject)
+  return prior
 }
 
 /** @param {{mode?:string,approvals?:object[]}} [rule] */
@@ -138,14 +146,18 @@ export function quorum(input, out, rule, records) {
         record.superseded || (rule.type && record.type !== rule.type)) continue
     if (record.unavailable) unavailable = true
     if (!verifyRecord(record, rule, input, out, target)) continue
+    const prior = rule.after && predecessor(input, rule, record, out, target)
     // Порядок ответа источника не должен выбирать ни псевдоним, ни состав кворума.
     const person = record.principal ?? record.id
     const key = JSON.stringify([person, record.id, record.source, record.operationId, digest(publicApproval(record))])
-    if (!people.has(person) || key < people.get(person).key) people.set(person, { key, record })
+    if (!people.has(person) || key < people.get(person).key) people.set(person, { key, record, prior })
   }
   if (people.size >= minimum) {
     const ordered = [...people.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
-    out.used.approvals.push(...ordered.slice(0, minimum).map(item => item.record))
+    for (const { record, prior } of ordered.slice(0, minimum)) {
+      out.used.approvals.push(record)
+      if (prior) (out.used.reviewOrder ??= []).push(prior)
+    }
   }
   if (people.size < minimum && !unavailable) out.block('QUORUM_MISSING', 'Недостаточно разных проверяющих', target)
 }
@@ -290,9 +302,9 @@ function checkGroups(input, out, { groups, reasons, matches }) {
       const probe = outcome(input)
       quorum(input, probe, rule, facts.reviews)
       const relevant = !matches || matches(rule)
-      if (!probe.reasons.length) (relevant ? successes : other).push(probe.used.approvals)
+      if (!probe.reasons.length) (relevant ? successes : other).push(probe.used)
       else {
-        const failed = probe.finish()
+        const failed = probe.finish({ rejectionTimes: probe.used.rejectionTimes })
         failures.push(failed)
         if (relevant) scoped.push(failed)
       }
@@ -305,8 +317,14 @@ function checkGroups(input, out, { groups, reasons, matches }) {
     successes.push(...other)
     if (successes.length < group.minimum) {
       const unknown = failures.filter(r => r.status === 'UNKNOWN')
-      for (const result of successes.length + unknown.length >= group.minimum ? unknown : failures) out.merge(result)
-    } else out.used.approvals.push(...successes.slice(0, group.minimum).flat())
+      for (const result of successes.length + unknown.length >= group.minimum ? unknown : failures) {
+        out.merge(result)
+        if (result.rejectionTimes) (out.used.rejectionTimes ??= []).push(...result.rejectionTimes)
+      }
+    } else for (const used of successes.slice(0, group.minimum)) {
+      out.used.approvals.push(...used.approvals)
+      if (used.reviewOrder) (out.used.reviewOrder ??= []).push(...used.reviewOrder)
+    }
   }
 }
 

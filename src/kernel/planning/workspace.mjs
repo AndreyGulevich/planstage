@@ -1,9 +1,11 @@
+import {fresh,validTime} from '../decision/common.mjs';
 import {verifyClosure} from '../decision/acceptance.mjs';
 import {resolveAcceptanceSubject,withAncestors} from '../decision/obligations.mjs';
 import {realpathSync} from 'node:fs';
 import {stat,safe} from '../../config/roots.mjs';
 import {cycles,decision,filled,hash,own,reason,same} from './common.mjs';
 
+const restrictedInputs=Symbol('restrictedInputs');
 const key=ref=>JSON.stringify([ref.project,ref.plan,ref.kind,ref.id]);
 const valid=ref=>ref && [ref.project,ref.plan,ref.id].every(filled) &&
   ['plan','task','stage','requirement','contract'].includes(ref.kind);
@@ -120,13 +122,13 @@ function selectRevision(edge,records) {
   return {record:items.find(e=>e.revision===revision)};
 }
 
-function resolveLink(edge,projects,evidence,policy,now) {
+function resolveLink(edge,projects,evidence,policy,now,consumers=[]) {
   const subject=edge.to;
   const issue=(code,unknown=false)=>reason(code,'Не подтверждено условие зависимости.',{subject,unknown});
   const reject=(code,unknown=false)=>({errors:[issue(code,unknown)]});
   const owner=projects.get(subject.project),consumer=projects.get(edge.from.project);
   if(!owner || !consumer || owner.available===false || owner.access===false) return reject('DEPENDENCY_UNKNOWN',true);
-  const scopes=[policy,owner.policy,consumer.policy,edge.policy];
+  const scopes=[policy,owner.policy,consumer.policy,edge.policy,...consumers];
   const independent=scopes.some(s=>s?.independentClosure===true||s?.acceptance?.independentClosure===true);
   const condition=edge.condition??(edge.type==='consumes'?'published':null);
   if(!['closed','published','accepted','implemented','delivered','verified'].includes(condition)) return reject('WORKSPACE_CONDITION');
@@ -143,6 +145,8 @@ function resolveLink(edge,projects,evidence,policy,now) {
     errors.push(issue('DEPENDENCY_REVOKED'));
   if(facts.some(e=>!matchesLink(edge,e))) errors.push(issue('DEPENDENCY_MISMATCH'));
   if(facts.some(e=>!filled(e.source)||!filled(e.proof)||e.verified!==true||e[condition]!==true ||
+    e.authorized===false||e.replaced||e.expiresAt!=null&&!fresh(e,now)||
+    e.observedAt!=null&&(!validTime(e.observedAt)||Date.parse(e.observedAt)>Date.parse(now))||
     scopes.some(s=>s?.allowedSources && !s.allowedSources.includes(e.source))))
     errors.push(issue('DEPENDENCY_UNVERIFIED'));
   const closureConflict=closure && facts.some(e=>e.closed!==result.closed || !same(e.closure,result.closure));
@@ -159,12 +163,119 @@ function resolveLink(edge,projects,evidence,policy,now) {
       if(verified.status!=='READY') errors.push(issue('CLOSURE_REQUIRED',verified.status==='UNKNOWN'));
     }
   }
-  if(facts.some(e=>e.available===false||e.stale===true||e.trustAvailable===false))
+  if(facts.some(e=>e.available===false||e.unavailable===true||e.stale===true||e.trustAvailable===false))
     errors.push(issue('DEPENDENCY_UNKNOWN',true));
-  if(errors.length) return {errors};
+  if(errors.length) return {errors,facts};
   const {project,plan,kind,id}=subject;
-  return {basis:{project,plan,kind,id,condition,generation:result.generation,revision:result.revision,
+  return {facts,basis:{project,plan,kind,id,condition,generation:result.generation,revision:result.revision,
     source:result.source,proof:result.proof,...(closure?{receipt:result.closure.checksum}:{})}};
+}
+
+const reference=({project,plan,kind,id})=>({project,plan,kind,id});
+const version=({target,contract,generation,revision,...ref})=>({...reference(ref),target,contract,generation,revision});
+
+function participantResult(entry,scopes,{registered,evidence,policy,now}) {
+  const subject=reference(entry);
+  const {inputs:_,...constraints}=entry;
+  const edge={...constraints,type:'depends-on',from:subject,to:subject};
+  const policies=[policy,registered.get(entry.project)?.policy,entry.policy,...scopes];
+  const result=resolveLink(edge,registered,evidence,policy,now,scopes);
+  const {facts,errors=[]}=result;
+  if(policies.some(s=>s?.allowedTargets&&!s.allowedTargets.includes(entry.target)))
+    errors.push(reason('DEPENDENCY_MISMATCH','Цель не разрешена политикой.',{subject}));
+  if(!facts) return {errors};
+
+  // Даже при недоступности источника проверяем известные запреты выбранной
+  // редакции. Скрытый набор входов нельзя сравнивать как полный.
+  const first=facts[0];
+  const pins=row=>Array.isArray(row.inputs)&&row.inputs.every(valid)?row.inputs.map(version):null;
+  const visible=facts.filter(row=>!row[restrictedInputs]);
+  const checked=visible.length?pins(visible[0]):[];
+  if(!checked || visible.some(row=>!same(pins(row),checked))||
+    facts.some(row=>row.accepted!==first.accepted))
+    errors.push(reason('DEPENDENCY_UNVERIFIED','Проверьте входы и срок подтверждения.',{subject}));
+  if(facts.some(row=>typeof row.compatible!=='boolean'))
+    errors.push(reason('DEPENDENCY_UNKNOWN','Не подтверждена совместимость.',{subject,unknown:true}));
+  if(errors.length) return {errors};
+  const observedAt=facts.map(r=>r.observedAt).filter(validTime).sort((a,b)=>Date.parse(b)-Date.parse(a)||a.localeCompare(b))[0];
+  return {basis:{...result.basis,target:first.target,contract:first.contract,inputs:checked,
+    observedAt:observedAt??null,accepted:first.accepted===true}};
+}
+
+// Сценарий задаёт требуемые результаты и точный состав входов каждого.
+// Версии входов берём из подтверждений поставщиков в этом же снимке.
+function scenarioDecision(scenario,snapshot) {
+  const {registered,projects}=snapshot;
+  const {id,participants,unavailable}=scenario;
+  const errors=[],selected=new Map(),graph=new Map(),basis=[];
+  const invalid=()=>errors.push(reason('WORKSPACE_SCENARIO','Проверьте состав сквозного сценария.'));
+  const unknown=()=>errors.push(reason('DEPENDENCY_UNKNOWN','Недоступно обязательное условие.',{unknown:true}));
+  if(unavailable) unknown();
+  if(!filled(id)||!participants.length&&!unavailable) invalid();
+  const consumers=new Map();
+  for(const item of participants) {
+    if(!Array.isArray(item?.inputs)) continue;
+    for(const input of item.inputs.filter(valid)) {
+      if(!consumers.has(key(input))) consumers.set(key(input),[]);
+      consumers.get(key(input)).push(registered.get(item.project)?.policy);
+    }
+  }
+  for(const entry of participants) {
+    if(!valid(entry)||!filled(entry.target)||!filled(entry.contract)||!Array.isArray(entry.inputs)||
+      !entry.inputs.every(valid)||graph.has(key(entry))) {invalid();continue;}
+    const inputs=new Set(entry.inputs.map(key));
+    if(inputs.size!==entry.inputs.length) invalid();
+    graph.set(key(entry),inputs);
+    const project=projects.find(p=>p.id===entry.project);
+    if(!project || project.status==='UNKNOWN') {unknown();continue;}
+    if(project.status!=='READY') {errors.push(reason('WORKSPACE_BINDING','Не подтверждена привязка проекта.'));continue;}
+    const scopes=[scenario.policy,...(consumers.get(key(entry))??[])];
+    const {basis:row,errors:issues}=participantResult(entry,scopes,snapshot);
+    if(issues) {errors.push(...issues);continue;}
+    selected.set(key(entry),row);
+    basis.push(row);
+  }
+  for(const entry of participants) {
+    const row=valid(entry)&&selected.get(key(entry));
+    if(!row||!Array.isArray(entry.inputs)||!entry.inputs.every(valid)) continue;
+    const actual=new Map(row.inputs.map(input=>[key(input),input]));
+    const mismatch=input=>{
+      const id=key(input),pin=actual.get(id);
+      return !pin||!graph.has(id)||['target','contract','generation','revision'].some(field=>input[field]!=null&&pin[field]!==input[field])||
+        selected.has(id)&&!same(pin,version(selected.get(id)));
+    };
+    if(row.inputs.length!==entry.inputs.length||entry.inputs.some(mismatch))
+      errors.push(reason('DEPENDENCY_MISMATCH','Проверены другие версии входов.',{subject:reference(row)}));
+  }
+  if(cycles(graph).length) errors.push(reason('WORKSPACE_CYCLE','Обнаружен цикл входов сценария.'));
+  return decision(errors,{id,basis,accepted:!errors.length&&basis.every(row=>row.accepted)});
+}
+
+function workspaceOverview(snapshot,errors) {
+  const {plans,edges,scenarios}=snapshot;
+  const warnings=[],conflicts=[];
+  for(const {from,to,type} of edges) {
+    if(type==='duplicates') warnings.push(reason('WORKSPACE_DUPLICATE','Возможное дублирование.',{from,to}));
+    if(type==='conflicts-with') conflicts.push({from,to});
+  }
+  const ids=new Set();
+  const results=scenarios.map(scenario=>{
+    if(ids.has(scenario.id)) errors.push(reason('WORKSPACE_SCENARIO','Повторяется ID сценария.'));
+    ids.add(scenario.id);
+    const result=scenarioDecision(scenario,snapshot);
+    errors.push(...result.reasons);
+    return result;
+  });
+  const acceptance={status:results.length||errors.length?decision(errors).status:'UNKNOWN',
+    accepted:!errors.length&&results.length>0&&results.every(row=>row.accepted)};
+  return {warnings,conflicts,acceptance,scenarios:results,
+    plans:plans.map(({project,id,generation,status})=>({project,id,generation,status:status??'unknown'}))};
+}
+
+function freshness(observation,now) {
+  const source=filled(observation?.source)?observation.source:null;
+  const observedAt=validTime(observation?.observedAt)&&Date.parse(observation.observedAt)<=Date.parse(now)?observation.observedAt:null;
+  return {source,observedAt,known:!!source&&!!observedAt};
 }
 
 // Удаляем закрытые записи до построения графа и диагностик. Для
@@ -172,7 +283,7 @@ function resolveLink(edge,projects,evidence,policy,now) {
 export function visibleWorkspace(snapshot,access={}) {
   const {projects=[],links=[],subject}=snapshot;
   const hidden=new Set(projects.filter(p=>p.access===false||p.access?.read===false||own(access,p.id)===false).map(p=>p.id));
-  const visible=ref=>!hidden.has(ref?.project);
+  const visible=ref=>!hidden.has(ref?.project)&&own(access,ref?.project)!==false;
   let unavailable=!!subject&&!visible(subject);
   const filtered=links.filter(link=>{
     const allowed=visible(link.from)&&visible(link.to)&&(link.inputs??[]).every(visible);
@@ -183,9 +294,19 @@ export function visibleWorkspace(snapshot,access={}) {
     }
     return allowed;
   });
-  return {projects:projects.filter(p=>!hidden.has(p.id)),links:filtered,
+  // Не передаём закрытые ссылки из состава CHECK и проверенных входов
+  // даже в сообщения о некорректном формате или циклах.
+  const restricted=row=>Array.isArray(row?.inputs)&&!row.inputs.every(visible);
+  const scenarios=subject?[]:(snapshot.scenarios??[]).map(row=>{
+    const all=Array.isArray(row?.participants)?row.participants:[];
+    const participants=all.filter(visible).map(p=>restricted(p)?{...p,inputs:p.inputs.filter(visible)}:p);
+    return {id:row?.id,policy:row?.policy,participants,unavailable:participants.length!==all.length||all.some(restricted)};
+  });
+  return {projects:projects.filter(p=>!hidden.has(p.id)),links:filtered,scenarios,
     plans:(snapshot.plans??[]).filter(visible),bindings:(snapshot.bindings??[]).filter(visible),
-    evidence:(snapshot.evidence??[]).filter(visible),steps:(snapshot.steps??[]).filter(visible),
+    evidence:(snapshot.evidence??[]).filter(visible).map(row=>restricted(row)?
+      {...row,available:false,inputs:row.inputs.filter(visible),[restrictedInputs]:true}:row),
+    steps:(snapshot.steps??[]).filter(visible),
     total:projects.length,unavailable:unavailable||(snapshot.steps??[]).some(s=>!visible(s))};
 }
 
@@ -193,15 +314,16 @@ export function visibleWorkspace(snapshot,access={}) {
  * @param {{status?: string, reasons?: Array<{code:string,message:string}>, projects?: Array<{id:string} & Record<string,unknown>>,
  *   bindings?: Array<{project:string,root:string} & Record<string,unknown>>,
  *   plans?: Array<Record<string,unknown>>,access?:Record<string,boolean>,
+ *   scenarios?: Array<Record<string,unknown>>,
  *   links?: Array<Record<string,unknown>>,evidence?: Array<Record<string,unknown>>,
  *   subject?: Record<string,unknown>,policy?: Record<string,unknown>,now?: string,
  *   expected?: Record<string,string>, mode?: 'observe'|'manual'|'managed',
  *   operationId?: string,steps?: Array<Record<string,unknown>>}} input
  */
 export function evaluateWorkspace(input) {
-  const {status,subject,policy={},now,expected,mode='observe',operationId}=input;
+  const {status,subject,policy={},now=new Date().toISOString(),expected,mode='observe',operationId}=input;
   if(status && status!=='READY') return decision([reason('WORKSPACE_UNKNOWN','Нет подтверждения текущего состояния.',{unknown:status!=='BLOCKED'})]);
-  const {projects,bindings,links,evidence,steps,plans,total,unavailable}=visibleWorkspace(input,input.access);
+  const {projects,bindings,links,evidence,steps,plans,total,unavailable,scenarios}=visibleWorkspace(input,input.access);
   const errors=[],basis=[],registered=new Map(),revisions=new Map(),overview=[];
   if(unavailable) errors.push(reason('DEPENDENCY_UNKNOWN','Недоступно обязательное условие.',{unknown:true}));
   const declared=projects.flatMap(p=>(p.plans??[]).map(plan=>({...plan,project:p.id})));
@@ -226,7 +348,8 @@ export function evaluateWorkspace(input) {
       } catch { status='BLOCKED'; }
     }
     if(active && status!=='READY') errors.push(reason('WORKSPACE_BINDING','Не подтверждена привязка проекта.',{id,unknown:status==='UNKNOWN'}));
-    overview.push({id,status,update:mode==='manual'?'manual':project.observation?.state??'unknown'});
+    overview.push({id,status,update:mode==='manual'?'manual':project.observation?.state??'unknown',
+      ...(!subject&&{freshness:freshness(project.observation,now)})});
   }
   for(const edge of relevant) {
     if(edge.type==='conflicts-with') errors.push(reason('WORKSPACE_CONFLICT','Противоречие между предметами.',{from:edge.from,to:edge.to}));
@@ -255,11 +378,13 @@ export function evaluateWorkspace(input) {
       managed.push({...step,operationId:child});
     }
   }
+  const summary=subject||mode==='managed'?{}:workspaceOverview({projects:overview,registered,edges,
+    plans:[...plans,...declared],scenarios,evidence,policy,now},errors);
   const inputs=Object.fromEntries(revisions);
   const selected=Object.fromEntries([...revisions].filter(([id])=>affected.has(id)));
   const fingerprint=hash({subject,policy,projects:projects.filter(p=>affected.has(p.id)),links:relevant,
-    basis,revisions:selected,steps:managed,errors});
-  return decision(errors,{basis,revisions:inputs,projects:overview,reverse,total,steps:managed,fingerprint});
+    basis,revisions:selected,steps:managed,errors,...(scenarios.length&&{scenarios:summary.scenarios})});
+  return decision(errors,{basis,revisions:inputs,projects:overview,reverse,total,steps:managed,fingerprint,...summary});
 }
 
 export function workspaceSubjects(plan,request={}) {
@@ -275,8 +400,12 @@ export function workspaceSubjects(plan,request={}) {
     if(scope.kind!=='plan') units=scope.units;
   } else if(unit!=null && action!=='complete') units=[unit];
   if(!units) {
-    for(const d of plan.requirements) if(d.required!==false) subjects.push(ref({kind:'requirement',id:d.id}));
     units=plan.units.filter(u=>!u.retired&&u.required!==false).map(u=>u.id);
+    for(const d of plan.requirements) {
+      const writing=action==='complete'&&request.syncIds?.has(d.id);
+      if(d.required!==false||writing) subjects.push(ref({kind:'requirement',id:d.id}));
+      if(writing) units.push(...resolveAcceptanceSubject(plan,{subject:{kind:'requirement',id:d.id}}).units);
+    }
   }
   const selected=withAncestors(plan,units);
   for(const item of plan.units) if(!item.retired&&selected.has(item.id)) subjects.push(ref(item));
@@ -285,7 +414,7 @@ export function workspaceSubjects(plan,request={}) {
 
 export async function attachWorkspace(ctx,options,request=ctx) {
   if(!options.workspace) return;
-  const {plan,actor,now}=ctx;
+  const {plan,actor}=ctx;
   let observed;
   try {observed=structuredClone(await options.workspace(structuredClone({plan,actor})));}
   catch {observed=decision([reason('WORKSPACE_UNKNOWN','Нет подтверждения текущего состояния.',{unknown:true})]);}
@@ -294,7 +423,13 @@ export async function attachWorkspace(ctx,options,request=ctx) {
     ctx.workspaceFor=()=>ctx.workspace;
     return;
   }
+  let now=new Date().toISOString();
   const plans=[plan,...(observed.plans??[])];
+  // При восстановлении уже записанный шаг остаётся частью исходной операции.
+  const syncIds=new Set((request.syncSteps??plan.requirements.filter(d=>{
+    const view=ctx.syncViews?.get(d.id);
+    return !view?.synchronized||view.capability?.exportOnly&&['MOVED','RENAMED'].includes(d.operation);
+  })).map(row=>row.id));
   const individual=new Map(),combined=new Map();
   const evaluate=subject=>{
     const id=key(subject);
@@ -305,7 +440,7 @@ export async function attachWorkspace(ctx,options,request=ctx) {
     const {action,unit,subject,delta}=input;
     const id=JSON.stringify([action,unit,subject?.kind,subject?.id,delta]);
     if(combined.has(id)) return combined.get(id);
-    const verdicts=workspaceSubjects(plan,input).map(evaluate);
+    const verdicts=workspaceSubjects(plan,{...input,syncIds}).map(evaluate);
     const unique=rows=>[...new Map(rows.map(row=>[hash(row),row])).values()];
     const basis=unique(verdicts.flatMap(v=>v.basis));
     const reasons=unique(verdicts.flatMap(v=>v.reasons));
@@ -314,4 +449,32 @@ export async function attachWorkspace(ctx,options,request=ctx) {
     return result;
   };
   ctx.workspace=ctx.workspaceFor(request);
+  ctx.refreshWorkspace=(time,input=request)=>{
+    if(now!==time) {
+      now=time;
+      individual.clear();
+      combined.clear();
+    }
+    return ctx.workspaceFor(input);
+  };
+  if(request.action==='archive') {
+    // Обычный допуск смотрит на поставщиков. Для архива важны также
+    // незакрытые потребители возвращаемого результата.
+    const {projects,links,plans}=visibleWorkspace(observed,observed.access);
+    const known=[...plans,...projects.flatMap(p=>(p.plans??[]).map(row=>({...row,project:p.id})))];
+    const incoming=[],visible=new Set(links);
+    for(const link of observed.links??[]) {
+      if(!['depends-on','consumes','blocks'].includes(link.type)) continue;
+      const [from,to]=link.type==='blocks'?[link.to,link.from]:[link.from,link.to];
+      if(to?.project!==plan.project||to.plan!==plan.id||from.project===plan.project&&from.plan===plan.id) continue;
+      if(!visible.has(link)||!projects.some(p=>p.id===from.project&&p.available!==false)) {
+        ctx.workspace.incomingUnavailable=true;
+        continue;
+      }
+      const rows=known.filter(row=>row.project===from.project&&row.id===from.plan);
+      const status=rows.length===1?rows[0].status:undefined;
+      incoming.push({project:from.project,plan:from.plan,status});
+    }
+    ctx.workspace.incoming=incoming;
+  }
 }

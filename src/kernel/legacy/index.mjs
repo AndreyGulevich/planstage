@@ -8,7 +8,7 @@ import { render, load } from "../document.mjs";
 import { originalConstraints } from "./parity.mjs";
 import { collect } from "./inventory.mjs";
 import { attempt, isolate, ready, requireThat } from "./decisions.mjs";
-import { backup, backupPath, locked, publish, readJournal, verifyModel, verifyPaths, workHistory } from "./journal.mjs";
+import { backup, backupPath, locked, publish, readJournal, verifyCoreInputs, verifyModel, verifyPaths, workHistory } from "./journal.mjs";
 
 export { migrationState } from "./journal.mjs";
 export { createRegistryReturn } from "./registry.mjs";
@@ -52,6 +52,7 @@ export function createMigration(options) {
       data.inventory.admissions={checks:result.checks,differences:result.differences};
       if(result.status!=="READY") data.inventory.issues.push(...result.reasons.map(r=>({...r,status:r.status??result.status})));
     }
+    if(!data.inventory.issues.length) verifyCoreInputs(root,data);
     const view = report(data);
     const work = workHistory(root);
     const digest = hash({migration:1,root,actor,work,view,outputs:data.outputs});

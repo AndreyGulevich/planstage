@@ -511,3 +511,59 @@ for(const file of ["consumer.ts","new.ts"]) test("C09. Новый потреби
   assert.equal((await applyPreview(api,close)).status,"READY");
   assert.equal(calls(),0);
 });
+
+test("C21. Исполнитель CHECK доступен только при явной регистрации и разбирает результат своего запуска",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-extension-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(join(root,"code.ts"),"one");
+  const provider={id:"test",kind:"checks",capability:"select",runners:{C:{files:["code.ts"]}}};
+  let runs=0,parses=0,old,stale=false;
+  const open=(capabilities=["select","run","parse"],runners)=>{
+    const mod={id:provider.id,kind:provider.kind,version:"1",apiVersion:1,capabilities,invoke(method,input) {
+      const ready=value=>({status:"READY",value,scopeDigest:input.scopeDigest});
+      if(method==="select") return ready({selected:["C"]});
+      if(method==="run") {
+        runs++;
+        if(!input.operationId||input.id!=="C"||!input.key) return {status:"UNKNOWN"};
+        return ready({output:"verified",operationId:input.operationId,id:input.id,key:input.key});
+      }
+      if(method==="parse") {
+        parses++;
+        if(stale) return old;
+        return old=ready({report:{passed:true,observed:input.output,...reports.unit},id:input.id,key:input.key,operationId:input.operationId});
+      }
+    }};
+    return createPlanStageCore({root,runners,extensions:createExtensions({modules:[mod],providers:[provider]})});
+  };
+  const app=open();
+  assert.equal((await applyPreview(app,{...timer,checks:[{id:"C",type:"unit"}]})).status,"READY");
+  const input={id:timer.id,action:"verify"};
+  assert.equal((await applyPreview(app,{...input,mode:"plan"})).status,"READY");
+  const {status,operationId,digest}=await app.preview(input);
+  assert.equal(runs,0);
+  assert.equal(status,"READY");
+  const request={...input,operationId,digest};
+  const result=await app.apply(request);
+  assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  assert.equal(result.outcome.results[0].report.observed,reports.unit.observed);
+  assert.equal((await open().apply(request)).status,"READY");
+  assert.deepEqual([runs,parses],[1,1]);
+  writeFileSync(join(root,"code.ts"),"two");
+  stale=true;
+  assert.equal((await applyPreview(app,input)).status,"UNKNOWN");
+  assert.deepEqual([runs,parses],[2,2]);
+  assert.throws(()=>open(undefined,{C:{}}),/RUNNER_CONFLICT/);
+  assert.throws(()=>createExtensions({modules:[{...provider,version:"1",apiVersion:1,capabilities:["run"],invoke(){runs++;}}],
+    bindings:[{id:"test",action:"verify",capability:"run"}]}),/INVALID_BINDING/);
+  assert.equal((await open(["select","run"]).preview(input)).status,"UNKNOWN");
+  assert.deepEqual([runs,parses],[2,2]);
+});
+
+test("C21.11. Параметры исполнителя и версия проверяются до регистрации запуска",()=>{
+  const mod={id:"tests",kind:"checks",apiVersion:1,version:"1",capabilities:["select","run","parse"],invoke:()=>({status:"UNKNOWN"})};
+  const register=(runner,version="1")=>createExtensions({modules:[{...mod,version}],
+    providers:[{id:"tests",kind:"checks",capability:"select",runners:{C:runner}}]});
+  assert.throws(()=>register({files:["code.ts"]},1),/INVALID_/);
+  for(const runner of [null,{files:"code.ts"},{files:["../code.ts"]},{ttl:-1},{command:"exec"},{revoked:0}])
+    assert.throws(()=>register(runner),/INVALID_PROVIDER/);
+});

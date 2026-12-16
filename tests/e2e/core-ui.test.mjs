@@ -6,9 +6,13 @@ import {join} from "node:path";
 import {startUI} from "../../dist/cli/ui.mjs";
 import {createPlanStageCore} from "../../dist/index.js";
 
-test("Изолированный UI ядра, проверка сеанса, допуск этапа и запрет подмены исполнителя",async t=>{
+for(const observedAt of [null,"2026-03-10T12:00:00Z"]) test(
+  "Изолированный UI ядра, проверка сеанса, допуск этапа и запрет подмены исполнителя · "+
+  (observedAt?"с подтверждением CHECK":"без свидетельства"),async t=>{
   const root=mkdtempSync(join(tmpdir(),"core-ui-"));
-  const app=await startUI(root,{core:{}});
+  const core=observedAt?{policy:{acceptance:{require:["checks"]}},
+    observe:()=>({checks:{status:"READY",observedAt}})}:{};
+  const app=await startUI(root,{core});
   t.after(()=>{app.close();rmSync(root,{recursive:true,force:true});});
   const {origin,hash,pathname}=new URL(app.url);
   assert.equal(pathname,"/core.html");
@@ -40,12 +44,12 @@ test("Изолированный UI ядра, проверка сеанса, д�
   const result=await invoke("read",input);
   assert.equal(result.next,null);
   assert.equal(result.eligible[0].status,"BLOCKED");
-  const sameSnapshot=data=>{
-    for(const axis of Object.values(data.axes)) {
-      assert.ok(Number.isFinite(Date.parse(axis.observedAt)));
-      delete axis.observedAt;
-    }
-    return data;
-  };
-  assert.deepEqual(sameSnapshot(result),sameSnapshot(JSON.parse(JSON.stringify(await createPlanStageCore({root}).read(input)))));
+  assert.equal(result.axes.checks.observedAt,observedAt);
+  assert.equal(result.axes.verified.observedAt,observedAt);
+  assert.equal(result.axes.verified.state,observedAt!==null);
+  for(const [name,axis] of Object.entries(result.axes)) {
+    if(name!=="checks"&&name!=="verified") assert.equal(axis.observedAt,null,name);
+  }
+  const direct=await createPlanStageCore({root,...core}).read(input);
+  assert.deepEqual(result,JSON.parse(JSON.stringify(direct)));
 });

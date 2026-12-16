@@ -1,7 +1,7 @@
 import {digest,failure} from '../hash.mjs';
 import {effectivePolicy} from '../legacy/parity.mjs';
 import {load} from '../document.mjs';
-import {context,identity,isLocalOwner,resultCurrent,settings} from '../project.mjs';
+import {context,extensionScope,identity,isLocalOwner,resultStatus,settings} from '../project.mjs';
 import {pendingOwner,prepareOwner,consumedOwner} from '../decision/authority.mjs';
 import {decide,deliveryDecision} from '../decision/index.mjs';
 import {acceptanceScope,acceptanceUnit} from '../decision/common.mjs';
@@ -9,7 +9,7 @@ import {acceptanceOutcome} from '../decision/acceptance.mjs';
 import {deltaRevision,syncWorkReady} from './preparation.mjs';
 import {applyStep,confirmed} from './requirements.mjs';
 import {decision,own,same} from './common.mjs';
-import {inspect,openspec,stageRuleName} from './sources.mjs';
+import {authorizeSourceRead,inspect,openspec,stageRuleName} from './sources.mjs';
 import {attachWorkspace,rootIdentity} from './workspace.mjs';
 
 const unknown=()=>failure('OUTCOME_UNKNOWN','UNKNOWN');
@@ -128,14 +128,39 @@ export async function prepareSync(ctx,input,options,root) {
     }
     for(const patch of patches) overlay.set(patch.path,patch.after);
     steps.push({id:delta.id,operationId:digest([input.operationId,plan.project,plan.id,delta.source,delta.id]),
-      source:digest(source),sourceRevision,patches,event:allowed.event,synchronized:view.synchronized,
-      ...(record&&{specification})});
+      source:digest(source),readScope:readScope(source),sourceRevision,patches,event:allowed.event,synchronized:view.synchronized,
+      ...(view.sourcePreview&&{preview:view.sourcePreview}),...(record&&{specification})});
   }
   const access={action:input.action,delta:input.delta,plan,policyDigest:digest(policy),workspace:ctx.workspace?.fingerprint,
+    ...(ctx.config.declarationFiles&&{declarations:digest(ctx.config.declarationFiles)}),
     config:ctx.config.raw,files:ctx.source.revisions.files,checks:ctx.checkView.digest,syncSteps:steps,root:rootIdentity(root),
     ...(ctx[pendingOwner]&&{ownerDigest:ctx[pendingOwner]})};
   const entry={project:plan.project,operationId:input.operationId,access};
   return {status:'READY',access,steps,mapping,...(steps.length&&syncExecution(root,options,actor,entry,false))};
+}
+
+function readScope({type,path,provider,version}) {
+  return digest({type,path,provider,...(provider&&{version})});
+}
+
+export async function authorizeSyncHistory(root,options,actor,entry) {
+  const {operationId,project,access:{plan,syncSteps}}=entry;
+  for(const step of syncSteps) {
+    const delta=plan.requirements.find(d=>d.id===step.id);
+    const source=own(options.sources,delta?.source);
+    if(!source || (step.readScope?readScope(source)!==step.readScope:digest(source)!==step.source))
+      return failure('SOURCE_UNAVAILABLE','UNKNOWN');
+    if(source.provider) {
+      const trust=extensionScope(settings(root,options),options.extensions,null,{providers:['requirements']});
+      if(trust.status!=='READY') return trust;
+    }
+    try {
+      await authorizeSourceRead(root,source,own(options.requirementClients,delta.source),delta,{project,actor,operationId});
+    } catch(error) {
+      return error.message==='SOURCE_ACCESS'?failure('SOURCE_ACCESS'):failure('SOURCE_UNAVAILABLE','UNKNOWN');
+    }
+  }
+  return decision();
 }
 
 // После последней проверки прав и наблюдения рабочей области до записи
@@ -156,13 +181,14 @@ function syncExecution(root,options,actor,entry,resume) {
   const {operationId,project,access}=entry;
   const {action,plan,syncSteps}=access;
   let consent=access.ownerConsent;
-  const scope={action,project,id:plan.id,operationId,delta:access.delta};
+  const scope={action,project,id:plan.id,operationId,delta:access.delta,syncSteps};
   const guard=()=>{
     if(rootIdentity(root)!==access.root) throw Error('ROOT_CHANGED');
   };
   async function checkStep(step,delta) {
     const config=settings(root,options);
-    if(config.raw!==access.config||digest(effectivePolicy(config.policy,plan))!==access.policyDigest) return failure('STALE_POLICY');
+    if(config.raw!==access.config||access.declarations&&digest(config.declarationFiles)!==access.declarations||
+        digest(effectivePolicy(config.policy,plan))!==access.policyDigest) return failure('STALE_POLICY');
     const fresh=await context(root,options,scope,actor,config);
     if(fresh.status!=='READY') return fresh;
     await attachWorkspace(fresh,options,scope);
@@ -174,6 +200,7 @@ function syncExecution(root,options,actor,entry,resume) {
       const valid=consumedOwner(consent,owner.proof,owner.id);
       if(valid.status!=='READY') return valid;
     }
+    fresh.now=new Date().toISOString();
     if(fresh.workspace && fresh.workspace.status!=='READY') return fresh.workspace;
     if(fresh.source.revisions.files!==access.files) return failure('STALE_REVISION');
     if(digest(fresh.plan)!==digest(plan)||fresh.checkView.digest!==access.checks ||
@@ -216,13 +243,21 @@ function syncExecution(root,options,actor,entry,resume) {
     }
     if(view.synchronized) return prior?.status==='absent'?unknown():decision();
     if(prior?.status==='applied'||step.synchronized||initial.syncViews.get(step.id).synchronized) return unknown();
-    if(!same(view.sourceRevision,step.sourceRevision)||!same(view.patches,step.patches)) return failure('STALE_PREVIEW');
+    if(view.sourcePreview!==step.preview||!same(view.sourceRevision,step.sourceRevision)||!same(view.patches,step.patches)) return failure('STALE_PREVIEW');
     return {status:'READY',write:()=>{
       guard();
-      if(!resultCurrent(fresh)) return failure('RESULT_CHANGED');
+      const result=resultStatus(fresh);
+      if(result.status!=='READY') return result;
       if(load(root,plan.id)?.revisions.files!==access.files) return failure('STALE_REVISION');
-      if(settings(root,options).raw!==access.config) return failure('STALE_POLICY');
+      const config=settings(root,options);
+      if(config.raw!==access.config||access.declarations&&digest(config.declarationFiles)!==access.declarations||
+          config.sealRaw!==fresh.config.sealRaw) return failure('STALE_POLICY');
       if(digest(own(options.sources,delta.source))!==step.source) return failure('SOURCE_CHANGED');
+      const now=new Date().toISOString();
+      const workspace=fresh.refreshWorkspace?.(now)??fresh.workspace;
+      const event=syncEligibility({...fresh,now,workspace},delta,action);
+      if(event.status!=='READY') return event;
+      if(workspace?.fingerprint!==access.workspace||digest(step.event)!==digest(event.event)) return failure('SYNC_EVENT_CHANGED');
       const input={plan,delta,actor,operationId:step.operationId,policy:fresh.policy,facts:fresh.planningFacts};
       return applyStep({root,client,guard,reconcile:fresh.requirements.reconcile},input,view,request);
     }};

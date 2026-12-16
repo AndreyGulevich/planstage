@@ -2063,3 +2063,444 @@ test("C15. Повреждение во время проверки прав ис
   if(action==="doctor") assert.notEqual(result.status,"READY");
   assert.equal(readFileSync(file,"utf8"),damaged);
 });
+
+for(const action of ["list","explore","doctor"])
+test("C15. Отзыв доступа к проекту во время описи закрывает весь ответ "+action,async t=>{
+  const {root,api}=fixture(t);
+  execFileSync("git",["init","--quiet"],{cwd:root});
+  for(const id of ["secret","visible"]) await execute(api,{...create,id});
+  const path=join(root,".planstage/core.yaml");
+  const original=readFileSync(path,"utf8");
+  const observer=createPlanStageCore({root,observe:({id})=>{
+    if(id==="visible") writeFileSync(path,original+"\ncoordination:\n  permissions:\n    read: []\n");
+    return {};
+  }});
+  const result=await observer.read({action});
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.doesNotMatch(JSON.stringify(result),/secret|visible|Сессия|inventory|pending|migration/);
+  assert.equal((await observer.read({action})).status,"BLOCKED");
+  writeFileSync(path,original);
+  ready(await api.read({action}));
+});
+
+test("C15. Изменение при поиске правил исключает план и связанные тексты без observe",async t=>{
+  const {root,api}=fixture(t);
+  execFileSync("git",["init","--quiet"],{cwd:root});
+  for(const id of ["secret","visible"]) await execute(api,{...create,id,
+    documents:{decisions:id+" решение",options:id+" вариант",questions:id+" вопрос"}});
+  const path=join(root,"docs/plans/secret.md");
+  const original=readFileSync(path,"utf8");
+  let calls=0;
+  const client=createPlanStageCore({root,sources:{local:{type:"external"}},requirementClients:{local:{
+    search:async()=>{
+      if(++calls===1) writeFileSync(path,original.replace("<!-- unit:A -->",""));
+      return [];
+    }
+  }}});
+  const result=ready(await client.read({action:"explore"}));
+  assert.equal(calls,1);
+  assert.equal(result.partial,true);
+  assert.doesNotMatch(JSON.stringify(result),/secret/);
+  assert.deepEqual(result.plans.map(p=>p.id),["visible"]);
+  for(const key of ["decisions","alternatives","questions"])
+    assert.deepEqual(result[key].map(item=>item.plan),["visible"]);
+  writeFileSync(path,original);
+  const restored=ready(await client.read({action:"explore",query:"решение"}));
+  assert.equal(restored.partial,false);
+  assert.deepEqual(restored.plans,[]);
+  assert.deepEqual(restored.decisions.map(item=>item.plan),["secret","visible"]);
+});
+
+test("C17. Переход старой привязки проверяет транзитивный модуль и прежние права",async t=>{
+  const {root}=fixture(t);
+  const {digest}=await import("../../dist/kernel/hash.mjs");
+  const {localArea,privateKey}=await import("../../dist/kernel/store.mjs");
+  const {seal}=await import("../../dist/kernel/project.mjs");
+  const policy={extensions:{required:["guard"]},coordination:{permissions:{manageExtension:["local"]}}};
+  const calls=[];
+  function engine(settings=1,disabled=[],permissions=["read"]) {
+    const mod={kind:"report",version:"1",apiVersion:1,capabilities:["summarize"],
+      invoke(){calls.push(settings);return {status:"READY"};}};
+    return createExtensions({disabled,permissions:{leaf:permissions},
+      modules:[{...mod,id:"guard"},{...mod,id:"leaf",settings:{format:settings},permissions},
+        {...mod,id:"helper",dependencies:["leaf"]},{...mod,id:"summary",dependencies:["helper"]}],
+      required:["guard"],bindings:[{id:"summary",action:"finish",capability:"summarize"}]});
+  }
+  const open=(extensions,options={})=>createPlanStageCore({root,project:"demo",policy,extensions,...options});
+  const old=engine(),next=engine(2),app=open(old),other=open(next);
+  await execute(app,create);
+  const action={action:"finish",unit:"A",id:"timer"},begin={...action,action:"begin"};
+  const previous=digest({policy,services:["extensions"],extensions:old.authority()});
+  const path=join(localArea(root),privateKey("authority","demo"));
+  writeFileSync(path,seal(previous));
+  const pending=ready(await app.preview(action)),independent=ready(await app.preview(begin));
+  assert.equal((await other.preview(begin)).status,"UNKNOWN");
+  assert.equal(readFileSync(path,"utf8"),seal(previous));
+  const trust={tool:"extensions",mode:"preview",candidate:next};
+  const view=ready(await app.tools(trust));
+  assert.deepEqual(view.affected,["finish"]);
+  assert.equal(readFileSync(path,"utf8"),seal(previous));
+  const apply={...trust,mode:"apply",operationId:view.operationId,digest:view.digest};
+  assert.notEqual((await app.tools({...apply,candidate:engine(3)})).status,"READY");
+  assert.notEqual((await open(old,{actor:{id:"other"}}).tools(trust)).status,"READY");
+  assert.notEqual((await app.tools({...trust,candidate:engine(2,["guard"])})).status,"READY");
+  assert.notEqual((await app.tools({...trust,candidate:next.authority()})).status,"READY");
+  assert.equal(readFileSync(path,"utf8"),seal(previous));
+  ready(await app.tools(apply));
+  const sealed=readFileSync(path,"utf8");
+  assert.equal((await app.preview(action)).status,"UNKNOWN");
+  assert.equal((await open(engine(2,[],["write"])).preview(action)).status,"UNKNOWN");
+  assert.equal((await open(engine(2,["guard"])).preview(begin)).status,"UNKNOWN");
+  assert.equal((await open(next,{policy:{}}).preview(begin)).status,"UNKNOWN");
+  assert.equal((await createPlanStageCore({root}).preview(begin)).status,"UNKNOWN");
+  assert.deepEqual(calls,[1]);
+  assert.equal((await other.apply({...action,operationId:pending.operationId,digest:pending.digest})).reasons[0].code,"STALE_PREVIEW");
+  ready(await other.apply({...begin,operationId:independent.operationId,digest:independent.digest}));
+  assert.equal(readFileSync(path,"utf8"),sealed);
+});
+
+test("C17. Замена проверки review отзывает зависимый голос, повтор операции остаётся историческим",async t=>{
+  const {root}=fixture(t);
+  const policy={review:{plan:{required:true,actions:["implement"],sources:["user"]}}};
+  const open=version=>createPlanStageCore({root,policy,extensions:createExtensions({
+    modules:[{id:"gate",kind:"report",version,apiVersion:1,capabilities:["summarize"],invoke:()=>({status:"READY"})}],
+    bindings:[{id:"gate",action:"review",capability:"summarize"}]})});
+  const first=open("1"),second=open("2");
+  await execute(first,create);
+  const review={id:"timer",action:"review"},begin={id:"timer",action:"begin",unit:"A"};
+  const approved=await execute(first,review);
+  const repeat={...review,digest:approved.digest,operationId:approved.operationId};
+  ready(await second.preview(begin));
+  const trust={tool:"extensions",mode:"preview",candidate:second.extensions};
+  const {digest,operationId}=ready(await first.tools(trust));
+  ready(await first.tools({...trust,mode:"apply",digest,operationId}));
+  assert.deepEqual(ready(await second.apply(repeat)),approved);
+  for(const app of [first,second]) assert.notEqual((await app.preview(begin)).status,"READY");
+  await execute(second,review);
+  ready(await second.preview(begin));
+});
+
+test("C17. Отключение привязанного модуля во время проверки не разрешает запись",async t=>{
+  let disable=false;
+  const extensions=createExtensions({
+    modules:[{id:"gate",kind:"report",version:"1",apiVersion:1,capabilities:["summarize"],async invoke(){
+      if(disable) extensions.disable("gate",extensions.disable("gate").digest);
+      return {status:"READY"};
+    }}],bindings:[{id:"gate",action:"finish",capability:"summarize"}]});
+  const {api,root}=fixture(t,{extensions});
+  await execute(api,create);
+  const file=join(root,"docs/plans/timer.md"),before=readFileSync(file,"utf8");
+  const input={id:"timer",action:"finish",unit:"A"};
+  const {digest,operationId}=ready(await api.preview(input));
+  disable=true;
+  assert.notEqual((await api.apply({...input,digest,operationId})).status,"READY");
+  assert.equal(readFileSync(file,"utf8"),before);
+});
+
+test("C17. Обязательный только по политике guard виден при смене его зависимости",async t=>{
+  const {root}=fixture(t);
+  const policy={extensions:{required:["guard","other"]}};
+  const mod={kind:"report",version:"1",apiVersion:1,capabilities:["summarize"],invoke:()=>({status:"READY"})};
+  const open=version=>createPlanStageCore({root,policy,extensions:createExtensions({modules:[
+    {...mod,id:"guard",dependencies:["leaf"]},{...mod,id:"leaf",version},{...mod,id:"other"}]})});
+  const first=open("1"),second=open("2");
+  await execute(first,create);
+  const begin={id:"timer",action:"begin",unit:"A"};
+  const pending=ready(await first.preview(begin));
+  const trust={tool:"extensions",mode:"preview",candidate:second.extensions};
+  const view=ready(await first.tools(trust));
+  assert.deepEqual(view.modules.map(row=>row.id),["leaf"]);
+  assert.deepEqual(view.affected,["guard"]);
+  assert.equal((await second.preview(begin)).status,"UNKNOWN");
+  ready(await first.tools({...trust,mode:"apply",operationId:view.operationId,digest:view.digest}));
+  assert.equal((await first.preview(begin)).status,"UNKNOWN");
+  assert.equal((await second.apply({...begin,operationId:pending.operationId,digest:pending.digest})).reasons[0].code,"STALE_PREVIEW");
+  ready(await execute(second,begin));
+});
+
+test("C18. Подтверждение отмены связано с принятым результатом и сверяется перед записью",async t=>{
+  let revoked=false;
+  const {root,api}=fixture(t,{observe:({plan})=>({reversions:[{reference:"undo/1",source:"git",
+    project:plan.project,plan:plan.id,generation:1,revision:coreDecision.decisionRevision(plan),
+    verified:true,authorized:true,revoked,status:"READY",complete:true,id:"undo",input:"old",output:"new",
+    policyDigest:coreDecision.decisionPolicyDigest({}),observedAt:"2026-03-10T12:00:00Z"}]})});
+  await execute(api,{...create,units:["Шаг"]});
+  await execute(api,{action:"finish",unit:"T-01"});
+  const previous=await execute(api,{action:"complete"});
+  const file=join(root,"docs/plans/timer.md"),before=readFileSync(file);
+  const input={action:"revert",id:"timer",reason:"Ошибка",reference:"undo/1"};
+  const revert=await api.preview({...input,reference:"bogus",confirmed:true});
+  assert.notEqual(revert.status,"READY");
+  const {operationId,digest}=ready(await api.preview(input));
+  revoked=true;
+  assert.notEqual((await api.apply({...input,operationId,digest})).status,"READY");
+  assert.deepEqual(readFileSync(file),before);
+  revoked=false;
+  const current=await execute(api,input);
+  assert.deepEqual(current.plan.history.slice(0,-1),previous.plan.history);
+  assert.equal(current.plan.history.at(-1).reference,"undo/1");
+  assert.deepEqual(ready(await api.read({action:"receipt",id:"timer"})).receipt,previous.receipt);
+  assert.equal(ready(await api.read({action:"status",id:"timer"})).axes.delivery.state,"reverted");
+  assert.notEqual((await api.preview(input)).status,"READY");
+});
+
+test("C18. Откат продукта создаёт один связанный черновик с собственными проверками",async t=>{
+  let allowed=true;
+  const {root,api}=fixture(t,{observe:({plan})=>({permissions:{rollback:allowed||plan.id!=="timer"}})});
+  await execute(api,{...create,units:["Шаг"]});
+  await execute(api,{action:"finish",unit:"T-01"});
+  const previous=await execute(api,{action:"complete"});
+  const file=join(root,"docs/plans/timer.md"),before=readFileSync(file);
+  const input={action:"rollback",previous:"timer",id:"undo",reason:"Ошибка",goal:"Восстановить таймер",
+    units:["Вернуть прежнюю задержку"],checks:[{id:"CHECK",type:"unit"}]};
+  const {operationId,digest}=ready(await api.preview(input));
+  const apply=()=>api.apply({...input,operationId,digest});
+  allowed=false;
+  assert.notEqual((await apply()).status,"READY");
+  assert.deepEqual(readdirSync(join(root,"docs/plans")),["timer.md"]);
+  allowed=true;
+  assert.notEqual((await api.preview({...input,checks:[]})).status,"READY");
+  const result=ready(await apply());
+  assert.equal(result.plan.previous,"timer");
+  assert.equal(result.plan.rollbackOf.revision,previous.receipt.revision);
+  assert.equal(result.plan.status,"draft");
+  assert.deepEqual(ready(await apply()),result);
+  assert.deepEqual(ready(await apply()),result);
+  const recoveryPlans=ready(await api.read({action:"list"})).plans.filter(p=>p.id!=="timer");
+  assert.equal(recoveryPlans.length,1);
+  assert.deepEqual(readFileSync(file),before);
+  await execute(api,{action:"activate",id:"undo"});
+  await execute(api,{action:"finish",id:"undo",unit:"T-01"});
+  assert.notEqual((await api.preview({action:"complete",id:"undo"})).status,"READY");
+});
+
+for(const vote of [false,true]) test("C19. Готовность голосовать и действующая приёмка до закрытия · "+vote,async t=>{
+  const {api}=fixture(t,{policy:{acceptance:{mode:"manual"}}});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  const status=async()=>ready(await api.read({id:"timer",action:"status"})).axes;
+  if(vote) await execute(api,{action:"accept"});
+  const axes=await status();
+  assert.equal(axes.accepted.state,vote);
+  assert.equal(axes.acceptance.known,true);
+  assert.equal(axes.acceptance.state,vote?"accepted":"ready");
+  assert.equal(axes.acceptance.readiness,"READY");
+  assert.equal(axes.plan.state,"active");
+});
+
+test("C19. Подтверждённые частичные результаты не удваиваются при пересечении областей",async t=>{
+  const {api}=fixture(t,{policy:{acceptance:{mode:"manual"}}});
+  await execute(api,{...create,units:[...create.units,{id:"T",title:"Лист",parent:"A"}]});
+  await execute(api,{action:"finish",unit:"T"});
+  await execute(api,{action:"finish",unit:"B"});
+  for(const unit of ["T","A"]) await execute(api,{action:"accept",unit});
+  const {axes}=ready(await api.read({action:"status",id:"timer"}));
+  assert.equal(axes.execution.done,2);
+  assert.equal(axes.confirmed?.done,1);
+  assert.equal(axes.confirmed.total,2);
+  assert.equal(axes.accepted.state,false);
+});
+
+for(const lost of [false,true]) test("C19. Время выбранной поставки и недоступность источника · "+lost,async t=>{
+  const sourceTime="2026-03-10T12:00:00Z";
+  const policy={delivery:{strategy:"plan",provider:"git",target:"main"}};
+  let unavailable=false,revoked=false;
+  const {api}=fixture(t,{policy,observe:({plan})=>({deliveries:[{
+    id:"delivery",project:plan.project,plan:plan.id,source:"git",units:["A"],author:"alice",
+    target:"main",input:"change",output:"tree",authorized:true,integrated:true,complete:true,preserved:true,revoked,unavailable,
+    revision:coreDecision.decisionRevision(plan),policyDigest:coreDecision.decisionPolicyDigest(policy),observedAt:sourceTime},
+    {id:"unrelated",source:"git",target:"elsewhere",observedAt:"2026-04-10T12:00:00Z"}]})});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  const status=async()=>ready(await api.read({action:"status",id:"timer"}));
+  ready((await status()).completion);
+  unavailable=lost;
+  const {axes,completion}=await status();
+  assert.equal(axes.delivery.state,"delivered");
+  assert.equal(axes.delivery.observedAt,sourceTime);
+  assert.equal(axes.delivery.known,!lost);
+  assert.equal(axes.delivered.known,!lost);
+  assert.equal(completion.status,lost?"UNKNOWN":"READY");
+  if(lost) {
+    assert.equal((await api.preview({action:"complete",id:"timer"})).status,"UNKNOWN");
+    unavailable=false;
+  }
+  const {receipt}=await execute(api,{action:"complete"});
+  revoked=true;
+  for(const action of ["status","context"]) {
+    const {axes:after}=await api.read({id:"timer",action,mode:"full"});
+    assert.equal(after.plan.state,"completed");
+    assert.equal(after.accepted.state,false);
+    assert.equal(after.confirmed.done,0);
+    assert.equal(after.acceptance.current,"BLOCKED");
+    assert.equal(after.delivered.state,false);
+  }
+  assert.deepEqual(ready(await api.read({action:"receipt",id:"timer"})).receipt,receipt);
+});
+
+test("C19. Известный отказ CHECK виден при неполном анализе",async t=>{
+  const {api}=fixture(t,{policy:{checks:{policy:"adaptive"}},observe:()=>({
+    analysis:{complete:false,checks:["C"]},checks:{status:"BLOCKED",reasons:[{code:"CHECK_FAILED",target:"C",message:"Ошибка"}]}
+  })});
+  await execute(api,{...create,checks:[{id:"C",type:"unit"}]});
+  const {axes,checks}=ready(await api.read({action:"status",id:"timer"}));
+  assert.equal(checks.status,"UNKNOWN");
+  assert.equal(axes.checks.state,"failed");
+  assert.equal(axes.verified.state,false);
+});
+
+test("C19. Отзыв внешнего голоса после закрытия оставляет только историческое решение",async t=>{
+  let revoked=false;
+  const {api}=fixture(t,{policy:{acceptance:{mode:"external"}},
+    observe:ctx=>({acceptances:[observedVote(ctx,"server",{revoked})]})});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  await execute(api,{action:"complete"});
+  revoked=true;
+  const {axes}=ready(await api.read({action:"status",id:"timer"}));
+  assert.equal(axes.plan.state,"completed");
+  assert.equal(axes.accepted.state,false);
+  assert.equal(axes.acceptance.current,"BLOCKED");
+  assert.notEqual(axes.acceptance.state,"accepted");
+});
+
+test("C19. Повторное чтение не обновляет время локальных свидетельств",async t=>{
+  const {api}=fixture(t,{policy:{acceptance:{mode:"manual"}}});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  await execute(api,{action:"accept"});
+  const status=async()=>ready(await api.read({action:"status",id:"timer"}));
+  const {axes,acceptances}=await status();
+  assert.equal(axes.accepted.observedAt,acceptances[0].at);
+  assert.deepEqual((await status()).axes,axes);
+});
+
+test("C19. Время проверки берётся из результата, автоматического решения из операции",async t=>{
+  const {api}=fixture(t,{policy:{acceptance:{mode:"automatic"}},runners:{C:{
+    version:"1",noFilesReason:"Таймер",run:()=>({passed:true,observed:"ok",selected:1,executed:1,failed:0,skipped:0})
+  }}});
+  await execute(api,{...create,units:[create.units[0]],checks:[{id:"C",type:"unit"}]});
+  await execute(api,{action:"finish",unit:"A"});
+  const {outcome}=await execute(api,{action:"verify"});
+  await execute(api,{action:"accept"});
+  const {axes}=ready(await api.read({action:"status",id:"timer"}));
+  assert.equal(axes.verified.observedAt,new Date(outcome.results[0].at).toISOString());
+  assert.equal(axes.accepted.state,true);
+  assert.ok(Date.parse(axes.accepted.observedAt)>=outcome.results[0].at);
+});
+
+test("C19. Готовность голосовать учитывает ограничения конкретного действия",async t=>{
+  const {api}=fixture(t,{policy:{acceptance:{mode:"manual"}},observe:({action})=>
+    ({permissions:{accept:action!=="accept"}})});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  const {axes}=ready(await api.read({action:"status",id:"timer"}));
+  assert.equal(axes.acceptance.readiness,"BLOCKED");
+  assert.equal(axes.acceptance.state,"pending");
+});
+
+const c19Time="2026-03-10T12:00:00Z";
+async function observedAxes(t,policy,observe) {
+  const {api}=fixture(t,{policy,observe});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  return async status=>{
+    const {axes,completion}=ready(await api.read({id:"timer",action:"status"}));
+    assert.equal(completion.status,status);
+    const context=await api.read({id:"timer",action:"context",mode:"full"});
+    assert.deepEqual(context.axes,axes);
+    assert.equal((await api.preview({action:"complete",id:"timer"})).status,status);
+    return axes;
+  };
+}
+
+for(const flag of ["unavailable","revoked"]) test("C19. R1.1 Действительность результата проверки · "+flag,async t=>{
+  const checks={status:"READY",observedAt:c19Time};
+  const axes=await observedAxes(t,{acceptance:{require:["checks"]}},()=>({checks}));
+  assert.equal((await axes("READY")).verified.state,true);
+  checks[flag]=true;
+  const after=await axes(flag==="unavailable"?"UNKNOWN":"BLOCKED");
+  assert.equal(after.verified.state,false);
+  assert.equal(after.checks.known,flag!=="unavailable");
+  assert.equal(after.checks.observedAt,c19Time);
+  assert.equal(after.checks.state,flag==="unavailable"?"passed":"failed");
+});
+
+for(const state of ["unavailable","rejected"]) test("C19. R1.2 Прошлое одобрение и отказ ревью · "+state,async t=>{
+  const policy={review:{plan:{required:true,sources:["external"],actions:["complete"]}}};
+  const vote={at:c19Time};
+  const axes=await observedAxes(t,policy,ctx=>({reviews:[observedVote(ctx,"bob",vote),
+    observedVote(ctx,"other",{subject:"A",at:"2026-04-10T12:00:00Z"})]}));
+  const before=await axes("READY");
+  assert.equal(before.review.state,"approved");
+  assert.equal(before.review.observedAt,c19Time);
+  if(state==="unavailable") vote.unavailable=true;
+  else vote.decision="rejected";
+  const after=await axes(state==="unavailable"?"UNKNOWN":"BLOCKED");
+  assert.equal(after.review.state,state==="unavailable"?"approved":"rejected");
+  assert.equal(after.review.known,state!=="unavailable");
+  assert.equal(after.reviewed.state,false);
+  assert.equal(after.review.observedAt,c19Time);
+  assert.notEqual(after.acceptance.state,"rejected");
+});
+
+for(const type of ["acceptance","architecture"]) test("C19. R1.3 Время выбранного кворума · "+type,async t=>{
+  const policy={acceptance:{mode:"combined",approvals:[{source:"external",type:"acceptance"}]},
+    review:{plan:{required:true,sources:["external"],actions:["complete"]}}};
+  const later="2026-04-10T12:00:00Z";
+  const vote={type:"acceptance",at:c19Time};
+  const axes=await observedAxes(t,policy,ctx=>({
+    reviews:[observedVote(ctx,"auditor",{at:later})],
+    acceptances:[observedVote(ctx,"carol",{type,at:later}),observedVote(ctx,"bob",vote)]
+  }));
+  const result=await axes("READY");
+  assert.equal(result.review.observedAt,later);
+  assert.equal(result.accepted.observedAt,c19Time);
+  assert.equal(result.confirmed.observedAt,c19Time);
+  vote.decision="rejected";
+  const after=await axes("BLOCKED");
+  assert.equal(after.acceptance.state,"rejected");
+  assert.equal(after.acceptance.observedAt,c19Time);
+  assert.equal(after.accepted.state,false);
+});
+
+test("C19. R1.3 Прошлое решение приёмки не даёт нового допуска",async t=>{
+  const vote={at:c19Time};
+  const axes=await observedAxes(t,{acceptance:{mode:"external"}},ctx=>({acceptances:[observedVote(ctx,"eva",vote)]}));
+  assert.equal((await axes("READY")).accepted.state,true);
+  vote.unavailable=true;
+  const after=await axes("UNKNOWN");
+  assert.equal(after.acceptance.observedAt,c19Time);
+  assert.equal(after.acceptance.state,"accepted");
+  assert.equal(after.acceptance.known,false);
+  assert.equal(after.accepted.state,false);
+  assert.equal(after.confirmed.done,0);
+});
+
+for(const unavailable of [true,false]) test("C19. R1.4 Старая поставка без действующего допуска · "+unavailable,async t=>{
+  const policy={delivery:{strategy:"plan",provider:"git",target:"main",maxAgeMs:10}};
+  const delivery={id:"delivery",source:"git",units:["A"],author:"alice",target:"main",input:"change",output:"tree",
+    authorized:true,integrated:true,complete:true,preserved:true,revoked:false,unavailable,observedAt:c19Time};
+  const axes=await observedAxes(t,policy,({plan})=>({deliveries:[{...delivery,project:plan.project,plan:plan.id,
+    revision:coreDecision.decisionRevision(plan),policyDigest:coreDecision.decisionPolicyDigest(policy)}]}));
+  const stale=await axes("UNKNOWN");
+  assert.equal(stale.delivery.state,"delivered");
+  assert.equal(stale.delivery.observedAt,c19Time);
+  assert.equal(stale.delivery.known,false);
+  assert.equal(stale.delivered.state,false);
+  delivery.revoked=true;
+  const revoked=await axes("BLOCKED");
+  assert.notEqual(revoked.delivery.state,"delivered");
+  assert.equal(revoked.delivered.state,false);
+});
+
+test("ARCH-3b. Неполные элементы workspace не подтверждают протокол с новыми суммами",async t=>{
+  const {plan,receipt}=await localClosure(t);
+  const statuses=[null,{project:"other"}].map(row=>{
+    const copy=structuredClone(receipt);
+    copy.basis.workspace=[row];
+    return coreDecision.verifyClosure({plan,...reseal(copy)}).status;
+  });
+  assert.deepEqual(statuses,["BLOCKED","BLOCKED"]);
+});

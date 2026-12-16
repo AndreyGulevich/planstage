@@ -54,13 +54,27 @@ export function createRequirements({root,sources={},clients={},authorize,project
     }
     const source=sourceFor(delta),client=clientFor(delta);
     const capability=capabilities(source,client);
-    const state=await inspect(root,source,client,delta,{actor,operationId,anchors:markdownAnchors(source)});
+    const state=await inspect(root,source,client,delta,{project,actor,operationId,anchors:markdownAnchors(source)});
     guard();
     const {current,version,patches,coverage,references}=state;
     const {base,proposed}=delta;
     const synchronized=same(current,proposed)&&!state.moving;
     const result={base,current,proposed,capability,sourceRevision:version,patches:synchronized?[]:patches,
       references:references??[],synchronized,coverage,revision:sync?.revision??hash(delta)};
+    if(source.type==='external' && source.provider && client?.compare) {
+      const request={project,actor,delta,current,expectedVersion:version};
+      const comparison=await client.compare(structuredClone(request));
+      guard();
+      check(comparison?.status!=='BLOCKED','SOURCE_ACCESS');
+      check(comparison?.expectedVersion===version&&comparison.synchronized===synchronized,'SOURCE_UNAVAILABLE');
+      if(!synchronized && same(current,base) && capability.write && client.preview) {
+        const view=await client.preview(structuredClone(request));
+        guard();
+        check(view?.status!=='BLOCKED','SOURCE_ACCESS');
+        check(view?.expectedVersion===version&&filled(view.preview),'SOURCE_UNAVAILABLE');
+        result.sourcePreview=view.preview;
+      }
+    }
     const mapping=source.names??source.anchors;
     if(mapping) result.mapping={[delta.rule]:state.name??own(mapping,delta.rule)};
     result.implementation=deltaCoverage(delta,plan,{policy,type:capability.type,implementation:own(facts.implementations,delta.id),
@@ -68,7 +82,9 @@ export function createRequirements({root,sources={},clients={},authorize,project
     if(synchronized && delta.operation==='REMOVED' && result.implementation.status!=='READY')
       return {...result,...result.implementation,synchronized:false};
     if(!synchronized && !same(current,base)) return {...failure('RULE_CONFLICT','Правило изменилось после подготовки.'),...result};
-    return decision([],result);
+    const view=decision([],result);
+    if(state.inputs) Object.defineProperty(view,archiveInputs,{value:state.inputs});
+    return view;
   }
 
   async function reconcile(raw) {
@@ -154,7 +170,7 @@ export function createRequirements({root,sources={},clients={},authorize,project
       // В журнале остаётся прежний текст правила. Перед его выдачей сам
       // источник должен подтвердить доступ, даже если локальная запись разрешена.
       const readAccess=source?.type==='external'?async()=>{
-        await inspect(root,source,client,delta,{actor,operationId});
+        await inspect(root,source,client,delta,{project,actor,operationId});
         guard();
         return decision();
       }:undefined;
@@ -189,7 +205,7 @@ export function createRequirements({root,sources={},clients={},authorize,project
     try {
       guard();
       const d={source,area,rule};
-      const {current,version,references,coverage}=await inspect(root,sourceFor(d),clientFor(d),d,{actor});
+      const {current,version,references,coverage}=await inspect(root,sourceFor(d),clientFor(d),d,{project,actor});
       guard();
       return decision([],{current,sourceRevision:version,references:references??[],coverage});
     } catch(e) { return unavailable(e); }
@@ -208,6 +224,9 @@ export function createRequirements({root,sources={},clients={},authorize,project
     read:readRule,resolve:readRule,capabilities:id=>capabilities(own(sources,id),own(clients,id))};
 }
 
+// Внутренние пути сверки не входят в публичный результат preview.
+export const archiveInputs=Symbol('archiveInputs');
+
 export function confirmed(response,operationId,fingerprint) {
   return response?.status==='applied' && (response.operationId==null||response.operationId===operationId) &&
     (response.fingerprint==null||response.fingerprint===fingerprint);
@@ -219,7 +238,7 @@ export async function applyStep({root,client,guard,reconcile},input,view,request
     guard();
     if(view.capability.type==='external') {
       const response=await client.apply({project:request.project,actor,operationId,delta,
-        expectedVersion:view.sourceRevision,fingerprint:hash(request)});
+        expectedVersion:view.sourceRevision,...(view.sourcePreview&&{preview:view.sourcePreview}),fingerprint:hash(request)});
       if(['conflict','denied','BLOCKED'].includes(response?.status)) return failure('SOURCE_CONFLICT','Источник отклонил изменение.');
       if(!confirmed(response,operationId,hash(request))) return failure('OUTCOME_UNKNOWN','Нет подтверждения записи.',{unknown:true});
     } else {

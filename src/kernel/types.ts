@@ -6,7 +6,7 @@ type AsyncValue<T> = T | Promise<T>;
 export type CoreStatus = "READY" | "BLOCKED" | "UNKNOWN";
 export type CoreAction = "propose" | "create" | "activate" | "revise" | "layout" | "begin" | "finish" |
   "block" | "resume" | "claim" | "release" | "assign" | "review" | "verify" | "deliver" | "accept" |
-  "complete" | "archive" | "restore" | "cancel" | "reopen" | "retire" | "revert" | "transfer" | "sync" |
+  "complete" | "archive" | "restore" | "cancel" | "reopen" | "retire" | "revert" | "rollback" | "transfer" | "sync" |
   "supersede" | "follow-up" | "link";
 
 export interface CoreActor extends Fields {
@@ -80,6 +80,7 @@ export interface CorePlan extends Fields {
   units: CoreUnit[];
   checks: Fields[];
   requirements: Fields[];
+  rollbackOf?: {id:string; generation:number; revision:string};
   documents: Record<string, string | (Fields & {text: string})>;
 }
 export interface CoreRead {
@@ -105,6 +106,9 @@ export interface CoreAcceptanceSubject {
 export type CoreCheckSelectionMode = "focused" | "affected" | "stage" | "full" | "final";
 export interface CoreChange extends Fields {
   action: CoreAction;
+  ids?: string[];
+  when?: "manual" | "after-close" | "age" | "release";
+  ageDays?: number;
   operationId?: string;
   id?: string;
   title?: string;
@@ -183,6 +187,8 @@ export interface CoreOwnerConfirmation extends CoreOwnerChallenge {
   expiresAt: string;
 }
 export interface CoreResult extends Fields {
+  archive?: {id:string; status:CoreStatus; reasons:CoreResult["reasons"]; from?:string; to?:string;
+    paths?:{from:string;to:string}[]; conflicts?:string[]; dependencies?:Fields[]; rules?:Fields[]; shared?:Fields[]}[];
   ownerChallenge?: CoreOwnerChallenge;
   version: 1;
   status: CoreStatus;
@@ -190,7 +196,8 @@ export interface CoreResult extends Fields {
   operationId?: string;
   digest?: string;
   expiresAt?: string;
-  axes?: Record<string,{state:string|boolean;known:boolean;applicable:boolean;source:string;observedAt:string}>;
+  axes?: Record<string,{state:string|boolean;known:boolean;applicable:boolean;source:string;observedAt:string|null;
+    done?:number;total?:number;current?:CoreStatus;readiness?:CoreStatus}>;
   nextNodes?: Fields[];
   operations?: CoreOperation[];
   dependencies?: Record<string,{id:string;condition:string;status:CoreStatus;reasons:CoreResult["reasons"]}[]>;
@@ -296,7 +303,8 @@ export interface PlanStageCore {
   apply(input: CoreChange & {operationId: string; digest: string}): Promise<CoreResult>;
   recover(input: {operationId: string; digest?: string; mode?: "finish" | "rollback"}): Promise<CoreResult>;
   tools(input: Fields & {tool:"desktop"; mode:"inspect"|"preview"|"apply"}): Promise<CoreResult & {
-    capabilities?:CoreDesktopCapabilities; nextActions?:string[]; text?:string;
+    capabilities?:CoreDesktopCapabilities; nextActions?:string[]; text?:string; permissions?:"desktop-current";
+    designDigest?:string; textDigest?:string; independentReview?:Fields;
     outcome?:{queueId?:string;turnId?:string};
   }>;
   tools(input: {tool:"settings";mode:"inspect"|"preview"|"apply";change?:{language?:"ru"|"en";layout?:CorePlan["layout"]};

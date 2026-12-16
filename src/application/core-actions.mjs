@@ -23,8 +23,11 @@ const reads={
   inspectImport:[required("path"),optional("mapping")],candidates:[plan,unit],
   compare:[plan,optional("baseKind",["previous","accepted","reviewed","explicit"]),optional("baseRevision"),optional("targetRevision")]
 };
+const move=[required("id","!ids"),required("ids","!id")];
 const changes={
+  archive:[optional("when",["manual","after-close","age","release"]),required("ageDays","when=age")],
   propose:[optional("units"),optional("importSource")],create:[required("units","!tasks")],
+  rollback:[required("previous"),reason,required("units","!tasks")],
   "follow-up":[optional("units"),required("previous")],
   revise:[required("change"),reason,optional("returnToWork"),optional("expectedRevision")],layout:[required("layout",undefined,layout),optional("parts")],
   begin:[step],finish:[step],claim:[step],release:[step],assign:[step,required("assignee")],
@@ -49,8 +52,10 @@ const tools={
     required("digest","apply | rollback: apply")],
   workspace:[toolModes("inspect","preview","apply","recover"),required("steps","preview | apply | recover"),
     ...confirm("apply | recover")],
-  desktop:[toolModes("inspect","preview","apply"),required("id","preview | apply"),required("thread","preview | apply"),
-    required("intent","preview | apply",["open","discuss","execute"]),required("unit","intent=execute"),...confirm("apply")]
+  desktop:[toolModes("inspect","preview","apply"),required("id","preview | apply except bind-planning"),required("thread","preview | apply"),
+    required("intent","preview | apply",["open","discuss","execute","plan","bind-planning"]),required("unit","intent=execute"),
+    required("candidate","intent=plan"),required("acceptDesign","apply plan"),required("acceptText","apply plan"),
+    required("acceptDesktopPermissions","apply with desktop-current except open"),...confirm("apply"),expires]
 };
 const recovery=[required("operationId"),mode("finish","rollback"),required("digest","apply")];
 
@@ -64,8 +69,13 @@ export function operationCatalog(options) {
       reasons:unavailable?failure("ADAPTER_REQUIRED","UNKNOWN",id).reasons:[],
       nextActions:unavailable?alternatives:kind==="change"?["evaluate"]:[]};
   }
+  function fieldsFor(id) {
+    if(id==="archive"||id==="restore") return move;
+    if(id==="rollback") return author.map(p=>p.name==="checks"?required("checks"):p);
+    return creates(id)?author:[plan];
+  }
   return [...Object.entries(reads).map(([id,fields])=>describe(id,"read",fields)),
-    ...actions.map(id=>describe(id,"change",[...(creates(id)?author:[plan]),...(changes[id]??[]),
+    ...actions.map(id=>describe(id,"change",[...fieldsFor(id),...(changes[id]??[]),
       optional("confirmed"),...confirm("apply"),expires])),
     ...Object.entries(tools).map(([id,fields])=>describe(id,"tool",fields)),describe("recover","recovery",recovery)];
 }

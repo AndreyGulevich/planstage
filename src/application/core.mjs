@@ -1,8 +1,9 @@
-import {connectProviders,providerInputs,projections,searchRules,writeExtension,writeOutcome} from "./core-extension-results.mjs";
-import {desktopTool,desktopOutcome} from "./core-desktop.mjs";
+import {changeRegistration,connectProviders,providerInputs,projections,searchRules,writeExtension,writeOutcome} from "./core-extension-results.mjs";
+import {desktopTool,desktopOutcome,desktopPlan,bindPlanningSession,planningThread,planningReview,bindPlanning,desktopConsent} from "./core-desktop.mjs";
 import {doctor,createCoreMigration,visibleJournal} from "./core-migration.mjs";
 import {operationCatalog,evaluateAction,assignmentOf,compare} from "./core-actions.mjs";
 import {checkTransition,effectivePolicy} from "../kernel/legacy/parity.mjs";
+import {archiveInputs} from "../kernel/planning/requirements.mjs";
 import {recoverSync} from "../kernel/planning/sync.mjs";
 import {decisionTransition,transitionEvents} from "../kernel/events.mjs";
 import {authorizeCore,checkAccess} from "./core-access.mjs";
@@ -10,12 +11,12 @@ import {realpathSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {read} from "../storage/transactions.mjs";
 import {inspectImport,previewLayout} from "../kernel/layout.mjs";
-import {catalog,inspectCatalog,load,render,revisions,validId,parseRendered} from "../kernel/document.mjs";
+import {catalog,inspectCatalog,load,planPaths,bindArchiveLinks,render,revisions,validId,parseRendered} from "../kernel/document.mjs";
 import {digest,sha256,intentOf,failure} from "../kernel/hash.mjs";
 import {lookupOperation} from "../kernel/operations.mjs";
-import {transact,recover,unfinished} from "../kernel/store.mjs";
+import {transact,recover,unfinished,completedAt} from "../kernel/store.mjs";
 import {attachWorkspace,rootIdentity} from "../kernel/planning/workspace.mjs";
-import {syncEligibility,completionSync,prepareSync,ruleNamesCurrent} from "../kernel/planning/sync.mjs";
+import {authorizeSyncHistory,syncEligibility,completionSync,prepareSync,ruleNamesCurrent} from "../kernel/planning/sync.mjs";
 import {proposal,revisionImpact,explore} from "../kernel/planning/authoring.mjs";
 import {migratedPlanning} from "../kernel/planning/preparation.mjs";
 import {planningStatus} from "../kernel/planning/index.mjs";
@@ -23,9 +24,10 @@ import {decide,registerAssignment,deliveryDecision,transferOwnership} from "../k
 import * as clients from "../kernel/clients.mjs";
 import {createExtensions} from "../kernel/extensions.mjs";
 import {dependencyRows} from "../kernel/decision/execution.mjs";
-import {statusAxes} from "../kernel/decision/axes.mjs";
+import {executionCounts,statusAxes} from "../kernel/decision/axes.mjs";
 import {automaticAcceptance,partialDecisions} from "../kernel/decision/acceptance.mjs";
-import {basisSummary,buildBasis,receiptPreview,validHistory} from "../kernel/decision/basis.mjs";
+import {basisSummary,buildBasis,sameDecisionBasis,receiptPreview,validHistory} from "../kernel/decision/basis.mjs";
+import {evidenceStatus} from "../kernel/decision/clients.mjs";
 import {deliveryTargets} from "../kernel/decision/delivery.mjs";
 import {candidates,selectLink} from "../kernel/decision/links.mjs";
 import {checkReviews,localApproval,reviewChange} from "../kernel/decision/review.mjs";
@@ -34,13 +36,13 @@ import {decisionPolicyDigest,acceptanceScope,sameScope,evidenceInputs,outcome,pu
 import {agentContext} from "../kernel/context.mjs";
 import {workspaceTool} from "../kernel/planning/updates.mjs";
 import {runChecks,checkTypes} from "../kernel/checks.mjs";
-import {settings,projectPreferences,preparePreferences,context,resultStatus,readInputsCurrent,identity,observations,singleObserver,configPath,seal,receiptPath,isLocalOwner} from "../kernel/project.mjs";
-import {creates,actionFor,advance,actions} from "../kernel/lifecycle.mjs";
+import {extensionScope,settings,projectPreferences,preparePreferences,context,verificationHistory,resultStatus,readInputsCurrent,identity,observations,singleObserver,configPath,seal,receiptPath,isLocalOwner} from "../kernel/project.mjs";
+import {creates,actionFor,advance,actions,reversionDecision,archiveSelection} from "../kernel/lifecycle.mjs";
 
 const ok={version:1,status:"READY",reasons:[]};
 const summarize=({plan,revisions})=>({id:plan.id,project:plan.project,generation:plan.generation,title:plan.title,
   goal:plan.goal,status:plan.status,layout:plan.layout,schema:plan.schema,workflow:plan.workflow,revisions,
-  total:plan.units.length,done:plan.units.filter(u=>u.progress==="done").length});
+  ...executionCounts(plan)});
 const requiredPreparation=new Set(["begin","finish","claim","assign","resume","activate","accept","complete","deliver"]);
 async function safeCall(run) {
   try {return await run();}
@@ -65,6 +67,10 @@ function permission(ctx,input) {
   if(requiredPreparation.has(action) && planning.status!=="READY" && (action!=="resume"||unit)) return planning;
   const workspace=ctx.workspaceFor?.(input)??ctx.workspace;
   if(workspace && workspace.status!=="READY" && requiredPreparation.has(action)) return workspace;
+  if(action==="revert") {
+    const evidence=reversionDecision({...ctx,now:new Date().toISOString()},input.reference);
+    if(evidence.status!=="READY") return evidence;
+  }
   if(action==="verify" && ctx.checkView.view.status!=="READY")
     return {...ctx.checkView.view,...verificationSelection(ctx.checkView.view)};
   if(["create","activate"].includes(action) && ctx.checkView.view.status==="BLOCKED") return ctx.checkView.view;
@@ -133,17 +139,18 @@ function ownerGate({proof,id},options,recheck) {
   };
 }
 
-function receipt(plan,ctx,input,manifest,decision) {
+function receipt(plan,ctx,input,manifest,decision,steps) {
   const {policy,source,actor,facts}=ctx;
   const files=Object.entries(manifest).filter(([path])=>path.startsWith("docs/plans/")).map(([path,text])=>({
     path,before:Object.hasOwn(source.files,path)?sha256(source.files[path]):null,after:text===null?null:sha256(text)}));
   const evidence=digest(evidenceInputs(facts));
-  const basis=buildBasis(ctx,decision);
+  const syncSteps=steps?.map(({id,operationId,event})=>({id,operationId,event}));
+  const basis=buildBasis(ctx,decision,syncSteps);
   const scope={project:plan.project,plan:plan.id,generation:plan.generation,revision:intentOf(plan),
     policyDigest:decisionPolicyDigest(policy),strategy:policy.delivery?.strategy??"none",files,evidence,actor:actor.id,operationId:input.operationId};
   const record={version:1,...scope,decision:"accepted",
     from:source.revisions.files,to:revisions(plan,Object.fromEntries(Object.entries(manifest).filter(([,v])=>v!==null))).files,
-    basis,...basisSummary(basis),reason:input.reason??""};
+    ...(syncSteps&&{syncSteps}),basis,...basisSummary(basis),reason:input.reason??""};
   return {...record,preview:receiptPreview(record)};
 }
 
@@ -274,7 +281,7 @@ async function prepare(ctx,input,options,root) {
   }
   if(config.authority && config.sealRaw===null) {
     expected[config.sealPath]=null;
-    files[config.sealPath]=seal(config.authority);
+    files[config.sealPath]=seal(config.registration??config.authority);
   }
   if(creates(action) && config.raw===null && !config.migration.active) {
     expected[configPath]=null;
@@ -316,6 +323,7 @@ async function prepare(ctx,input,options,root) {
       const proof={id:operationId,units:[subject],source:"manual",target,project:plan.project,plan:plan.id,
         revision:intentOf(plan),policyDigest:decisionPolicyDigest(policy),authorized:true,complete:true,revoked:false,
         input:input.reference,output:input.reference,author:actor.id};
+      if(ctx.extensionGraph) proof.extensionDigest=ctx.extensionGraph.digest;
       state.deliveries=[...(state.deliveries??[]).filter(r=>r.target!==target||!r.units.includes(subject)),proof];
     } else {
       const delivery=deliveryDecision({...ctx,unit});
@@ -333,6 +341,7 @@ async function prepare(ctx,input,options,root) {
     if(actor.kind==="agent") return failure("VERIFIED_REPORT_REQUIRED");
     const key=action==="review"?"reviews":"approvals";
     const row=localApproval(ctx,input);
+    if(ctx.extensionGraph) row.extensionDigest=ctx.extensionGraph.digest;
     if(!["approved","rejected"].includes(row.decision)) return failure("INVALID_DECISION");
     transition=projectedDecision(ctx,input,row);
     if(!transition.local && transition.applicable) {
@@ -369,12 +378,11 @@ async function prepare(ctx,input,options,root) {
       effect=prepared.effect;
       validateEffect=prepared.validateEffect;
     }
-    const proof=receipt(plan,ctx,input,files,decision);
+    const proof=receipt(plan,ctx,input,files,decision,result.syncSteps);
     if(mapping) {
       Object.assign(files,mapping.files);
       Object.assign(expected,mapping.expected);
     }
-    if(result.syncSteps) proof.syncSteps=result.syncSteps.map(({id,operationId,event})=>({id,operationId,event}));
     result.receipt=proof;
     files[path]=JSON.stringify({receipt:proof,checksum:digest(proof)},null,2)+"\n";
     expected[path]=null;
@@ -406,10 +414,10 @@ async function prepare(ctx,input,options,root) {
       post=progress=>options.extensions.dispatch(after,context,false,progress);
     }
   }
-  if(options.extensions) snapshot.extensions=[options.extensions.list(),options.extensions.signature()];
   const access={action,unit:input.unit,subject:input.subject,mode:input.mode,selectionMode:input.selectionMode,
     focus:input.focus,plan:before,policyDigest:digest(policy),workspace:ctx.workspace?.fingerprint,
     config:files[configPath]??config.raw,checks:ctx.checkView.digest};
+  if(action==="revert") access.reference=input.reference;
   if(input.importSource) {
     const {path}=input.importSource;
     if(Object.hasOwn(files,path)) return failure("IMPORT_TARGET_CONFLICT");
@@ -425,6 +433,7 @@ async function prepare(ctx,input,options,root) {
   if(snapshot.sync) Object.assign(access,snapshot.sync);
   if(snapshot.registryRequest) access.registryRequest=snapshot.registryRequest;
   let recheck;
+  if(action==="revert") recheck=()=>reversionDecision({...ctx,now:new Date().toISOString()},input.reference);
   if(["accept","review","complete"].includes(action)) {
     // Последнее ожидание dispatch находится после исходного решения.
     // Сверяем локальные основания повторно, не вызывая обработчики.
@@ -532,25 +541,138 @@ async function detail(ctx,input,evaluate,options,validate) {
     if(next) return {...ok,next};
     return {...failure("NO_ELIGIBLE_UNIT",eligible.some(e=>e.status==="UNKNOWN")?"UNKNOWN":"BLOCKED"),eligible};
   }
+  // Сводка относится ко всему плану даже в контексте отдельного шага.
+  const whole={...ctx,unit:undefined};
+  const delivery=deliveryDecision(whole);
+  const acceptances=(ctx.facts.acceptances??ctx.facts.approvals??[]).map(publicApproval);
+  const partial=partialDecisions(whole,acceptances);
+  const vote=plan.status==="active" && (policy.acceptance?.mode??"none")!=="none"
+    ?await assess({action:"accept",id:plan.id,subject:{kind:"plan",id:plan.id}}):undefined;
+  const axes=statusAxes({...whole,partial,readiness:vote?.status},delivery);
   if(input.action==="context") {
     const unit=plan.units.find(u=>u.id===(input.unit??next?.id));
     const admission=eligible.find(row=>row.id===unit?.id)?.decisions.begin??failure("NO_ELIGIBLE_UNIT");
     const current=validate(ctx);
-    return current.status==="READY"?agentContext(ctx,input,unit,admission):current;
+    if(current.status!=="READY") return current;
+    const context=agentContext(ctx,input,unit,admission);
+    if(!context.mode) return context;
+    if(context.mode!=="full") delete axes.blocked.units;
+    return {...context,axes};
   }
-  const result={...ok,plan,planning,markdown:source.files,history:plan.history??[],checkTypes,delivery:deliveryDecision(ctx),
+  const result={...ok,plan,planning,markdown:source.files,history:plan.history??[],checkTypes,delivery,axes,acceptances,
+    partialDecisions:partial,
     workspace:ctx.workspace,admission:ctx.admission,revisions:source.revisions,actor:actor.id,eligible,
     next,checks:ctx.checkView.view,
     completion:await assess(complete),coordination:policy.coordination??{mode:"none"}};
   if(dependencies) result.dependencies=dependencies;
-  result.axes=statusAxes(ctx,result.delivery);
   result.coordination=resolveCoordination(policy);
   result.reviews=(ctx.facts.reviews??[]).map(publicApproval);
-  result.acceptances=(ctx.facts.acceptances??ctx.facts.approvals??[]).map(publicApproval);
-  result.partialDecisions=partialDecisions(ctx,result.acceptances);
   result.links=ctx.state.links??[];
   if(input.action==="continue") result.nextNodes=planning.nextNodes??[];
   return result;
+}
+
+// Источник операции — принятый результат конкретного поколения.
+// Путь документа и ручные участки могли законно измениться после закрытия.
+function acceptedProduct(root,plan) {
+  const close=plan.history?.findLast(event=>event.generation===plan.generation &&
+    ["complete","cancel","supersede"].includes(event.action));
+  const path=receiptPath(plan);
+  const raw=read(root,path);
+  if(!raw) return failure("RECEIPT_MISSING");
+  const {receipt,checksum}=JSON.parse(raw);
+  if(close?.action!=="complete" || !close.operationId || close.revision!==intentOf(plan) ||
+     !validHistory(receipt) || checksum!==digest(receipt) || receipt.decision!=="accepted" ||
+     receipt.project!==plan.project || receipt.plan!==plan.id || receipt.generation!==plan.generation ||
+     receipt.operationId!==close.operationId || receipt.revision!==close.revision) return failure("RECEIPT_MISMATCH");
+  return {...ok,path,raw};
+}
+
+function archiveFacts(ctx) {
+  return digest({dependencies:ctx.facts.openDependencies,incoming:ctx.workspace?.incoming,
+    unavailable:ctx.workspace?.incomingUnavailable,workspace:ctx.workspace?.fingerprint,
+    rules:ctx.plan.requirements.filter(d=>!d.retired).map(d=>[d.id,ctx.syncViews.get(d.id)?.sourceRevision,
+      ...(ctx.syncViews.get(d.id)?.[archiveInputs]??[]),
+      ctx.syncIssues.get(d.id)?.reasons?.map(r=>r.code)])});
+}
+
+async function archiveEvents(events,progress) {
+  const effects=[];
+  for(const dispatch of events) {
+    const result=await dispatch(progress);
+    effects.push(...(result.effects??[]));
+    if(result.status!=="READY") return {...result,effects};
+  }
+  return {...ok,effects};
+}
+
+function prepareArchive(root,rows,input,options) {
+  const {action,when="manual",ageDays}=input;
+  for(const row of rows) {
+    const {ctx,prepared,id}=row;
+    if(prepared.status) continue;
+    const {source,plan}=ctx;
+    const end=plan.history?.findLast(event=>event.generation===plan.generation &&
+      ["complete","cancel","supersede"].includes(event.action));
+    if(end?.operationId && ["age","after-close"].includes(when)) row.closedAt=completedAt(root,plan.project,end.operationId);
+    prepared.access.archiveFacts=prepared.snapshot.archiveFacts=archiveFacts(ctx);
+    prepared.access.when=when;
+    if(action==="archive") prepared.access.ruleInputs=plan.requirements.flatMap(delta=>{
+      const source=options.sources?.[delta.source];
+      const view=ctx.syncViews.get(delta.id);
+      if(!view||delta.retired) return [];
+      if(view[archiveInputs]) return view[archiveInputs];
+      if(!["native","markdown"].includes(source?.type)) return [];
+      return [{path:source.path,digest:view.sourceRevision}];
+    });
+    const targets=[...planPaths(id),...planPaths(id,true),...Object.keys(prepared.files)];
+    row.conflicts=[];
+    for(const path of new Set(targets)) {
+      if(!path.startsWith("docs/plans/")||Object.hasOwn(source.files,path)) continue;
+      prepared.expected[path]=null;
+      try {if(read(root,path)!==null) row.conflicts.push(path);}
+      catch {row.conflicts.push(path);}
+    }
+  }
+  const archive=archiveSelection(rows,{action,when,ageDays},new Date().toISOString());
+  const reasons=archive.flatMap(row=>row.reasons.map(reason=>({status:row.status,...reason,target:row.id})));
+  if(reasons.length) return {prepared:{version:1,status:archive.some(r=>r.status==="BLOCKED")?"BLOCKED":"UNKNOWN",reasons,archive}};
+  if(action==="archive"&&rows.length>1) {
+    const moves=new Map(archive.flatMap(item=>item.paths.map(({from,to})=>[from,to])));
+    bindArchiveLinks(rows.map(({prepared,ctx})=>({
+      source:ctx.source,plan:prepared.result.plan,files:prepared.files
+    })),moves);
+  }
+  const parts=rows.map(row=>row.prepared);
+  const owners=rows.map(row=>row.owner).filter(Boolean);
+  if(owners.some(owner=>digest(owner)!==digest(owners[0]))) return {prepared:failure("OWNER_CONFIRMATION","UNKNOWN")};
+  const first=parts[0],rest=parts.slice(1);
+  const events=parts.filter(p=>p.after);
+  const files={},expected={};
+  for(const part of parts) {
+    for(const [path,value] of Object.entries(part.files)) {
+      if(Object.hasOwn(files,path) && (path.startsWith("docs/plans/")||value!==files[path]))
+        return {prepared:failure("ARCHIVE_CONFLICT")};
+      files[path]=value;
+    }
+    Object.assign(expected,part.expected);
+  }
+  const access={...first.access,...(rest.length&&{group:rest.map(p=>p.access)})};
+  const result={...first.result,archive,...(events.length&&{after:events.flatMap(p=>p.result.after)})};
+  const prepared={result,access,files,expected,snapshot:parts.map(p=>p.snapshot),
+    after:events.length?progress=>archiveEvents(events.map(p=>p.after),progress):undefined,
+    recheck:()=>{
+      for(const row of rows) {
+        const current=row.prepared.recheck?.();
+        if(current&&current.status!=="READY") return current;
+        if(when==="release") {
+          const current=evidenceStatus({...row.ctx,now:new Date().toISOString()},"release",row.ctx.facts.release);
+          if(current.status!=="READY") return current;
+        }
+      }
+      return ok;
+    }};
+  return {prepared,owner:owners[0]};
 }
 
 /** @param {import("../kernel/types.js").CoreOptions} options
@@ -616,24 +738,39 @@ export function createPlanStageCore(options) {
     const write=tool==="extensions"&&["preview","apply"].includes(mode);
     if(write&&mode==="preview") input.operationId??=randomUUID();
     const manage=tool==="extensions" && (write||["disable","enable"].includes(mode));
-    const capability=install?"installClient":manage?"manageExtension":tool==="workspace"&&mode!=="inspect"?"updateWorkspace":undefined;
+    const bind=tool==="desktop" && input.intent==="bind-planning" && ["preview","apply"].includes(mode);
+    const capability=bind?"write":install?"installClient":manage?"manageExtension":tool==="workspace"&&mode!=="inspect"?"updateWorkspace":undefined;
     const action=capability??"read";
     const actor=await identity(options,{project,action,operationId:input.operationId});
     const scope={project,policy,actor,action,capability,phase:mode,operationId:input.operationId};
-    const authorize=()=>tool==="desktop"&&mode!=="inspect"&&input.id?
+    const planning=tool==="desktop" && input.intent==="plan" && ["preview","apply"].includes(mode);
+    const authorize=()=>bind?authorizeCore(options,{...scope,operation:"desktop",assignment:true}):
+      tool==="desktop"&&!planning&&mode!=="inspect"&&input.id?
       desktopAccess(input,scope):authorizeCore(options,scope);
     const access=await authorize();
     if(access.status!=="READY") return access;
+    const desktopScope={root,actor,mode,config,adapter:options.desktop};
+    if(bind) return bindPlanningSession(desktopScope,input,authorize,()=>settingsCurrent(config));
+    if(planning) {
+      const result=await desktopPlan(desktopScope,input,change);
+      return result.status==="READY"?result:{...result,nextActions:result.reasons.some(r=>r.code==="PLANNING_BINDING_REQUIRED")?
+        ["bind-planning","propose"]:["propose"]};
+    }
     if(tool==="desktop") {
       let subject;
       return desktopTool({root,project,actor,adapter:options.desktop,mode,input,authorize,settingsRevision:digest(config),
         read:request=>inspect(request,false,ctx=>{subject=ctx;}),
         validate:()=>validateReadView(subject,config),
-        evaluate:parent=>evaluateRead({action:"begin",id:input.id,unit:input.unit},{ctx:subject,parent})});
+        evaluate:parent=>digest(subject.actor)===digest(actor)
+          ?evaluateRead({action:"begin",id:input.id,unit:input.unit},{ctx:subject,parent})
+          :failure("IDENTITY_CHANGED")});
     }
-    if(tool==="workspace") return workspaceTool({root,project,options,actor,mode,input,authorize});
+    if(tool==="workspace") return workspaceTool({root,project,options,actor,mode,input,authorize,
+      validate:()=>settingsCurrent(config)});
     if(tool==="clients" && mode==="list") return clients.list();
-    if(write) return writeExtension(root,extensions,scope,input,authorize);
+    if(write && Object.hasOwn(input,"candidate"))
+      return changeRegistration(root,extensions,config,scope,input,authorize,()=>settingsCurrent(config));
+    if(write) return writeExtension(root,extensions,scope,input,authorize,config);
     if(install||manage) {
       const preview=install?mode==="preview":!input.digest;
       if(!preview && (!input.operationId || !input.digest)) return failure("PREVIEW_REQUIRED");
@@ -651,17 +788,21 @@ export function createPlanStageCore(options) {
       },preview,authorize);
     }
     if(tool==="extensions") {
-      if(mode==="list") return {...ok,extensions:extensions.list()};
+      if(mode==="list") return {...ok,extensions:[...extensions.list(),...config.declarations??[]]};
       if(mode==="validate") {
         const missing=(policy.extensions?.required??[]).filter(id=>!extensions.inspect(id).enabled);
         return missing.length?{...failure("EXTENSION_REQUIRED","UNKNOWN"),missing}:extensions.validate();
       }
-      if(mode==="inspect") return extensions.inspect(input.id);
+      if(mode==="inspect") {
+        const declaration=config.declarations?.find(row=>row.id===input.id);
+        return declaration?{...ok,...declaration}:extensions.inspect(input.id);
+      }
     }
     return failure("INVALID_TOOL");
   }
   const summaries=new Map();
-  async function searchPlans({project,policy,actor,action},term,strict=false) {
+  async function searchPlans(config,actor,action,term,strict=false) {
+    const {project,policy}=config;
     const plans=[],documents=[],paths=new Map();
     const full=options.observe||action==="explore";
     const cache=full?null:summaries;
@@ -679,9 +820,31 @@ export function createPlanStageCore(options) {
       }
       visible.push(entry);
     }
-    // Проверка прав последней строки могла изменить и первую.
+    const findings={};
+    if(action==="explore") {
+      // Для подсказок к создаваемому плану запрос остаётся локальным.
+      if(!strict&&options.extensions) {
+        const trust=extensionScope(config,extensions,null,{providers:["requirements"]});
+        if(trust.status!=="READY") return trust;
+      }
+      Object.assign(findings,await explore({root,actor,project,options:strict?{}:options,query:term,
+        plans:visible.map(entry=>entry.source.plan)}));
+      if(!strict&&!extensions.provider("requirements")?.source) {
+        const supplied=await searchRules(extensions,{query:term,project,actor});
+        if(supplied.status!=="READY") return supplied;
+        findings.rules.push(...supplied.value.matches);
+      }
+    }
+    const current=await authorizeCore(options,{project,policy,actor,action,phase:"read",
+      ...(strict&&{operation:"explore"})});
+    if(current.status!=="READY") return current;
+    // Локальный список не вызывает внешних клиентов. Настройки перечитываем
+    // в пределах уже найденного для этого чтения хранилища Git.
+    const localList=action==="list"&&!options.observe&&!options.identify;
+    if(!settingsCurrent(config,localList?config.area:undefined)) return failure("STALE_REVISION","UNKNOWN");
+    // Последняя проверка прав или поиск по источникам могли изменить и первую строку.
     for(const {row,path,source} of visible) {
-      if(options.observe) {
+      if(full||options.identify) {
         let current;
         try {current=load(root,row.id);} catch { /* Изменён после описи. */ }
         if(current?.revisions.files!==row.revisions.files) {
@@ -693,17 +856,25 @@ export function createPlanStageCore(options) {
       paths.set(row.id,path);
       if(!term||[row.id,row.title,row.goal].some(t=>t.toLowerCase().includes(term))) plans.push(row);
     }
-    return {plans,documents,paths,issues,partial:issues.length>0};
+    if(action==="explore") for(const key of ["decisions","alternatives","questions"])
+      findings[key]=findings[key].filter(item=>paths.has(item.plan));
+    return {...ok,plans,documents,paths,issues,findings,partial:issues.length>0||Boolean(findings.unavailable?.length)};
   }
 
-  async function relatedPlans({project,policy,actor},candidate) {
+  function settingsCurrent(config,knownArea) {
+    try {return digest(settings(root,options,knownArea))===digest(config);}
+    catch {return false;}
+  }
+
+  async function relatedPlans(config,actor,candidate) {
+    const {project,policy}=config;
     const query=(candidate.goal.trim()||candidate.title).toLowerCase();
     const scope={project,policy,actor,action:"explore"};
     const access=await authorizeCore(options,{...scope,operation:"explore",phase:"read"});
     if(access.status!=="READY") return [];
-    const {plans,documents,paths}=await searchPlans(scope,query,true);
-    // Введённую цель ищем только в локальных планах, без обращения к поставщикам правил.
-    const {decisions}=await explore({root,actor,project,options:{},query,plans:documents});
+    const view=await searchPlans(config,actor,"explore",query,true);
+    if(view.status!=="READY") return [];
+    const {plans,documents,paths,findings:{decisions}}=view;
     const ids=new Set([...plans.map(p=>p.id),...decisions.map(d=>d.plan)]);
     return documents.filter(p=>ids.has(p.id) && p.id!==candidate.id && p.status!=="cancelled" &&
       p.archivedStatus!=="cancelled").map(({id,status})=>({id,status,path:paths.get(id)}));
@@ -717,7 +888,7 @@ export function createPlanStageCore(options) {
   function validateReadView(ctx,config=ctx.config) {
     try {
       if((config===ctx.config || digest(config)===digest(ctx.config)) &&
-         digest(settings(root,options))===digest(config) &&
+         settingsCurrent(config) &&
          load(root,ctx.plan.id)?.revisions.files===ctx.source?.revisions.files &&
          (!ctx.statePath || read(config.area,ctx.statePath)===ctx.stateRaw) &&
          (!ctx.registryPath || read(config.area,ctx.registryPath)===ctx.registryRaw) &&
@@ -728,7 +899,7 @@ export function createPlanStageCore(options) {
   async function evaluateRead(request,{ctx,view,parent,capture}={}) {
     let snapshot;
     const remember=row=>{snapshot=row;capture?.(row);};
-    const result=await safeCall(()=>evaluateAction(req=>change(req,true,remember,parent,view,ctx),request));
+    const result=await safeCall(()=>evaluateAction(req=>change(req,true,{capture:remember,parent,view,readContext:ctx}),request));
     // Сводка проверяется целиком после всех строк.
     if(!ctx && snapshot) {
       const current=validateReadView(snapshot);
@@ -780,23 +951,17 @@ export function createPlanStageCore(options) {
       const current=validateReadView({config,source:authorizedSource,plan:{id:input.id}});
       if(current.status!=="READY") return current;
     }
-    if(action==="doctor") return doctor(root,options,config,actor,()=>searchPlans({project,policy,actor,action}));
+    if(action==="doctor") return doctor(root,options,config,actor,()=>searchPlans(config,actor,action));
     if(action==="inspectImport") return inspectImport(root,input,validId,includeText);
     if(action==="catalog") return {...ok,actions,operations:operationCatalog(options),policy,project,clients:clients.list().clients,
-      extensions:extensions.list(),migrationWrite:Boolean(options.migration?.exclusive),
+      extensions:[...extensions.list(),...config.declarations??[]],migrationWrite:Boolean(options.migration?.exclusive),
       capabilities:{desktop:Boolean(options.desktop),registry:Boolean(options.registry),requirements:Object.keys(options.sources??{})}};
     if(action==="list"||action==="explore") {
       const term=(input.query??"").toLowerCase();
       const {pending,migration}=await visibleJournal(root,options,config,actor,action);
-      const {plans,documents,issues,partial:incomplete}=await searchPlans({project,policy,actor,action},term);
-      let partial=incomplete;
-      const findings=action==="explore"?await explore({root,project,actor,options,query:term,plans:documents}):{};
-      if(action==="explore") {
-        const supplied=await searchRules(extensions,{query:term,project,actor});
-        if(supplied.status!=="READY") return supplied;
-        findings.rules.push(...supplied.value.matches);
-      }
-      if(findings.unavailable?.length) partial=true;
+      const view=await searchPlans(config,actor,action,term);
+      if(view.status!=="READY") return view;
+      const {plans,partial,issues,findings}=view;
       return {...ok,project,plans,partial,issues,...findings,pending,migration};
     }
     if(action==="compare") return subject?.project===project?compare(root,subject,input):failure("PLAN_MISSING");
@@ -812,7 +977,7 @@ export function createPlanStageCore(options) {
       return {...ok,...data,historical:true};
     }
 
-    const ctx=await context(root,options,{...input,action:"status"},actor,config,undefined,authorizedSource);
+    const ctx=await context(root,options,{...input,action:"status"},actor,config,undefined,authorizedSource,action);
     if(ctx.status!=="READY") return ctx;
     const allowed=checkAccess({...ctx,action,assignment:true});
     if(allowed.status!=="READY") return allowed;
@@ -831,6 +996,7 @@ export function createPlanStageCore(options) {
       return current.status==="READY"?ctx.checkView.view:current;
     }
     if(!["status","context","next","continue","history","candidates"].includes(action)) return failure("INVALID_ACTION");
+    if(action==="context") ctx.attempts=await verificationHistory(root,ctx,authorizeReplay(actor));
     const result=await detail(ctx,input,(request,record,view)=>readDecision(ctx,request,view,record),options,validateReadView);
     const response=await projections(extensions,ctx,action,result);
     const current=validateReadView(ctx);
@@ -841,18 +1007,45 @@ export function createPlanStageCore(options) {
   function evaluateBindings({action,actor,plan,unit,subject}) {
     return extensions.evaluate(action,{project:plan.project,actor,plan,unit,subject,revision:intentOf(plan)});
   }
-  function authorizeReplay(actor) {
+  function authorizeReplay(actor,rollback=false) {
     return async entry=>{
+      if(entry.access?.group) {
+        const {group,...first}=entry.access;
+        const authorize=authorizeReplay(actor,rollback);
+        for(const access of [first,...group]) {
+          const current=await authorize({...entry,access:{...access,ownerConsent:first.ownerConsent}});
+          if(current.status!=="READY") return current;
+        }
+        return ok;
+      }
       if(!entry.access || entry.access.tool) {
-        const {project,policy}=settings(root,options);
+        const current=settings(root,options);
+        const {project,policy}=current;
+        if(entry.access?.registration) return authorizeCore(options,{actor,project,policy,action:"manageExtension",
+          capability:"manageExtension",phase:entry.phase,operationId:entry.operationId});
+        if(entry.access?.write && entry.phase==="external") {
+          const trust=extensionScope(current,extensions,null,{providers:[entry.access.write.kind]});
+          if(trust.status!=="READY") return trust;
+          if(entry.access.write.authority && entry.access.write.authority!==trust.graph.digest)
+            return failure("EXTENSION_CHANGED","UNKNOWN");
+        }
         if(entry.access?.tool==="settings") return authorizeCore(options,{actor,project,policy,action:"manageSettings",
           capability:"manageSettings",phase:entry.phase,operationId:entry.operationId});
+        if(entry.access?.tool==="desktop" && entry.access.intent==="bind-planning")
+          return authorizeCore(options,{actor,project,policy,action:"write",capability:"write",operation:"desktop",
+            assignment:true,phase:entry.phase,operationId:entry.operationId});
         if(entry.access?.tool==="desktop") return desktopAccess(entry.access,
           {actor,project,policy,action:"recover",phase:entry.phase,operationId:entry.operationId});
         return authorizeCore(options,{actor,project,policy,action:"recover",phase:entry.phase,
           capability:entry.phase==="external"?entry.access?.action:undefined});
       }
       const {plan,unit,action,policyDigest,workspace,config}=entry.access;
+      if(entry.access.rollbackSource) {
+        const {policy}=settings(root,options);
+        const access=await authorizeCore(options,{actor,project:entry.project,policy,subject:entry.access.rollbackSource,
+          action:"read",operation:"rollback",phase:entry.phase});
+        if(access.status!=="READY") return access;
+      }
       const current=settings(root,options);
       const pending=["external","after","pending"].includes(entry.phase);
       const active=await identity(options,{project:entry.project,id:plan.id,operationId:entry.operationId,
@@ -861,14 +1054,21 @@ export function createPlanStageCore(options) {
       const scope={plan,unit,subject:entry.access.subject,mode:entry.access.mode,selectionMode:entry.access.selectionMode,
         focus:entry.access.focus,delta:entry.access.delta,action:pending?action:"readAssignment",policy:current.policy,
         operationId:entry.operationId,id:plan.id,actor,now:new Date().toISOString()};
+      const dependencies=entry.result?.archive?.find(item=>item.id===plan.id)?.dependencies??[];
+      const visibleArchive=view=>dependencies.every(row=>view?.projects?.some(p=>p.id===row.project&&p.status==="READY"));
       if(!pending) {
         const access=await authorizeCore(options,{...scope,project:entry.project,assignment:true,subject:plan,phase:"read"});
+        if(access.status!=="READY") return access;
+        if(entry.access.syncSteps?.length) {
+          const visible=await authorizeSyncHistory(root,options,actor,entry);
+          if(visible.status!=="READY") return visible;
+        }
         const basis=entry.result?.decision?.workspaceBasis;
-        if(access.status!=="READY" || !basis?.length) return access;
+        if(!basis?.length&&!dependencies.length) return access;
         // Повтор возвращает прежний исход, но право видеть проекты проверяется заново.
         await attachWorkspace(scope,options);
         const visible=scope.workspace?.projects;
-        if(basis.some(row=>!visible?.some(project=>project.id===row.project)))
+        if(!visibleArchive(scope.workspace)||basis?.some(row=>!visible?.some(project=>project.id===row.project)))
           return failure("DEPENDENCY_UNKNOWN","UNKNOWN");
         return access;
       }
@@ -876,6 +1076,16 @@ export function createPlanStageCore(options) {
         return failure("STALE_POLICY");
       const check=await context(root,options,scope,actor,current,structuredClone(plan));
       if(check.status!=="READY") return check;
+      if(entry.access.extensionDigest && check.extensionGraph?.digest!==entry.access.extensionDigest)
+        return failure("EXTENSION_CHANGED","UNKNOWN");
+      if(entry.access.planning && entry.phase!=="after") {
+        const chat=await planningThread(root,options.desktop,entry.access.planning.thread);
+        if(chat.status!=="READY") return chat;
+        if(digest(chat)!==digest(entry.access.planning)) return failure("STALE_PREVIEW");
+        const decision=planningReview(check);
+        if(decision.status!=="READY") return decision;
+        if(digest(decision.review)!==digest(entry.result.independentReview)) return failure("APPROVAL_STALE");
+      }
       if(entry.access.ownerDigest) {
         const owner=prepareOwner(check,actionFor({action,unit}));
         if(check[pendingOwner]!==entry.access.ownerDigest) return failure("OWNER_CHANGED");
@@ -890,7 +1100,19 @@ export function createPlanStageCore(options) {
         const bound=await evaluateBindings(check);
         if(bound.status!=="READY") return bound;
       }
-      await attachWorkspace(check,options,scope);
+      // Возврат исходных байтов не переносит результат и не публикует
+      // основания прежнего решения. Право записи каждого плана остаётся обязательным.
+      if(rollback && entry.phase==="pending" && entry.access.archiveFacts && ["archive","restore"].includes(action))
+        return permission(check,{action});
+      await attachWorkspace(check,options,{...scope,syncSteps:entry.access.syncSteps});
+      if(!visibleArchive(check.workspace)) return failure("DEPENDENCY_UNKNOWN","UNKNOWN");
+      if(entry.access.archiveFacts && action==="archive" && entry.phase!=="after") {
+        if(archiveFacts(check)!==entry.access.archiveFacts) return failure("ARCHIVE_CHANGED");
+        if(entry.access.when==="release") {
+          const release=evidenceStatus({...check,now:new Date().toISOString()},"release",check.facts.release);
+          if(release.status!=="READY") return release;
+        }
+      }
       if(entry.access.resultDigest) {
         if(digest(check.facts.resultInputs)!==entry.access.resultDigest) return failure("RESULT_CHANGED");
         const current=resultStatus(check);
@@ -905,7 +1127,7 @@ export function createPlanStageCore(options) {
         return failure("PERMISSION_DENIED");
       // Применённый резерв подтверждает реестр. Повторно захватывать его нельзя.
       if(["claim","release","assign"].includes(action)) return decide({...check,action:"readAssignment",unit:undefined});
-      const decision=permission(check,{action,unit,subject:entry.access.subject,delta:entry.access.delta});
+      const decision=permission(check,{action,unit,reference:entry.access.reference,subject:entry.access.subject,delta:entry.access.delta});
       if(decision.status==="READY" && entry.access.decisionMarker) {
         const {approval}=entry.result;
         const request={action,unit,subject:entry.access.subject,type:entry.access.type??approval?.type};
@@ -918,6 +1140,8 @@ export function createPlanStageCore(options) {
         const {marker}=transitionEvents(plan,plan,request,check.state.events,extensions,transition);
         if(marker!==entry.access.decisionMarker) return failure("DECISION_CHANGED");
       }
+      if(decision.status==="READY" && action==="complete" && entry.phase!=="after" &&
+         !sameDecisionBasis(check,decision,entry.result.receipt)) return failure("DECISION_CHANGED");
       if(decision.status==="READY" && action==="complete" && entry.phase==="pending" && entry.access.syncSteps &&
          check.planning.sync.some(row=>row.state!=="synchronized")) return failure("SYNC_PENDING","UNKNOWN");
       if(decision.status==="READY" && entry.phase==="pending" && entry.access.syncSteps &&
@@ -925,18 +1149,28 @@ export function createPlanStageCore(options) {
       return decision;
     };
   }
-  async function change(input,preview,capture,parent,view,readContext) {
-    if(!actions.includes(input.action) || ["actor","facts","policy","provider","project"].some(k=>Object.hasOwn(input,k)))
+  async function change(input,preview,{capture,parent,view,readContext,planning}={}) {
+    if(!actions.includes(input.action) || ["actor","facts","policy","provider","project","desktopThread"].some(k=>Object.hasOwn(input,k)))
       return failure("INVALID_REQUEST");
     input=structuredClone(input);
     const config=readContext?.config??settings(root,options);
     const {project}=config;
     if(!preview && (!input.operationId||!input.digest)) return failure("PREVIEW_REQUIRED");
     const operationId=input.operationId??randomUUID();
-    const id=input.id??(creates(input.action)?"PLAN-"+digest(operationId).slice(0,12):undefined);
+    const moving=["archive","restore"].includes(input.action);
+    const ids=input.ids??[input.id];
+    if(input.ids!==undefined&&(!moving||input.id!==undefined||!Array.isArray(input.ids)) ||
+       moving&&(!ids.length||!ids.every(validId)||new Set(ids.map(id=>id.toLowerCase())).size!==ids.length||
+         input.action==="restore"&&input.when!==undefined || input.ageDays!==undefined&&input.when!=="age")) return failure("ARCHIVE_SELECTION");
+    const id=ids[0]??(creates(input.action)?"PLAN-"+digest(operationId).slice(0,12):undefined);
     const actor=await identity(options,{project,id,action:input.action,operationId});
+    // Только begin становится разрешением продолжить от лица читателя.
+    // Остальные строки сводки оцениваются для исполнителей своих операций.
+    if(readContext && input.action==="begin" && digest(actor)!==digest(readContext.actor))
+      return failure("IDENTITY_CHANGED");
     if(view && digest(actor)!==digest(view.actor)) return failure("IDENTITY_CHANGED");
-    const request={...input,project,id,actor,operationId};
+    if(planning && digest(actor)!==digest(planning.actor)) return failure("IDENTITY_CHANGED");
+    const request={...input,project,id,actor,operationId,...(planning&&{desktopThread:planning.input.thread})};
     let params=request;
     // Повтор завершённой операции читает журнал даже после перемещения источника.
     if(Object.hasOwn(input,"importSource") && !lookupOperation(config.area,request)) {
@@ -951,11 +1185,24 @@ export function createPlanStageCore(options) {
         mapping:Object.fromEntries(view.proposals.map(({index,id})=>[index,id]))};
       params={...request,units,documents:{...request.documents,imported}};
     }
-    async function resolve() {
+    async function resolve(id) {
       const current=readContext?.config??settings(root,options);
       if(current.project!==project) return failure("WRONG_PROJECT");
       const scopeOptions=view?connectProviders({...providers,observe:view.observe}):options;
-      const ctx=await context(root,scopeOptions,params,actor,current,undefined,readContext?.source);
+      let rollbackSource;
+      if(input.action==="rollback") {
+        if(!validId(input.previous)) return failure("PREVIOUS_PLAN_REQUIRED");
+        rollbackSource=load(root,input.previous);
+        const from=rollbackSource?.plan;
+        if(from?.project!==project) return failure("RELATED_PLAN_MISSING");
+        const access=await authorizeCore(options,{project,actor,policy:current.policy,subject:from,
+          action:"read",operation:"rollback",phase:"read"});
+        if(access.status!=="READY") return access;
+        if((from.status==="archived"?from.archivedStatus:from.status)!=="completed") return failure("INVALID_TRANSITION");
+        params={...request,rollbackOf:{id:from.id,generation:from.generation,revision:intentOf(from)}};
+      }
+      const ctx=await context(root,scopeOptions,{...params,id},actor,current,undefined,readContext?.source);
+      if(rollbackSource) ctx.rollbackSource=rollbackSource;
       if(ctx.status!=="READY") return ctx;
       const access=operationAccess(ctx,input);
       if(access.status!=="READY") return access;
@@ -968,23 +1215,75 @@ export function createPlanStageCore(options) {
       if(readContext?.workspaceFor && digest(actor)===digest(readContext.actor)) {
         if(ctx.source.revisions.files!==readContext.source.revisions.files) return failure("STALE_REVISION","UNKNOWN");
         ctx.workspaceFor=readContext.workspaceFor;
+        if(readContext.refreshWorkspace) ctx.refreshWorkspace=time=>readContext.refreshWorkspace(time,params);
         ctx.workspace=ctx.workspaceFor(params);
       } else await attachWorkspace(ctx,options,params);
       if(options.identify && digest(actor)!==digest(await identity(options,{project,id,action:input.action,operationId})))
         return failure("IDENTITY_CHANGED");
       return ctx;
     }
-    async function buildChange() {
-      const ctx=await resolve();
+    async function buildOne(id) {
+      if(planning && !planning.current()) return {prepared:failure("STALE_PREVIEW")};
+      const ctx=await resolve(id);
       if(ctx.status!=="READY") return {prepared:ctx};
       capture?.(ctx);
       const owner=prepareOwner(ctx,actionFor(input));
-      const prepared=await (input.action==="sync"?sync(ctx,request,options,root):prepare(ctx,request,options,root));
+      const prepared=await (input.action==="sync"?sync(ctx,request,options,root):prepare(ctx,{...request,id},options,root));
+      if(!prepared.status && (input.action==="revert"||ctx.rollbackSource)) {
+        const product=acceptedProduct(root,ctx.rollbackSource?.plan??ctx.plan);
+        if(product.status!=="READY") return {prepared:product};
+        prepared.expected[product.path]=product.raw;
+      }
+      if(ctx.rollbackSource && !prepared.status) {
+        Object.assign(prepared.expected,ctx.rollbackSource.files);
+        prepared.access.rollbackSource=ctx.rollbackSource.plan;
+      }
+      if(ctx.config.declarationFiles && !prepared.status)
+        Object.assign(prepared.expected,ctx.config.declarationFiles);
+      if(ctx.extensionGraph && !prepared.status) {
+        const graph=ctx.extensionGraph;
+        prepared.access.extensionDigest=prepared.snapshot.extensions=graph.digest;
+        const recheck=prepared.recheck;
+        prepared.recheck=()=>{
+          if(!settingsCurrent(ctx.config)) return failure("STALE_PREVIEW");
+          if(ctx.activeModules.some(id=>!extensions.inspect(id).enabled))
+            return failure("EXTENSION_REQUIRED","UNKNOWN");
+          return recheck?.()??ok;
+        };
+      }
       if(owner && !prepared.status) prepared.access.ownerDigest=ctx[pendingOwner];
-      return {prepared,owner};
+      if(planning && !prepared.status) {
+        // resolve и prepare ждут наблюдателей. Покой чата и профиль нужно
+        // проверять после них, перед синхронной сверкой решения и текста.
+        const chat=await planningThread(root,options.desktop,planning.input.thread);
+        if(chat.status!=="READY") return {prepared:chat};
+        if(chat.profileHash!==planning.slot.value.profileHash) return {prepared:failure("DESKTOP_PROFILE_CHANGED","UNKNOWN")};
+        prepared.expected[planning.slot.path]=planning.slot.raw;
+        prepared.snapshot.planningView=planning.nonce;
+        prepared.previewCurrent=planning.current;
+        return {prepared:bindPlanning(ctx,prepared,chat,planning.input,preview),owner};
+      }
+      return {prepared,owner,ctx};
+    }
+    async function buildChange() {
+      if(!moving) return buildOne(id);
+      const rows=[];
+      for(const key of ids) {
+        const row=await safeCall(()=>buildOne(key));
+        rows.push({id:key,...(row.status?{prepared:row}:row)});
+      }
+      return prepareArchive(root,rows,input,options);
     }
     async function prepareChange() {
       const {prepared,owner}=await buildChange();
+      if(planning && !prepared.status) {
+        const expected=digest(prepared);
+        prepared.recheck=async()=>{
+          const {prepared:latest}=await buildChange();
+          if(latest.status) return latest;
+          return settingsCurrent(config)&&digest(latest)===expected?ok:failure("STALE_PREVIEW");
+        };
+      }
       if(!owner || prepared.status) return prepared;
       const snapshot=digest(prepared);
       prepared.owner=ownerGate(owner,options,async challenge=>{
@@ -1001,11 +1300,18 @@ export function createPlanStageCore(options) {
       });
       return prepared;
     }
-    let result=await transact(root,request,prepareChange,preview,authorizeReplay(actor),parent);
+    const replay=authorizeReplay(actor);
+    let result=await transact(root,request,prepareChange,preview,entry=>{
+      if(planning) {
+        const consent=desktopConsent(entry.result,"plan",planning.input);
+        if(consent.status!=="READY") return consent;
+      }
+      return replay(entry);
+    },parent);
     // Подсказка не меняет намерение и не хранится в журнале. Повтор чужих ID
     // после отзыва прав не должен раскрывать прежние результаты поиска.
     if(preview && result.plan && ["create","propose"].includes(input.action)) {
-      const matches=await safeCall(()=>relatedPlans({project,policy:config.policy,actor},result.plan));
+      const matches=await safeCall(()=>relatedPlans(config,actor,result.plan));
       result.related=Array.isArray(matches)?matches:[];
     }
     if(!preview && ["sync","complete"].includes(input.action) && result.reasons?.[0]?.code==="RECOVERY_REQUIRED") {
@@ -1029,6 +1335,13 @@ export function createPlanStageCore(options) {
         if(access.action==="verify"&&!ctx.checks.explain) return runChecks(ctx.checks);
         if(access.syncSteps) return recoverSync(root,options,actor,entry);
         return failure("OUTCOME_UNKNOWN","UNKNOWN");
+      }
+      if(phase==="after"&&entry.access?.group) {
+        const events=[entry.access,...entry.access.group].map(a=>a.decisionEvent).filter(Boolean);
+        if(!progress || events.some(e=>options.extensions?.signature(e.event)!==e.signature))
+          return failure("HOOK_RECONCILE","UNKNOWN");
+        return archiveEvents(events.map(e=>step=>options.extensions.dispatch(e.event,e.context,false,step)),
+          {...progress,resolve:options.resolveOutcome});
       }
       const savedEvent=phase==="before"?entry.access?.beforeEvent:phase==="after"?entry.access?.decisionEvent:undefined;
       if(savedEvent) {
@@ -1077,11 +1390,12 @@ export function createPlanStageCore(options) {
   const wrap=fn=>input=>safeCall(()=>fn(input));
   return Object.freeze({read:wrap(inspect),preview:wrap(input=>change(input,true)),apply:wrap(input=>change(input,false)),
     recover:wrap(async input=>{
+      input=structuredClone(input);
       if(input.mode!==undefined&&!["finish","rollback"].includes(input.mode)) return failure("INVALID_RECOVERY_MODE");
       const {project}=settings(root,options);
       const actor=await identity(options,{project,action:"recover"});
       const access=await authorizeCore(options,{project,policy:settings(root,options).policy,actor,action:"recover",phase:"read",assignment:true});
       if(access.status!=="READY") return access;
-      return recover(root,{...input,project,actor},resolveOutcome(actor),authorizeReplay(actor));
+      return recover(root,{...input,project,actor},resolveOutcome(actor),authorizeReplay(actor,input.mode==="rollback"));
     }),migration,tools:wrap(tools),extensions});
 }

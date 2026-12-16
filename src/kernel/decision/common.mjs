@@ -83,6 +83,9 @@ export function publicApproval(record) {
 export function publicEvidence(used, reviews = undefined) {
   const approvals = [...new Set(used.approvals)].map(publicApproval)
   return {
+    ...(used.reviewOrder && { reviewOrder: [...new Set(used.reviewOrder)].map(record => ({
+      ...publicApproval(record), role: 'review', ...(record.source === 'agent' && { reportVerified: record.reportVerified })
+    })) }),
     approvals: reviews ? [
       ...[...new Set(reviews)].map(r => ({ ...publicApproval(r), role: 'review' })),
       ...approvals.map(r => ({ ...r, role: 'acceptance' }))

@@ -1130,3 +1130,205 @@ test("C15. Диагностика в Chrome доступна при частич
   assert.equal(readFileSync(file,"utf8").includes("<!-- unit:ST-01 -->"),false);
   assert.deepEqual(errors,[]);
 });
+
+test("C16. Подтверждение Desktop требует отдельного согласия на текущие права",async t=>{
+  let sends=0;
+  const desktop={probe:async()=>({profileHash:"local",permissions:"desktop-current",canImplement:true}),
+    read:async id=>({id,cwd:root,status:{type:"idle"}}),confirmIntent:async()=>true,lookup:async()=>({status:"UNKNOWN"}),
+    queue:async()=>({data:[],nextCursor:null}),
+    turns:async()=>({data:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1}],nextCursor:null}),
+    enqueue:async()=>{sends++;return {queueId:"one"}}};
+  const {root,page,click,idle,b,errors}=await start(t,{desktop});
+  await click("Контекст");
+  await idle();
+  const dialog=page.locator("dialog");
+  await dialog.getByText("Desktop",{exact:true}).click();
+  await dialog.getByLabel("ID чата").fill("bound");
+  await click("Проверить доступ",dialog);
+  await idle();
+  assert.ok(await b("Подтвердить",dialog).isDisabled());
+  assert.match(await dialog.innerText(),/desktop-current/);
+  assert.equal(sends,0);
+  await dialog.getByRole("checkbox",{name:/текущие права/}).check();
+  await click("Подтвердить",dialog);
+  await idle();
+  assert.equal(sends,1);
+  assert.deepEqual(errors,[]);
+});
+
+test("C16. Без Desktop можно скопировать точное поручение без права записи",async t=>{
+  const {root,page,click,idle,errors,check}=await start(t);
+  const before=await check();
+  const context=await createPlanStageCore({root}).read({action:"context",id:"timer",unit:"T-01"});
+  await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>window.copied=text}}));
+  await click("Контекст");
+  await idle();
+  const dialog=page.locator("dialog");
+  await click("Показать",dialog);
+  await idle();
+  assert.equal(await dialog.getByRole("button",{name:"Скопировать поручение"}).count(),1);
+  assert.match(context.text,/без записи/i);
+  assert.match(context.text,/T-01/);
+  assert.ok(context.text.includes(before.revisions.intent));
+  await click("Скопировать поручение",dialog);
+  await idle();
+  assert.equal(await page.evaluate(()=>window.copied),context.text);
+  assert.deepEqual((await check()).revisions,before.revisions);
+  assert.deepEqual(errors,[]);
+});
+
+test("C16. Связанный черновик в Chrome требует согласия на дизайн, текст и права",async t=>{
+  const {intentOf}=await import("../../dist/kernel/hash.mjs");
+  const {decisionPolicyDigest}=await import("../../dist/kernel/decision/common.mjs");
+  const observe=({plan,policy})=>plan.id==="alarm"?{authors:["local"],reviews:[{
+    subject:"plan",id:"bob",source:"user",type:"architecture",independent:true,authorized:true,
+    decision:"approved",revision:intentOf(plan),generation:1,policyDigest:decisionPolicyDigest(policy)}]}:{};
+  const desktop={probe:async()=>({profileHash:"local",permissions:"desktop-current",
+      canPlan:true,canOpen:true,canImplement:true,canDiscuss:true}),
+    read:async id=>({id,cwd:root,status:{type:"idle"}}),confirmIntent:async()=>true,
+    queue:async()=>({data:[],nextCursor:null}),
+    turns:async()=>({data:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1}],nextCursor:null})};
+  const {root,page,click,idle,b,errors,fill}=await start(t,{desktop,observe});
+  await click("Контекст");
+  await idle();
+  const dialog=page.locator("dialog");
+  assert.equal(await dialog.getByLabel("Действие Desktop").count(),1);
+  await dialog.getByText("Desktop",{exact:true}).click();
+  await dialog.getByLabel("Действие Desktop").selectOption("plan");
+  await dialog.getByLabel("ID чата").fill("bound");
+  await click("Проверить доступ",dialog);
+  await fill("ID плана","alarm");
+  await fill("Название","Сигнал");
+  await fill("Цель","Напомнить через 60 секунд");
+  await fill("Название шага","Включить сигнал");
+  await click("Просмотреть изменения",dialog);
+  await idle();
+  assert.ok((await dialog.innerText()).includes("PLANNING_BINDING_REQUIRED"));
+  assert.equal(await dialog.getByRole("button",{name:"Привязать чат"}).count(),1);
+  await click("Привязать чат",dialog);
+  await idle();
+  assert.match(await dialog.innerText(),/отменит прежние просмотры/);
+  assert.ok(await b("Подтвердить",dialog).isDisabled());
+  await dialog.getByRole("checkbox",{name:/текущие права/}).check();
+  await click("Подтвердить",dialog);
+  await idle();
+  await click("Вернуться к кандидату",dialog);
+  await idle();
+  assert.equal(await dialog.getByRole("checkbox").count(),3);
+  assert.match(await dialog.innerText(),/bob/);
+  const api=createPlanStageCore({root,observe});
+  for(const name of [/текущие права/,/дизайн/,/точный текст/]) {
+    assert.equal((await api.read()).plans.length,1);
+    assert.ok(await b("Подтвердить",dialog).isDisabled());
+    await dialog.getByRole("checkbox",{name}).check();
+  }
+  await click("Подтвердить",dialog);
+  await idle();
+  assert.equal((await api.read({action:"status",id:"alarm"})).plan?.status,"draft");
+  assert.deepEqual(errors,[]);
+});
+
+test("C18. Восстановление продукта и группы в Chrome",async t=>{
+  const {root,page,click,fill,idle,preview,apply,errors,check}=await start(t);
+  const api=createPlanStageCore({root});
+  async function change(input) {
+    const {operationId,digest}=await api.preview(input);
+    assert.equal((await api.apply({...input,operationId,digest})).status,"READY");
+  }
+  for(const unit of ["T-01","T-02"]) await change({action:"finish",id:"timer",unit});
+  await change({action:"complete",id:"timer"});
+  await change({action:"create",id:"other",goal:"Ещё",tasks:["Задача"]});
+  await change({action:"cancel",id:"other",reason:"Уже сделано"});
+  await click("Обновить");await idle();
+  async function actions() {
+    await page.getByText("Действия с планом",{exact:true}).click();
+  }
+  for(const name of ["В архив","Восстановить"]) {
+    await actions();
+    await click(name);
+    await fill("ID планов через запятую","timer,other");
+    await click("Просмотреть изменения");await idle();
+    const dialog=await page.locator("dialog").innerText();
+    for(const id of ["timer","other"]) assert.ok(dialog.includes("docs/plans/.archive/"+id+".md"));
+    await apply();
+    assert.equal((await check()).plan.status,name==="В архив"?"archived":"completed");
+  }
+  await actions();
+  await click("Восстановить продукт");
+  await fill("ID плана (необязательно)","undo");
+  await fill("Название","Восстановить таймер");
+  await fill("Цель","Вернуть исходное значение");
+  await fill("Название шага","Уменьшить время ожидания");
+  await fill("ID проверки","CHECK");
+  await fill("Причина","Ожидание слишком долгое");
+  await preview();
+  const result=await api.read({action:"status",id:"undo"});
+  assert.equal(result.plan.previous,"timer");
+  assert.equal(result.plan.checks[0].id,"CHECK");
+  assert.equal(result.plan.status,"draft");
+  assert.deepEqual(errors,[]);
+});
+
+test("C19. Обзор и список считают один обязательный лист независимо от приёмки",async t=>{
+  const {browser,root}=await setup(t);
+  const policy={acceptance:{mode:"manual"}};
+  const api=createPlanStageCore({root,policy});
+  const id="timer";
+  async function change(input) {
+    const {operationId,digest}=await api.preview({id,...input});
+    const result=await api.apply({id,...input,operationId,digest});
+    assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  }
+  await change({action:"create",goal:"Таймер",units:[
+    {id:"G",kind:"group",title:"Группа"},{id:"ST-01",parent:"G",kind:"stage",title:"Этап"},
+    {id:"A",parent:"ST-01",title:"Работа"},{id:"B",title:"Дополнение",required:false},{id:"C",title:"Снять"}]});
+  await change({action:"retire",unit:"C",reason:"Другой план"});
+  await change({action:"finish",unit:"A"});
+  const app=await startUI(root,{core:{policy}});
+  t.after(()=>app.close());
+  const page=await browser.newPage({locale:"ru-RU"});
+  await page.goto(app.url);
+  const bar=page.getByRole("progressbar",{name:"Выполнено"});
+  assert.deepEqual(await bar.evaluate(p=>[p.value,p.max]),[1,1]);
+  assert.match(await page.locator(".hero").innerText(),/Подтверждено\s+0 \/ 1/);
+  await change({action:"accept"});
+  await change({action:"complete"});
+  await page.reload();
+  await bar.waitFor();
+  assert.match(await page.locator(".hero").innerText(),/Подтверждено\s+1 \/ 1/);
+  await page.getByRole("button",{name:"Планы",exact:true}).click();
+  assert.match(await page.locator("section").innerText(),/1 \/ 1/);
+});
+
+test("C19. Поставка показывает время прошлого наблюдения с пометкой о недоступности",async t=>{
+  const observedAt="2026-03-10T12:00:00Z";
+  const policy={delivery:{strategy:"plan",provider:"git",target:"main"}};
+  const {page,click}=await start(t,{policy,observe:({plan})=>({deliveries:[{
+    id:"git",source:"git",project:plan.project,plan:plan.id,units:[...plan.units.map(u=>u.id),"plan"],author:"alice",
+    target:"main",input:"change",output:"tree",authorized:true,integrated:true,complete:true,preserved:true,
+    revoked:false,unavailable:true,revision:coreDecision.decisionRevision(plan),
+    policyDigest:coreDecision.decisionPolicyDigest(policy),observedAt}]})});
+  await page.locator("nav summary").click();
+  await click("Поставка");
+  assert.match(await page.locator("section").innerText(),/Актуальность неизвестна.*Поставлено.*2026-03-10T12:00:00Z/);
+});
+
+test("C20. Диагностика показывает состав, решение и свежесть без закрытых сведений",async t=>{
+  const ref={project:"sdk",kind:"contract",plan:"P",id:"api"};
+  const workspace=()=>({mode:"manual",projects:[{id:"sdk",observation:{source:"cache",observedAt:"2026-12-12T04:05:06Z"}},
+    {id:"hidden-project",access:false}],scenarios:[{id:"CHECK",participants:[{...ref,target:"main",contract:"v1",inputs:[],condition:"published"}]}]});
+  const {page,errors,click,idle,b}=await start(t,{workspace});
+  const nav=page.locator("nav");
+  if(!await b("Диагностика",nav).isVisible()) await nav.locator("summary").click();
+  await click("Диагностика",nav);
+  await page.getByText("Рабочее пространство",{exact:true}).click();
+  await click("Сверить проекты");
+  await idle();
+  const text=await page.locator("dialog").innerText();
+  assert.match(text,/Проекты.*1.*2/s);
+  assert.match(text,/sdk.*cache.*2026-12-12T04:05:06Z/s);
+  assert.match(text,/CHECK.*UNKNOWN/s);
+  assert.match(text,/Общая приёмка.*UNKNOWN/s);
+  assert.doesNotMatch(text,/hidden-project/);
+  assert.deepEqual(errors,[]);
+});

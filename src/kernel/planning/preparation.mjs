@@ -23,6 +23,10 @@ const workflows={
     node('implementation','design'), node('tasks','implementation')]
 };
 
+export const builtInNames=Object.freeze({
+  schemas:Object.freeze(Object.keys(schemas)),workflows:Object.freeze(Object.keys(workflows))
+});
+
 export function validateDelta(delta, plan) {
   const errors=[];
   const fail=message=>errors.push(reason('REQUIREMENT_INVALID',message,{id:delta?.id}));

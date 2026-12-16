@@ -370,7 +370,8 @@ export async function runChecks(input) {
       if(runner.revoked) return {...row,status:"BLOCKED",code:"RUNNER_REVOKED"};
       if(reusable(old,key,runner,check) && old.status==="READY" && !runner.fresh && !check.fresh &&
         verified(check,old.report)) return {...old,reused:true};
-      const value=await runner.run({id:check.id,unit:check.unit,scenarios:check.scenarios??[],mode:plan.mode,focus:input.focus,inputs:input.inputs});
+      const value=await runner.run({id:check.id,key,project:input.plan?.project,operationId:input.operationId,
+        actor:input.actor?.id,unit:check.unit,scenarios:check.scenarios??[],mode:plan.mode,focus:input.focus,inputs:input.inputs});
       if(key!==provenance(check,input)) return {...row,status:"UNKNOWN",code:"INPUT_CHANGED"};
       const {observed,selected,executed,failed,skipped,passed,scenarios,complete,revoked,artifact,limitations,performer}=value;
       const report={observed,selected,executed,failed,skipped,passed,scenarios,complete,revoked,artifact,limitations,performer};

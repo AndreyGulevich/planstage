@@ -83,6 +83,11 @@ export function backup(root,row,data,create=false) {
     saved.files.every(f=>sha256(Buffer.from(f.bytes,"base64"))===f.sha256),"BACKUP_MISMATCH");
 }
 
+export function verifyCoreInputs(root,data) {
+  for(const [path,text] of Object.entries(data.coreInputs??{}))
+    requireThat(read(root,path)===text,"MIGRATION_SOURCE_CHANGED");
+}
+
 export function verifyModel(root,data,load) {
   for (const original of data.plans) {
     const actual = load(root,original.id)?.plan;
@@ -118,6 +123,7 @@ export function publish(root,data,row,store,guard,rollback=false) {
   if (rollback) paths.reverse();
   const check = ()=>{
     guard();
+    if(row.workHistory!==null) verifyCoreInputs(root,data);
     requireThat(row.workHistory===null || workHistory(root)===row.workHistory,"NEW_WORK_AFTER_SWITCH");
     verifyPaths(root,outputs,"partial");
   };

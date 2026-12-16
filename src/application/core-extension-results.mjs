@@ -1,5 +1,6 @@
 import {capabilities} from "../kernel/extension-types.js";
-import {invalidPermissions} from "../kernel/project.mjs";
+import {planKinds,registered} from "../kernel/extensions.mjs";
+import {configPath,extensionScope,invalidPermissions,seal} from "../kernel/project.mjs";
 import {validId} from "../kernel/document.mjs";
 import {actions,actionFor} from "../kernel/lifecycle.mjs";
 import {checkAccess} from "./core-access.mjs";
@@ -29,8 +30,35 @@ function vote(r,s) {
     .filter(doc=>Object.hasOwn(doc.sections??{},scope.id)).length===1;
 }
 
+function sourceValue(method,v,s) {
+  if(!validId(s.source)||!text(s.actor?.id)) return;
+  const revision=n=>version(n)||text(n);
+  if(method==="read") {
+    const rule=v.current;
+    if(!text(s.rule)||!text(s.area)||!revision(v.version)||!list(v.references??[],text)) return;
+    if(rule!==null&&(!record(rule)||rule.id!==s.rule||
+       !(rule.area===s.area||s.operation==="MOVED"&&rule.area===s.toArea)||
+       !text(rule.text)||!rule.scenarios?.length||!list(rule.scenarios,r=>text(r?.id)&&text(r.when)&&text(r.then)))) return;
+    return {version:v.version,current:rule,references:v.references??[]};
+  }
+  if(method!=="lookup"&&(!revision(s.expectedVersion)||s.delta?.source!==s.source)) return;
+  if(method==="compare"||method==="preview") {
+    if(v.expectedVersion!==s.expectedVersion) return;
+    if(method==="compare") {
+      if(v.synchronized===(digest(s.current)===digest(s.delta.proposed)))
+        return {expectedVersion:v.expectedVersion,synchronized:v.synchronized};
+    } else if(hash(v.preview)) return {expectedVersion:v.expectedVersion,preview:v.preview};
+    return;
+  }
+  if((method==="lookup"||method==="apply"&&hash(s.preview))&&text(s.operationId)&&hash(s.fingerprint)&&
+     (v.status==="applied"||method==="lookup"&&v.status==="absent")&&
+     v.operationId===s.operationId&&v.fingerprint===s.fingerprint)
+    return {status:v.status,operationId:v.operationId,fingerprint:v.fingerprint};
+}
+
 function projectValue(kind,method,v,s) {
   if(!record(v)) return;
+  if(kind==="requirements"&&method!=="search") return sourceValue(method,v,s);
   if(method==="apply"||method==="lookup") {
     if(text(s.operationId)&&v.operationId===s.operationId&&version(s.expectedVersion)&&version(v.version)&&
         v.version===s.expectedVersion+1&&v.scope==="project")
@@ -58,7 +86,7 @@ function projectValue(kind,method,v,s) {
       if(text(v.text)) return {text:v.text};
       break;
     case "requirements":
-      if(list(v.matches,r=>validId(r?.id)&&validId(r.source)&&text(r.text)))
+      if(list(v.matches,r=>validId(r?.id)&&validId(r.source)&&(!s.source||s.source===r.source)&&text(r.text)))
         return {matches:v.matches.map(({source,id,text})=>({source,id,text}))};
       break;
     case "identity":
@@ -96,7 +124,12 @@ function projectValue(kind,method,v,s) {
         return {checks:v.checks,unknown:v.unknown,complete:v.complete&&!v.unknown.length,inputDigest:v.inputDigest};
       break;
     case "checks":
-      if(list(v.selected,known)) return {selected:v.selected};
+      if(method==="select"&&list(v.selected,known)) return {selected:v.selected};
+      if(!validId(s.id)||!hash(s.key)||!text(s.actor)||!text(s.operationId)||
+          s.operationId!==v.operationId||s.key!==v.key||s.id!==v.id) return;
+      if(method==="run"&&typeof v.output==="string") return {output:v.output,id:v.id,key:v.key,operationId:v.operationId};
+      if(method==="parse"&&typeof s.output==="string"&&record(v.report)&&typeof v.report.passed==="boolean"&&
+          text(v.report.observed)) return {report:v.report,id:v.id,key:v.key,operationId:v.operationId};
       break;
     case "review":
       if(list(v.reviews,r=>vote(r,s))) return {reviews:v.reviews};
@@ -143,8 +176,9 @@ async function obtain(extensions,kind,request,method) {
   const provider=extensions.provider(kind);
   if(!provider||!extensions.inspect(provider.id).enabled) return failure("EXTENSION_UNAVAILABLE","UNKNOWN");
   const capability=method??provider.capability;
-  const scope={...request,invocation:"provider",provider:provider.id,kind,capability,version:provider.version};
+  const scope={...request,authority:extensions.authorityFor(null,{providers:[kind]}).digest,invocation:"provider",provider:provider.id,kind,capability,version:provider.version};
   const result=await extensions.invoke(provider.id,capability,{...scope,scopeDigest:digest(scope)});
+  if(!extensions.inspect(provider.id).enabled) return failure("EXTENSION_UNAVAILABLE","UNKNOWN");
   return resolveExtensionResult(kind,capability,result,scope);
 }
 
@@ -153,14 +187,13 @@ function subject({plan,policy,actor,action,unit,operationId,subject,mode,focus,s
     policyDigest:decisionPolicyDigest(policy),actor:actor.id,action,unit,operationId,subject,mode,focus,selectionMode};
 }
 
-const planKinds=["schema","workflow","template","analyzer","checks","delivery","evidence","review","acceptance"];
 export function providerInputs(data) {
   return data?.delivery?{...data,delivery:evidenceInputs(data.delivery)}:data;
 }
 async function planResults(extensions,ctx,checkIds) {
   const data={},issues=[];
-  for(const kind of planKinds) {
-    if(!extensions.provider(kind)||kind==="template"&&!["propose","revise"].includes(ctx.action)) continue;
+  for(const kind of planKinds(ctx.action)) {
+    if(!extensions.provider(kind)) continue;
     const result=await obtain(extensions,kind,{...subject(ctx),checkIds});
     if(result.status!=="READY") issues.push(result);
     else data[kind]=result.value;
@@ -198,6 +231,47 @@ export function connectProviders(options) {
   const {extensions,observe}=options;
   if(!extensions) return options;
   const connected={...options};
+  const sourceProvider=extensions.provider("requirements");
+  if(sourceProvider?.source) {
+    const {source,write}=sourceProvider;
+    if(Object.hasOwn(options.sources??{},source)||Object.hasOwn(options.requirementClients??{},source))
+      throw Error("SOURCE_CONFLICT");
+    const version=extensions.authorityFor(null,{providers:["requirements"]}).digest;
+    connected.sources={...options.sources,[source]:{type:"external",provider:sourceProvider.id,write:write===true,version}};
+    const call=async(method,request)=>{
+      const result=await obtain(extensions,"requirements",{...request,source},method);
+      return result.status==="READY"?result.value:result;
+    };
+    connected.requirementClients={...options.requirementClients,[source]:{
+      async search({project,actor,query}) {
+        const response=await call("search",{project,actor:actor.id,query,action:"explore"});
+        if(!response.matches) throw Error("SOURCE_UNAVAILABLE");
+        return response.matches;
+      },
+      read:request=>call("read",request),
+      compare:request=>call("compare",request),
+      ...(write&&{preview:request=>call("preview",request),
+        apply:request=>call("apply",request),lookup:request=>call("lookup",request)})
+    }};
+  }
+  const checks=extensions.provider("checks");
+  if(checks?.runners) {
+    connected.runners={...options.runners};
+    for(const [id,runner] of Object.entries(checks.runners)) {
+      if(Object.hasOwn(connected.runners,id)) throw Error("RUNNER_CONFLICT");
+      connected.runners[id]={...runner,version:checks.version,async run(request) {
+        if(request.id!==id||!hash(request.key)||!text(request.operationId)||!text(request.project)||!text(request.actor))
+          throw Error("CHECK_UNAVAILABLE");
+        const scope={...request,operationId:digest([request.project,request.operationId,"verify",id])};
+        const run=await obtain(extensions,"checks",scope,"run");
+        const parsed=run.status==="READY"?
+          await obtain(extensions,"checks",{...scope,output:run.value.output},"parse"):run;
+        if(parsed.status==="BLOCKED") return {passed:false};
+        if(parsed.status!=="READY") throw Error("CHECK_UNAVAILABLE");
+        return parsed.value.report;
+      }};
+    }
+  }
   if(extensions.provider("identity")) {
     if(options.identify||options.actor) throw Error("IDENTITY_CONFLICT");
     connected.identify=async({project,id,action,operationId})=>{
@@ -233,7 +307,7 @@ export function connectProviders(options) {
       apply:request=>write("apply",request),lookup:request=>write("lookup",request)
     };
   }
-  if(planKinds.some(kind=>extensions.provider(kind)))
+  if(planKinds("propose").some(kind=>extensions.provider(kind)))
     connected.planResults=(ctx,ids)=>planResults(extensions,ctx,ids);
   return connected;
 }
@@ -246,7 +320,47 @@ export async function writeOutcome(extensions,request,method) {
   return {...ok,operationId:request.operationId,versionAfter:result.value.version,scope:"project"};
 }
 
-export function writeExtension(root,extensions,scope,input,authorize) {
+// Передать экземпляр с исполняемыми функциями может только интегратор.
+// Личность и полномочия подтверждает прежняя регистрация, включая при переходе v5.
+export function changeRegistration(root,extensions,config,scope,input,authorize,current) {
+  const {candidate,operationId,digest:confirmation,expiresAt,...other}=input;
+  const {actor,project,action,policy}=scope;
+  const preview=scope.phase==="preview";
+  if(!registered(candidate)||!registered(extensions)||!config.registration||Object.keys(other).length)
+    return failure("INVALID_REQUEST");
+  if(!preview&&(!confirmation||!operationId)) return failure("PREVIEW_REQUIRED");
+  const required=policy.extensions?.required??[];
+  const {modules,...routes}=candidate.authority(required);
+  const request={project,actor,operationId,digest:confirmation,expiresAt,action,tool:"extensions",candidate:digest({modules,routes})};
+  return transact(root,request,async()=>{
+    const {modules:before,...previous}=extensions.authority(required);
+    if(!config.sealRaw || digest(previous)!==digest(routes) || digest(config.registration.modules)!==digest(before))
+      return failure("TRUSTED_POLICY_REQUIRED","UNKNOWN");
+    const verify=()=>{
+      if(!current()) return failure("STALE_PREVIEW");
+      if(required.some(id=>!candidate.inspect(id).enabled)) return failure("EXTENSION_REQUIRED","UNKNOWN");
+      return candidate.validate();
+    };
+    const valid=verify();
+    if(valid.status!=="READY") return valid;
+    const ids=[...new Set([...modules,...before].map(mod=>mod.id))].sort();
+    const changes=ids.map(id=>({id,from:before.find(m=>m.id===id)??null,to:modules.find(m=>m.id===id)??null}))
+      .filter(({from,to})=>digest(from)!==digest(to));
+    const changed=changes.map(row=>row.id);
+    const affected=[...new Set([...extensions.affected(changed,required),...candidate.affected(changed,required)])].sort();
+    const {sealPath,sealRaw,registration}=config;
+    const next={...registration,modules,initial:registration.initial??before};
+    return {result:{affected,modules:changes,previous:digest(registration),next:digest(next)},
+      snapshot:{policy},expected:{[sealPath]:sealRaw,[configPath]:config.raw},
+      files:{[sealPath]:seal(next)},access:{tool:"extensions",action,registration:true},
+      recheck:async()=>{
+        const access=await authorize();
+        return access.status==="READY"?verify():access;
+      }};
+  },preview,authorize);
+}
+
+export function writeExtension(root,extensions,scope,input,authorize,config) {
   const {project,actor,policy}=scope;
   const {id,target,operationId,digest:confirmation,expiresAt,...other}=input;
   const preview=scope.phase==="preview";
@@ -257,7 +371,10 @@ export function writeExtension(root,extensions,scope,input,authorize) {
   const action="manageExtension";
   const request={project,actor,operationId,action,tool:"extensions",id,target,digest:confirmation,expiresAt};
   return transact(root,request,async()=>{
+    const trust=extensionScope(config,extensions,null,{providers:[kind]});
+    if(trust.status!=="READY") return trust;
     const base={project,actor:actor.id,operationId,id,target,kind,policyDigest:decisionPolicyDigest(policy),
+      authority:trust.graph.digest,
       moduleVersion:extensions.inspect(id).version};
     if(kind==="storage") {
       const snapshot=await obtain(extensions,kind,base,"snapshot");

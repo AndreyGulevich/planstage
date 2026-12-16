@@ -196,7 +196,12 @@ test('R16. Основание приёмки отделено от нового 
   const from = { project: 'demo', plan: 'timer', kind: 'plan', id: 'timer' }
   const to = { project: 'api', plan: 'server', kind: 'contract', id: 'service' }
   let generation = 1
-  const { api, run, root } = project(t, { project: 'demo', workspace: () => ({
+  const { api, run, root } = project(t, { project: 'demo',
+    observe: ({ plan }) => ({ reversions: [{ id: 'undo', reference: 'rollback/1', status: 'READY', source: 'git',
+      project: plan.project, plan: plan.id, generation: 1, revision: coreDecision.decisionRevision(plan),
+      policyDigest: coreDecision.decisionPolicyDigest({}), complete: true, verified: true, authorized: true, revoked: false,
+      input: 'v1', output: 'v2', observedAt: '2026-03-10T12:00:00Z' }] }),
+    workspace: () => ({
     projects: [{ id: 'demo' }, { id: 'api' }], links: [{ type: 'consumes', from, to }],
     evidence: [{ ...to, source: 'ci', published: true, verified: true, generation, revision: 'v' + generation,
       proof: 'build/' + (generation + 4) }]
@@ -1467,31 +1472,45 @@ test('C09. Переименование требует свидетельств�
   verifyTransition(t, { operation: 'RENAMED', toName: 'Alarm', proposed: { name: 'Alarm', scenarios: [{ id: 'open' }] } },
     'preserved', 'После смены имени сигнал звучит через 60 секунд'))
 
+// Часы сдвигаются, пока prepare ждёт результат просмотра afterComplete.
+// Делегируем событие настоящему реестру, сам реестр остаётся неизменным.
+function onCompletePreview(callback, expected = 'afterComplete') {
+  const registry = createExtensions()
+  return Object.freeze({
+    ...registry,
+    async dispatch(event, context, preview, progress) {
+      const response = await registry.dispatch(event, context, preview, progress)
+      if (event === expected && preview) callback()
+      return response
+    }
+  })
+}
+
 test('C09. CHECK истекает во время dispatch после решения, до записи протокола', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const extensions = createExtensions()
-  const { dispatch } = extensions
   let expire = false
   let calls = 0
   let previews = 0
-  extensions.dispatch = async (event, context, preview, progress) => {
-    const response = await dispatch(event, context, preview, progress)
-    if (event === 'afterComplete' && preview) {
-      previews++
-      if (expire) t.mock.timers.tick(1)
-    }
-    return response
-  }
-  const { api, run } = project(t, { extensions, runners: { C: { version: '1', noFilesReason: 'Модель',
+  const extensions = onCompletePreview(() => {
+    previews++
+    if (expire) t.mock.timers.tick(1)
+  })
+  const { api, root, run } = project(t, { extensions, runners: { C: { version: '1', noFilesReason: 'Модель',
     run() { calls++; return { passed: true, observed: 'Без ошибок' } } } } })
   await run('create', { ...create, checks: [{ id: 'C', type: 'lint', ttl: 1 }] })
   await run('finish', finish)
   await run('verify')
   const { digest, operationId } = ready(await api.preview(request('complete')))
+  const file = join(root, 'docs/plans/timer.md')
+  const original = readFileSync(file)
+  const start = Date.now()
   expire = true
   const refused = await api.apply(request('complete', { digest, operationId }))
   expire = false
-  assert.notEqual(refused.status, 'READY')
+  assert.equal(Date.now(), start + 1)
+  assert.equal(refused.status, 'UNKNOWN')
+  assert.ok(refused.reasons.some(reason => reason.code === 'CHECK_NOT_CURRENT'))
+  assert.deepEqual(readFileSync(file), original)
   assert.equal(previews, 2)
   assert.equal(calls, 1)
   assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
@@ -1503,20 +1522,14 @@ test('C09. CHECK истекает во время dispatch после решен
 
 for (const required of [true, false]) test('C09. Истечение срока выводов во время dispatch, обязательность ' + required, async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const extensions = createExtensions()
-  const { dispatch } = extensions
   let expire = false
   let previews = 0
   let findings
   let observations = 0
-  extensions.dispatch = async (event, context, preview, progress) => {
-    const response = await dispatch(event, context, preview, progress)
-    if (event === 'afterComplete' && preview) {
-      previews++
-      if (expire) t.mock.timers.tick(1)
-    }
-    return response
-  }
+  const extensions = onCompletePreview(() => {
+    previews++
+    if (expire) t.mock.timers.tick(1)
+  })
   const { api, root, run } = project(t, {
     extensions, policy: { checks: { verifyImplementation: required } },
     observe: () => { observations++; return { verification: { status: 'READY', findings } } }
@@ -1531,14 +1544,19 @@ for (const required of [true, false]) test('C09. Истечение срока �
   findings = fresh()
   const beforePreviews = previews
   const { digest, operationId } = ready(await api.preview(request('complete')))
+  const file = join(root, 'docs/plans/timer.md')
+  const original = readFileSync(file)
+  assert.equal(Date.parse(findings[0].expiresAt), Date.now() + 1)
   expire = true
   const before = observations
   const applied = await api.apply(request('complete', { digest, operationId }))
   expire = false
+  assert.equal(Date.now(), Date.parse(findings[0].expiresAt))
   assert.equal(observations, before + 1)
   assert.equal(previews, beforePreviews + 2)
   if (required) {
     assert.equal(applied.status, 'UNKNOWN')
+    assert.deepEqual(readFileSync(file), original)
     assert.ok(applied.reasons.some(reason => reason.code === 'NOT_VERIFIED'))
     assert.equal((await api.read(request('receipt'))).status, 'BLOCKED')
     findings = fresh()
@@ -1546,3 +1564,109 @@ for (const required of [true, false]) test('C09. Истечение срока �
   } else ready(applied)
   ready(await api.read(request('receipt')))
 })
+
+for(const patch of [{environment:'test'}, {revoked:true}, {}])
+  test('ARCH-4. Смена основания после beforeComplete '+JSON.stringify(patch),async t=>{
+    const policy={acceptance:{require:['deployment']}}
+    const observedAt=new Date(Date.now()-1000).toISOString()
+    let deployment,calls=0
+    const event='beforeComplete'
+    const extensions=createExtensions({modules:[{id:'handler',kind:'integration',version:'1',apiVersion:1,
+      capabilities:[event],invoke(){calls++;Object.assign(deployment,patch);return {status:'READY'}}}],
+      hooks:[{id:'hook',event,module:'handler',mode:'required',executor:'auto'}]})
+    const {api,root,run}=project(t,{policy,extensions,observe:()=>({deployment})})
+    await run('create',create)
+    const {plan}=await run('finish',finish)
+    deployment={project:plan.project,plan:plan.id,generation:plan.generation,observedAt,
+      revision:coreDecision.decisionRevision(plan),policyDigest:coreDecision.decisionPolicyDigest(policy),
+      input:'build',output:'package',complete:true,authorized:true,revoked:false,status:'READY',
+      id:'D',source:'external',version:'1.2.0',environment:'staging'}
+    const {digest,operationId}=ready(await api.preview(request('complete')))
+    const result=await api.apply(request('complete',{digest,operationId}))
+    const file=join(root,'.planstage/receipts/timer/1.json')
+    if(Object.keys(patch).length) {
+      assert.throws(()=>readFileSync(file),{code:'ENOENT'})
+      assert.notEqual(result.status,'READY')
+      assert.notEqual((await api.recover({operationId})).status,'READY')
+      Object.assign(deployment,{environment:'staging',revoked:false})
+      const recovery=ready(await api.recover({operationId}))
+      ready(await api.recover({operationId,digest:recovery.digest}))
+    } else ready(result)
+    assert.equal(JSON.parse(readFileSync(file)).receipt.basis.conditions.find(c=>c.condition==='deployment').environment,'staging')
+    assert.equal(calls,1)
+  })
+
+for(const patch of [{expiresAt:'2025-01-03T00:00:00Z'},{replaced:true},{revoked:true},{}])
+  test('ARCH-6. Порядок ревью требует действующего основания '+JSON.stringify(patch),async t=>{
+    const policy={review:{rules:[{source:'user',subject:'plan',type:'code',after:'bob'}]}}
+    const {api,root,run}=project(t,{policy,observe:({plan})=>{
+      const vote={subject:'plan',source:'user',type:'code',authorized:true,decision:'approved',generation:1,
+        revision:coreDecision.decisionRevision(plan),policyDigest:coreDecision.decisionPolicyDigest(policy)}
+      return {reviews:[{...vote,id:'bob',at:'2025-01-01T00:00:00Z',...patch},{...vote,id:'alice',at:'2025-01-02T00:00:00Z'}]}
+    }})
+    await run('create',create)
+    await run('finish',finish)
+    const preview=await api.preview(request('complete'))
+    if(Object.keys(patch).length) {
+      assert.notEqual(preview.status,'READY')
+      assert.ok(preview.reasons.some(r=>r.code==='REVIEW_ORDER'))
+      assert.throws(()=>readFileSync(join(root,'.planstage/receipts/timer/1.json')),{code:'ENOENT'})
+      return
+    }
+    const {plan,receipt}=await run('complete')
+    assert.deepEqual(receipt.basis.approvals.map(r=>r.id),['alice'])
+    assert.deepEqual(receipt.basis.reviewOrder?.map(r=>r.id),['bob'])
+    const {receiptPreview}=await import('../../dist/kernel/decision/basis.mjs')
+    const verify=r=>{
+      const {checksum,...data}=r.basis
+      r.basis.checksum=coreDecision.decisionPolicyDigest(data)
+      r.preview=receiptPreview(r)
+      return coreDecision.verifyClosure({plan,policy,receipt:r,checksum:coreDecision.decisionPolicyDigest(r),now:'2026-01-01T00:00:00Z'})
+    }
+    ready(verify(receipt))
+    for(const invalid of [{revoked:true},{replaced:true},{expiresAt:'2025-01-01T00:00:00Z'},{at:'2025-02-01T00:00:00Z'},null]) {
+      const copy=structuredClone(receipt)
+      if(!invalid) delete copy.basis.reviewOrder
+      else Object.assign(copy.basis.reviewOrder[0],invalid)
+      assert.notEqual(verify(copy).status,'READY')
+    }
+  })
+
+for (const action of ['complete', 'accept']) for (const delay of [1, 0]) {
+  test('ARCH-1r. Срок связи перед записью ' + action + ', задержка ' + delay, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const from = { project: 'demo', plan: 'timer', kind: 'plan', id: 'timer' }
+    const to = { project: 'sdk', plan: 'deliver', kind: 'contract', id: 'api' }
+    const evidence = [{ ...to, generation: 1, revision: 'v1', verified: true, published: true, source: 'ci', proof: 'job1',
+      expiresAt: new Date(Date.now() + 1).toISOString() }]
+    const links = [{ type: 'depends-on', condition: 'published', current: true, from, to }]
+    let applying = false, calls = 0, reads = 0
+    const extensions = onCompletePreview(() => {
+      if (applying) { calls++; t.mock.timers.tick(delay) }
+    }, action === 'accept' ? 'afterAcceptance' : 'afterComplete')
+    const policy = action === 'accept' ? { acceptance: { mode: 'manual' } } : {}
+    const { root, api, run } = project(t, { project: 'demo', extensions, policy, workspace() {
+      if (applying) reads++
+      return { projects: [{ id: 'demo' }, { id: 'sdk' }], evidence, links }
+    } })
+    await run('create', create)
+    await run('finish', finish)
+    const { digest, operationId } = ready(await api.preview(request(action)))
+    const file = join(root, 'docs/plans/timer.md')
+    const original = readFileSync(file)
+    applying = true
+    const result = await api.apply(request(action, { digest, operationId }))
+    applying = false
+    assert.equal(calls, 1)
+    assert.equal(reads, 1)
+    const status = ready(await api.read(request('status')))
+    assert.equal(status.workspace.status, delay ? 'BLOCKED' : 'READY')
+    assert.equal(status.acceptances.length, Number(!delay && action === 'accept'))
+    assert.equal((await api.read(request('receipt'))).status === 'READY', !delay && action === 'complete')
+    if (delay) {
+      assert.deepEqual(readFileSync(file), original)
+      assert.equal(result.reasons[0].code, 'DEPENDENCY_UNVERIFIED')
+    } else ready(result)
+    assert.deepEqual((await api.read()).pending, [])
+  })
+}

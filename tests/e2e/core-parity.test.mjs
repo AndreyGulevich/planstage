@@ -49,14 +49,16 @@ async function fixture(t) {
     const command=JSON.parse(subprocess.stdout);
     const web=await post("core",{method,input},token);
     function summary(result) {
-      const row=r=>r&&({status:r.status,codes:r.reasons?.map(reason=>reason.code),subject:r.subject,
+      const row=r=>r&&({status:r.status,done:r.done,total:r.total,codes:r.reasons?.map(reason=>reason.code),subject:r.subject,
         nextActions:r.nextActions,action:r.action,unit:r.unit?.id??r.unit,id:r.id??r.plan?.id});
-      return JSON.parse(JSON.stringify({...row(result),decision:row(result.decision),next:row(result.next),
+      return JSON.parse(JSON.stringify({...row(result),execution:row(result.axes?.execution),confirmed:row(result.axes?.confirmed),
+        accepted:result.axes?.accepted?.state,decision:row(result.decision),next:row(result.next),
         partial:result.partial,issues:result.issues,documents:result.inventory?.documents,
         eligible:result.eligible?.map(row),plans:result.plans?.map(row),nextNodes:result.nextNodes?.map(row),
         phase:result.phase,rolledBack:result.rolledBack,importSource:result.importSource,completion:row(result.completion),
         selectionMode:result.selectionMode,selection:result.selection?.map(r=>r.id),
-        operations:result.operations,capabilities:result.capabilities,settings:result.settings,dependencies:result.dependencies}));
+        ...(input.action==="context"&&{text:result.text,attempts:result.attempts,omitted:result.omitted,reviews:result.reviews}),
+        archive:result.archive,operations:result.operations,capabilities:result.capabilities,settings:result.settings,dependencies:result.dependencies}));
     }
     assert.deepEqual(summary(command),summary(expected),"CLI "+label);
     assert.deepEqual(summary(web),summary(expected),"UI "+label);
@@ -90,6 +92,7 @@ const changes={propose:{...draft,id:"draft"},create:{...draft,id:"new"},activate
   block:{id,reason},resume:{id:"paused",reason},claim:{id,unit},release:{id,unit},assign:{id,unit,assignee:"user"},
   review:{id,decision:"approved"},verify:{id},deliver:{id,reference:"proof",reason},link:{id,source:"git",target:"main",externalId:"A"},
   accept:{id,decision:"approved"},complete:{id},archive:{id:"closed"},restore:{id:"archived"},cancel:{id,reason},
+  rollback:{...draft,id:"undo",reason,previous:"closed",checks:[{id:"check",type:"unit"}]},
   reopen:{id:"closed",reason},retire:{id,unit,reason},revert:{id:"closed",reference:"pr-1",reason},transfer:{id,owner:"user",reason},
   sync:{id,delta:"D"},supersede:{id,replacement:"closed",reason},"follow-up":{...draft,id:"other",previous:id}};
 const install={clients:["codex"]}, extension={id:"module"};
@@ -134,7 +137,10 @@ test("API, CLI и обработчик UI согласны для каждого
         assert.ok(op.inputs.includes(field),action+"."+field);
       const result=await parity(method,input);
       assert.ok(["READY","BLOCKED","UNKNOWN"].includes(result.status));
-      if(action==="verify"&&mode==="affected") {
+      if(action==="revert") {
+        assert.equal(result.status,"UNKNOWN");
+        assert.equal(result.reasons[0].code,"REVERSION_REQUIRED");
+      } else if(action==="verify"&&mode==="affected") {
         assert.equal(result.status,"UNKNOWN");
         assert.equal(result.reasons[0].code,"COVERAGE_UNKNOWN");
       } else if(kind==="read"&&!["candidates","compare"].includes(action) ||
@@ -525,4 +531,58 @@ test("C15. CLI и HTTP сохраняют исправный план и пок�
     assert.equal(result.partial,true);
     assert.deepEqual(result.issues.map(i=>i.code),[code]);
   }
+});
+
+test("C16. Без Desktop каталог и причина отказа ведут к ручному конструктору",async t=>{
+  const {parity}=await fixture(t);
+  const {operations}=await parity("read",{action:"catalog"});
+  const desktop=operations.find(item=>item.id==="desktop");
+  const intents=desktop.parameters.find(item=>item.name==="intent").values;
+  assert.ok(intents.includes("plan"));
+  assert.ok(intents.includes("bind-planning"));
+  const binding=await parity("tools",{tool:"desktop",mode:"preview",thread:"bound",intent:"bind-planning"});
+  assert.equal(binding.status,"UNKNOWN");
+  assert.equal(binding.reasons[0].code,"DESKTOP_NOT_CONNECTED");
+  for(const name of ["candidate","acceptDesktopPermissions","acceptDesign","acceptText"])
+    assert.ok(desktop.inputs.includes(name));
+  const result=await parity("tools",{tool:"desktop",mode:"preview",thread:"bound",intent:"plan",id,candidate:draft});
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"DESKTOP_NOT_CONNECTED");
+  assert.ok(result.nextActions.includes("propose"));
+  ready(await parity("preview",{action:"propose",id,...draft,operationId:"manual"}));
+});
+
+test("C18. Групповое перемещение и откат продукта одинаковы в API, CLI и HTTP",async t=>{
+  const {execute,parity}=await fixture(t);
+  await execute({...draft,action:"create",id});
+  await execute({action:"finish",id,unit});
+  await execute({action:"complete",id});
+  await execute({...draft,action:"create",id:"other"});
+  await execute({action:"cancel",id:"other",reason});
+  for(const input of [{action:"archive",ids:[id,"other"],when:"after-close"},
+      {action:"restore",ids:[id,"other"]},{...changes.rollback,action:"rollback",previous:id}]) {
+    const {operationId,digest}=ready(await parity("preview",input));
+    const result=ready(await parity("apply",{...input,operationId,digest},{unchanged:false}));
+    if(input.ids) assert.deepEqual(result.archive.map(p=>p.id),[id,"other"]);
+    else assert.equal(result.plan.previous,id);
+  }
+});
+
+for(const extra of [false,true]) test("C19. Один обязательный лист в списке, карточке и контексте · "+extra,async t=>{
+  const {execute,parity}=await fixture(t);
+  const units=[{id:"G",kind:"group",title:"Группа"},{id:"ST-01",parent:"G",kind:"stage",title:"Этап"},
+    {id:unit,parent:"ST-01",title:"Работа"}];
+  if(extra) units.push({id:"B",title:"Необязательно",required:false},{id:"C",title:"Снять"});
+  await execute({action:"create",goal,id,units});
+  if(extra) await execute({action:"retire",id,unit:"C",reason});
+  await execute({action:"finish",id,unit});
+  await execute({action:"complete",id});
+  const list=ready(await parity("read",{action:"list"}));
+  const card=ready(await parity("read",{action:"status",id}));
+  const context=await parity("read",{action:"context",id,mode:"full"});
+  const counts=[list.plans[0],card.axes.execution,context.axes?.execution].map(r=>r&&r.done+"/"+r.total);
+  assert.deepEqual(counts,["1/1","1/1","1/1"]);
+  assert.equal(card.axes.confirmed.done,1);
+  assert.equal(card.axes.confirmed.total,1);
+  assert.equal(context.axes.accepted.state,true);
 });

@@ -1,5 +1,5 @@
 export {resolveExtensionResult} from "./application/core-extension-results.mjs";
-export type {ExtensionByKind,ExtensionValues,ExtensionProvider,ExtensionOptions,ExtensionEvent} from "./kernel/extension-types.js";
+export type {ExtensionByKind,ExtensionInput,ExtensionValues,ExtensionProvider,ExtensionOptions,ExtensionEvent} from "./kernel/extension-types.js";
 export type * from "./kernel/types.js";
 export { createPlanStageCore } from "./application/core.mjs";
 export * as coreClients from "./kernel/clients.mjs";

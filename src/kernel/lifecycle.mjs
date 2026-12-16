@@ -1,16 +1,17 @@
 import {digest,intentOf,failure,semanticPlan} from "./hash.mjs";
-import {validatePlan,validId} from "./document.mjs";
+import {validatePlan,validId,planPaths} from "./document.mjs";
 import {outcome,requiredWork} from "./decision/common.mjs";
+import {evidenceStatus} from "./decision/clients.mjs";
 import {coverage} from "./decision/delivery.mjs";
 
 export const actions=Object.freeze(["propose","create","activate","revise","layout","begin","finish","block","resume",
   "claim","release","assign","review","verify","deliver","link","accept","complete","archive","restore","cancel","reopen","retire",
-  "revert","transfer","sync","supersede","follow-up"]);
-const reasons=["block","resume","cancel","revise","reopen","retire","revert","transfer","supersede"];
+  "revert","rollback","transfer","sync","supersede","follow-up"]);
+const reasons=["block","resume","cancel","revise","reopen","retire","revert","rollback","transfer","supersede"];
 const open=["active","draft"];
 const stableFields=["title","goal","schema","type","workflow","requirements","checks","documents","noDeltaReason","sync"];
 const changes=(input)=>Object.fromEntries(stableFields.filter(key=>Object.hasOwn(input,key)).map(k=>[k,input[k]]));
-export const creates=action=>["create","propose","follow-up"].includes(action);
+export const creates=action=>["create","propose","follow-up","rollback"].includes(action);
 const ok=plan=>({plan,status:"READY",reasons:[]});
 
 function makeUnits(input,previous=[]) {
@@ -31,7 +32,8 @@ export function newPlan(input,project,policy) {
     schema:policy.schema??"lightweight",type:policy.type??"feature",workflow:policy.workflow??"quick",
     title,goal:input.goal??title,requirements:[],checks:[],documents:{},...changes(input),
     ...(input.parts&&{parts:input.parts}),units:makeUnits(input),
-    ...(input.action==="follow-up"&&{previous:input.previous})});
+    ...(input.action==="follow-up"&&{previous:input.previous}),
+    ...(input.action==="rollback"&&{previous:input.previous,rollbackOf:input.rollbackOf})});
 }
 
 export function actionFor({action,unit}) {
@@ -90,6 +92,20 @@ function resetChangedWork(before,plan) {
   }
 }
 
+export function reversionDecision(ctx,reference) {
+  if(typeof reference!=="string"||!reference.trim()) return failure("REVERT_REFERENCE");
+  const {plan,facts}=ctx;
+  if(plan.status!=="completed"||plan.history?.some(r=>r.action==="revert"&&r.generation===plan.generation))
+    return failure("INVALID_TRANSITION");
+  const matches=Array.isArray(facts.reversions)?facts.reversions.filter(r=>r?.reference===reference):[];
+  if(matches.length!==1) return failure("REVERSION_REQUIRED",matches.length?"BLOCKED":"UNKNOWN");
+  const [proof]=matches;
+  const verdict=evidenceStatus(ctx,"reversion",proof);
+  if(verdict.status!=="READY") return verdict;
+  if(!proof.source||proof.generation!==plan.generation||proof.verified!==true) return failure("REVERSION_UNVERIFIED");
+  return verdict;
+}
+
 export function advance(before,input,actor,policy) {
   const {action,reason,unit,operationId}=input;
   const plan=structuredClone(before);
@@ -101,12 +117,16 @@ export function advance(before,input,actor,policy) {
     return failure("UNEXPECTED_UNIT");
   const invalid=()=>failure("INVALID_TRANSITION");
   if(creates(action)) {
+    if(action==="rollback" && !plan.rollbackOf) return failure("ROLLBACK_SCOPE");
     if(action==="follow-up"&&!input.previous) return failure("PREVIOUS_PLAN_REQUIRED");
     plan.status=action==="create"?"active":"draft";
   } else if(action==="archive" && ["completed","cancelled"].includes(plan.status)) {
     plan.archivedStatus=plan.status;
     plan.status="archived";
   } else if(action==="restore" && plan.status==="archived" && ["completed","cancelled"].includes(plan.archivedStatus)) {
+    const closed=plan.history?.findLast(row=>row.generation===plan.generation&&
+      ["complete","cancel","supersede"].includes(row.action));
+    if(closed && (closed.action==="complete")!==(plan.archivedStatus==="completed")) return failure("ARCHIVE_STATUS");
     plan.status=plan.archivedStatus;
     delete plan.archivedStatus;
   } else if(action==="reopen" && plan.status==="completed") {
@@ -180,6 +200,8 @@ export function advance(before,input,actor,policy) {
     if(plan.units.some(u=>!u.retired && (retired.has(u.parent) || u.dependsOn?.some(d=>retired.has(d.id??d)))))
       return failure("UNIT_RETIRED");
   }
+  if(plan.rollbackOf && (!plan.units.some(u=>!u.retired&&u.required!==false&&u.kind!=="group") ||
+      !plan.checks.some(c=>c.required!==false))) return failure("ROLLBACK_SCOPE");
   const rule=policy.delivery;
   if(["create","activate","revise","retire"].includes(action) && rule && rule.required!==false && rule.strategy!=="none") {
     const ctx={action,actor,plan,policy};
@@ -196,4 +218,69 @@ export function advance(before,input,actor,policy) {
     plan.history=[...(before.history??[]),entry];
   }
   return ok(plan);
+}
+
+// Условия вычисляются только при явной операции. Время закрытия берём
+// из подтверждённой операции, а не из даты изменения Markdown.
+export function archiveSelection(plans,{action,when="manual",ageDays},now) {
+  const used=new Map();
+  const archiveOf=plan=>plan?.history?.findLast(event=>event.action==="archive");
+  const returning=new Set(plans.map(({id,ctx})=>digest([archiveOf(ctx?.plan)?.operationId,id])));
+  const result=plans.map(({ctx,prepared,closedAt,id,conflicts=[]})=>{
+    if(prepared.status) return {id,status:prepared.status,reasons:prepared.reasons};
+    const {plan,source,workspace,facts}=ctx;
+    const reasons=[];
+    const block=code=>reasons.push({code,status:"BLOCKED",message:code});
+    const add=decision=>{
+      if(decision&&decision.status!=="READY")
+        reasons.push(...decision.reasons.map(reason=>({status:decision.status,...reason})));
+    };
+    const incoming=workspace?.incoming??[];
+    const rules=[],dependencies=[...(workspace?.basis??[]),...incoming];
+    if(action==="archive") {
+      add(workspace);
+      if(workspace?.incomingUnavailable||facts.openDependencies!==undefined&&!Array.isArray(facts.openDependencies))
+        add(failure("ARCHIVE_DEPENDENCY","UNKNOWN"));
+      if(facts.openDependencies?.length || incoming.some(d=>["draft","active","blocked"].includes(d.status)))
+        block("ARCHIVE_DEPENDENCY");
+      if(incoming.some(d=>!["completed","cancelled","archived","draft","active","blocked"].includes(d.status)))
+        add(failure("ARCHIVE_DEPENDENCY","UNKNOWN"));
+      if(when==="age") {
+        if(!Number.isSafeInteger(ageDays)||ageDays<0) block("ARCHIVE_AGE");
+        else if(!Number.isFinite(Date.parse(closedAt))) add(failure("ARCHIVE_TIME","UNKNOWN"));
+        else if(Date.parse(now)-Date.parse(closedAt)<ageDays*86400000) block("ARCHIVE_EARLY");
+      } else if(when==="after-close"&&!closedAt) {
+        add(failure("ARCHIVE_TIME","UNKNOWN"));
+      } else if(when==="release") {
+        add(evidenceStatus({...ctx,now},"release",facts.release));
+      } else if(!["manual","after-close"].includes(when)) block("ARCHIVE_CONDITION");
+      for(const delta of plan.requirements) if(!delta.retired) {
+        add(ctx.syncIssues.get(delta.id));
+        for(const area of new Set([delta.area,delta.toArea??delta.area])) {
+          const key={source:delta.source,area,rule:delta.rule};
+          const hash=digest(key);
+          const entries=used.get(hash)??new Set();
+          entries.add(id);
+          used.set(hash,entries);
+          rules.push(key);
+        }
+      }
+    }
+    if(action==="restore"&&archiveOf(plan)?.restoreWith?.some(key=>!returning.has(key)))
+      block("RESTORE_LINKED_PLANS");
+    if(conflicts.length) block("ARCHIVE_CONFLICT");
+    const from=source.main;
+    const [file,directory]=planPaths(id,action==="archive");
+    const to=plan.layout==="directory"?directory:file;
+    const paths=Object.keys(source.files).map(path=>({from:path,to:to.slice(0,to.lastIndexOf("/")+1)+
+      path.slice(from.lastIndexOf("/")+1)}));
+    return {id,from,to,paths,when,closedAt,conflicts,rules,dependencies,reasons};
+  });
+  for(const row of result) {
+    if(row.status) continue;
+    row.shared=row.rules.filter(key=>used.get(digest(key)).size>1);
+    if(row.shared.length) row.reasons.push({code:"ARCHIVE_SHARED_RULE",status:"BLOCKED",message:"ARCHIVE_SHARED_RULE"});
+    row.status=row.reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":row.reasons.length?"UNKNOWN":"READY";
+  }
+  return result;
 }

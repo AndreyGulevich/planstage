@@ -25,6 +25,12 @@ import { requireThat, Refusal, reason } from "./decisions.mjs";
 import { digest } from "../hash.mjs";
 import { convert, equivalence } from "./model.mjs";
 
+function inputFile(path,info,content) {
+  requireThat(info?.isFile() && info.nlink===1,"UNSAFE_FILE");
+  const bytes=content();
+  return {path,mode:info.mode&0o777,sha256:sha256(bytes),bytes:bytes.toString("base64")};
+}
+
 function filesOf(storage,directory,manifest) {
   const {root,owners} = storage;
   const files = new Map();
@@ -36,9 +42,7 @@ function filesOf(storage,directory,manifest) {
       for (const child of readdirSync(path).sort()) add(name+"/"+child);
       return;
     }
-    requireThat(info.isFile() && info.nlink===1,"UNSAFE_FILE");
-    const bytes = readFileSync(path);
-    files.set(name,{path:name,mode:info.mode&0o777,sha256:sha256(bytes),bytes:bytes.toString("base64")});
+    files.set(name,inputFile(name,info,()=>readFileSync(path)));
   }
   for (const name of ["config.yaml","manifest.json","schemas","types","core.yaml"]) add(directory+"/"+name);
   for (const name of Object.keys(manifest.hashes)) add(name);
@@ -185,12 +189,21 @@ export async function collect(options,preview) {
   const {snapshot,binding} = connectionInfo??{};
   const corePath = ".planstage/core.yaml";
   if(directory!==".planstage" && read(root,corePath)!==null) report(new Refusal("PROJECT_CHANGED"),corePath);
-  let core;
+  let core,coreInputs;
   try {
     core=settings(root,{...options.coreOptions,project:binding?.project??options.project??config.composition?.projectId});
+    coreInputs={[corePath]:core.raw,...core.declarationFiles};
+    for(const [path,text] of Object.entries(coreInputs)) {
+      const known=files.find(file=>file.path===path);
+      if(known || path===corePath) {
+        requireThat((known?.sha256??null)===(text===null?null:sha256(text)),"MIGRATION_SOURCE_CHANGED");
+      } else files.push(inputFile(path,stat(safe(root,path)),()=>Buffer.from(text)));
+    }
+    files.sort((a,b)=>a.path<b.path?-1:1);
+    inventory.files=files.map(({bytes,...meta})=>meta);
     inventory.core={version:3,policyDigest:digest(core.policy),authority:core.authority};
   } catch(error) {
-    const code=error.message==="WRONG_PROJECT"?"PROJECT_CHANGED":
+    const code=error instanceof Refusal?error.message:error.message==="WRONG_PROJECT"?"PROJECT_CHANGED":
       error.message==="TRUSTED_POLICY_REQUIRED"?error.message:"CONFIG_INVALID";
     report(new Refusal(code,code==="TRUSTED_POLICY_REQUIRED"?"UNKNOWN":"BLOCKED"),corePath);
   }
@@ -246,5 +259,5 @@ export async function collect(options,preview) {
   for (const file of files)
     if ([...storage.owners.values()].some(owner=>file.path.startsWith(owner.dir+"/receipts/")) &&
       !inventory.receipts.some(r=>r.path===file.path)) report(new Refusal("ORPHAN_RECEIPT"),file.path);
-  return {inventory,files,project,plans,outputs,snapshot,binding,corePolicy:core?.policy};
+  return {inventory,files,project,plans,outputs,snapshot,binding,corePolicy:core?.policy,coreInputs};
 }

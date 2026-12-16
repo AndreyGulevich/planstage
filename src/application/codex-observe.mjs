@@ -22,6 +22,25 @@ async function* entries(load, deadline) {
   throw Error("CODEX_LIMIT");
 }
 
+/** @param {Pick<import("./codex-types.js").Desktop,"queue">} desktop
+ * @param {string} threadId
+ * @returns {Promise<import("./codex-types.js").Result<void>>} */
+export async function checkPlanningQueue(desktop, threadId, deadline = performance.now() + 15000) {
+  try {
+    const queue = new Set();
+    for await (const entry of entries(cursor => desktop.queue(threadId, cursor), deadline)) {
+      requireMatch(typeof entry.id === "string" && entry.id.trim() && !queue.has(entry.id) &&
+        typeof entry.clientUserMessageId === "string" && entry.clientUserMessageId.trim());
+      queue.add(entry.id);
+    }
+    if (queue.size) return blocked("CODEX_BUSY");
+    requireMatch(performance.now() < deadline);
+    return { status: "READY", value: undefined };
+  } catch {
+    return unknown("CODEX_OBSERVATION");
+  }
+}
+
 // Только для нового поручения в исходном чате. Во время planning create
 // и codex check вызывающий ход, напротив, ещё может выполняться.
 /** @param {Pick<import("./codex-types.js").Desktop,"read"|"queue"|"turns">} desktop
@@ -34,13 +53,8 @@ export async function checkPlanningChatIdle(desktop, threadId) {
     requireMatch(thread.id === threadId);
     if (thread.status.type === "active") return blocked("CODEX_BUSY");
     requireMatch(thread.status.type === "idle");
-    const queue = new Set();
-    for await (const entry of entries(cursor => desktop.queue(threadId, cursor), deadline)) {
-      requireMatch(typeof entry.id === "string" && entry.id.trim() && !queue.has(entry.id) &&
-        typeof entry.clientUserMessageId === "string" && entry.clientUserMessageId.trim());
-      queue.add(entry.id);
-    }
-    if (queue.size) return blocked("CODEX_BUSY");
+    const queue = await checkPlanningQueue(desktop, threadId, deadline);
+    if (queue.status !== "READY") return queue;
     // turns отсортирован от новых к старым. У обсуждения может быть
     // несколько ходов, поэтому исходный turnId не подходит.
     const turns = async cursor => {

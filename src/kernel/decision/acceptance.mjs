@@ -153,11 +153,14 @@ export function acceptanceOutcome(ctx, subject) {
   } catch {
     const invalid = outcome(ctx)
     invalid.block('ACCEPTANCE_SUBJECT', 'Неизвестный предмет приёмки')
-    return invalid.finish({ used: publicEvidence(invalid.used) })
+    return invalid.finish({ used: publicEvidence(invalid.used), approvalTimes: [], rejectionTimes: [] })
   }
   const out = outcome(input)
   reservation(input, out, resolveCoordination(input.policy), [])
   checkReviews(input, out)
+  // Отделяем голоса по приёмке от согласований, уже попавших в основания.
+  const reviewRejections = out.used.rejectionTimes?.length ?? 0
+  const reviewApprovals = out.used.approvals.length
   assessment(input, out)
   if (input.policy.acceptance?.mode === 'automatic') {
     const expected = automaticAcceptance(input, input.acceptanceScope, out.revision)
@@ -167,7 +170,9 @@ export function acceptanceOutcome(ctx, subject) {
         recorded.result !== expected.result) out.block('ACCEPTANCE_REQUIRED', 'Нет автоматического решения по этой области')
   }
   out.merge(deliveryDecision(input))
-  return out.finish({ used: publicEvidence(out.used) })
+  return out.finish({ used: publicEvidence(out.used),
+    approvalTimes: out.used.approvals.slice(reviewApprovals).map(row => row.at),
+    rejectionTimes: out.used.rejectionTimes?.slice(reviewRejections) ?? [] })
 }
 
 // Голос в истории и действующее решение кворума могут различаться.
@@ -202,8 +207,8 @@ export function verifyClosure({ plan, receipt, checksum, policy = {}, now, proof
         file.before === null && file.after === null) || new Set(files.map(f => f.path)).size !== files.length) {
     out.block('RECEIPT_MISMATCH', 'Не совпадает состав протокола, предмет или редакция')
   } else if (receipt.basis) {
-    for (const key of ['exceptions', 'approvals', 'deliveries', 'conditions']) {
-      for (const row of receipt.basis[key]) {
+    for (const key of ['exceptions', 'approvals', 'reviewOrder', 'deliveries', 'conditions']) {
+      for (const row of receipt.basis[key] ?? []) {
         current(row, now, out, 'CLOSURE_EVIDENCE', row.condition ?? row.id)
         if (row.superseded) out.block('CLOSURE_EVIDENCE', 'Основание закрытия заменено', row.id)
       }

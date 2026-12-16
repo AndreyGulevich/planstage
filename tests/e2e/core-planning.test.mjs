@@ -589,3 +589,196 @@ test('Отсутствующее правило нельзя создать вн
   await assert.rejects(inspect(root,source,null,{...delta,rule:'other',base:'Own',proposed:'New\n### Pending\nFake'},{overlay}),/ANCHOR/);
   assert.equal(readFileSync(path,'utf8'),original+'\n## Neighbor\nOwn\n');
 });
+
+function components() {
+  const refs=['backend','sdk','frontend','desktop'].map(project=>({...contract,project}));
+  const versions=refs.map((ref,i)=>({...ref,generation:i+1,revision:'r'+i,target:'main',contract:'v'+i}));
+  const upstream=[[],[0],[1],[1]];
+  return {projects:refs.map(({project:id})=>({id})),now:'2026-12-16T00:00:00Z',
+    plans:[{project:'backend',id:'service',status:'active',generation:1}],
+    scenarios:[{id:'CHECK',participants:refs.map((ref,i)=>({...ref,condition:'published',target:'main',contract:'v'+i,
+      inputs:upstream[i].map(index=>refs[index])}))}],
+    evidence:versions.map((row,i)=>({...row,verified:true,published:true,compatible:true,source:'ci',proof:'job/'+i,
+      observedAt:'2026-12-15T00:00:00Z',inputs:upstream[i].map(index=>versions[index])}))};
+}
+
+test('C20. Четыре компонента дают один CHECK с подтверждёнными входами в открытом плане',()=>{
+  const input=components();
+  const view=evaluateWorkspace(input);
+  assert.equal(view.total,4);
+  assert.equal(view.scenarios?.[0].status,'READY');
+  assert.equal(view.acceptance.status,'READY');
+  assert.equal(view.acceptance.accepted,false);
+  assert.deepEqual(view.plans,input.plans);
+  const {basis}=view.scenarios[0];
+  assert.deepEqual(basis.map(r=>[r.project,r.target,r.generation,r.revision,r.contract,r.proof]),[
+    ['backend','main',1,'r0','v0','job/0'],['sdk','main',2,'r1','v1','job/1'],
+    ['frontend','main',3,'r2','v2','job/2'],['desktop','main',4,'r3','v3','job/3']]);
+  assert.deepEqual(basis[2].inputs,input.evidence[2].inputs);
+  assert.equal(basis[2].observedAt,'2026-12-15T00:00:00Z');
+  assert.equal(evaluateWorkspace({...input,evidence:input.evidence.map(e=>({...e,accepted:true}))}).acceptance.accepted,true);
+});
+
+for(const [name,mutate,status] of [
+  ['нет результата',s=>s.evidence.pop(),'UNKNOWN'],
+  ['отзыв',s=>s.evidence[0].revoked=true,'BLOCKED'],
+  ['истёк срок',s=>s.evidence[0].expiresAt=s.now,'BLOCKED'],
+  ['чужая цель',s=>s.evidence[1].target='release','BLOCKED'],
+  ['изменилась версия',s=>s.evidence[1].contract='v3','BLOCKED'],
+  ['другое поколение поставщика',s=>s.evidence[0].generation++,'BLOCKED'],
+  ['нет входа',s=>s.evidence[1].inputs=[],'BLOCKED'],
+  ['нет подтверждения',s=>s.evidence[1].proof='','BLOCKED'],
+  ['несовместимость',s=>s.evidence[3].compatible=false,'BLOCKED'],
+  ['условие неизвестно',s=>s.evidence[2].available=false,'UNKNOWN'],
+  ['конфликт свидетельств',s=>s.evidence.push({...s.evidence[1],inputs:[]}),'BLOCKED'],
+  ['пустой CHECK',s=>s.scenarios[0].participants=[],'BLOCKED'],
+  ['повтор компонента',s=>s.scenarios[0].participants.push(s.scenarios[0].participants[0]),'BLOCKED'],
+  ['цикл',s=>s.scenarios[0].participants[0].inputs=[s.scenarios[0].participants[1]],'BLOCKED'],
+  ...['project','plan','kind','id','target','generation','revision','contract'].map(field=>
+    ['чужой вход '+field,s=>s.evidence[2].inputs[0][field]='other','BLOCKED'])
+]) test('C20. Четыре компонента, '+name,()=>{
+  const input=components();
+  mutate(input);
+  const view=evaluateWorkspace(input);
+  assert.equal(view.status,status);
+  assert.equal(view.scenarios[0].status,status);
+  assert.equal(view.acceptance.status,status);
+  assert.equal(view.acceptance.accepted,false);
+});
+
+test('C20. Скрытый участник остаётся в знаменателе, запрет и неизвестность сохраняются вместе',()=>{
+  const input=components();
+  input.access={backend:false};
+  input.evidence[0].proof='secret';
+  const inspect=()=>evaluateWorkspace(input);
+  const view=inspect();
+  assert.equal(view.total,4);
+  assert.equal(view.status,'UNKNOWN');
+  assert.equal(view.scenarios[0].status,'UNKNOWN');
+  assert.doesNotMatch(JSON.stringify(view),/backend|secret/);
+  input.evidence[3].revoked=true;
+  const blocked=inspect();
+  assert.equal(blocked.status,'BLOCKED');
+  assert.equal(blocked.scenarios[0].status,'BLOCKED');
+  assert.ok(blocked.reasons.some(r=>r.unknown));
+  assert.doesNotMatch(JSON.stringify(blocked),/backend|secret/);
+});
+
+test('C20. Противоречие требований препятствует общей приёмке, обычный допуск остаётся местным',()=>{
+  const input=components();
+  input.links=[{type:'conflicts-with',from:{...contract,kind:'requirement'},to:{...contract,kind:'requirement',project:'sdk'}}];
+  const view=evaluateWorkspace(input);
+  assert.equal(view.status,'BLOCKED');
+  assert.deepEqual(view.conflicts,[{from:input.links[0].from,to:input.links[0].to}]);
+  assert.equal(view.acceptance.status,'BLOCKED');
+  input.evidence[1].revoked=true;
+  assert.equal(evaluateWorkspace({...input,subject:{...contract,project:'frontend'}}).status,'READY');
+});
+
+test('C20. Проверка учитывает политику потребителя контракта',()=>{
+  const input=components();
+  input.projects[1].policy={allowedSources:['release']};
+  input.evidence[1].source='release';
+  assert.equal(evaluateWorkspace(input).status,'BLOCKED');
+});
+
+test('C20. Совпадающие доказательства с разным временем не зависят от порядка',()=>{
+  const input=components();
+  input.evidence.push({...input.evidence[0],observedAt:'2026-12-15T01:00:00Z'});
+  const view=evaluateWorkspace(input);
+  assert.deepEqual(evaluateWorkspace({...input,evidence:input.evidence.toReversed()}),view);
+  assert.equal(view.scenarios[0].basis[0].observedAt,'2026-12-15T01:00:00Z');
+});
+
+test('C20. Скрытый вход не позволяет выбрать менее строгий результат из дублирующих свидетельств',()=>{
+  const input=components();
+  input.projects.push({id:'secret',access:false});
+  input.evidence.push({...input.evidence[1],inputs:[{...contract,project:'secret'}]});
+  const result=evaluateWorkspace(input);
+  assert.notEqual(result.status,'READY');
+  assert.doesNotMatch(JSON.stringify(result),/secret/);
+});
+
+test('C20. Управляемое обновление повторно сверяет привязку после последнего ожидания',async t=>{
+  const {createWorkspaceUpdates}=await import('../../dist/kernel/planning/index.mjs');
+  const root=temp(t),copy=join(root,'copy');
+  mkdirSync(copy);
+  const bindings=[{project:'sdk',root:copy,source:'sdk'}];
+  let observations=0,writes=0,applying=false;
+  const clients={sdk:{
+    observe:()=>{observations++;return {target:'main',source:'sdk',revision:'a',next:'b',clean:true,fastForward:true};},
+    lookup:()=>({status:'absent'}),update:()=>{writes++;}}};
+  const api=createWorkspaceUpdates({root,project:'product',bindings,clients,authorize:async()=>{
+    if(applying&&observations===3) {
+      renameSync(copy,join(root,'old'));
+      mkdirSync(copy);
+    }
+    return true;
+  }});
+  const input={operationId:'update',actor:'alice',projects:[{id:'sdk',source:'sdk'}],
+    steps:[{id:'pull',project:'sdk',target:'main',expected:'a',revision:'b'}]};
+  const preview=await api.preview(input);
+  assert.equal(preview.status,'READY');
+  applying=true;
+  observations=0;
+  assert.notEqual((await api.apply({...input,digest:preview.digest})).status,'READY');
+  assert.equal(writes,0);
+});
+
+for(const [name,mutate] of [
+  ['условие входа',s=>s.scenarios[0].participants[1].inputs=[{...contract,contract:'unsupported'}]],
+  ['запрещённая цель',s=>s.policy={allowedTargets:['other']}],
+  ['недействительный источник',s=>s.evidence[0].authorized=false],
+  ['заменённый результат',s=>s.evidence[0].replaced=true]
+]) test('C20. Связка учитывает ограничения, '+name,()=>{
+  const input=components();
+  mutate(input);
+  assert.equal(evaluateWorkspace(input).status,'BLOCKED');
+});
+
+test('C20. Скрыты сведения при запрете доступа к незарегистрированному проекту',()=>{
+  const input=components();
+  input.projects.shift();
+  input.access={backend:false};
+  const view=evaluateWorkspace(input);
+  assert.equal(view.status,'UNKNOWN');
+  assert.doesNotMatch(JSON.stringify(view),/backend/);
+});
+
+for(const [name,patch] of [
+  ['нет права',{authorized:false,available:false}],
+  ['просрочено',{expiresAt:'2026-12-15T12:00:00Z',available:false}],
+  ['замена',{replaced:true,available:false}],
+  ['отзыв',{revoked:true,unavailable:true}],
+  ['несовместимость',{compatible:false,unavailable:true}]
+]) test('C20 R1.3. Независимые причины на одной редакции, '+name,()=>{
+  const input=components();
+  input.evidence=input.evidence.map(row=>({...row,accepted:true}));
+  const first=input.evidence[0];
+  const changed={...first,...patch};
+  for(const rows of [[changed],[changed,first],[first,changed]]) {
+    const view=evaluateWorkspace({...input,evidence:[...rows,...input.evidence.slice(1)]});
+    for(const result of [view.scenarios[0],view]) {
+      assert.equal(result.status,'BLOCKED');
+      assert.ok(result.reasons.some(r=>r.unknown));
+      assert.ok(result.reasons.some(r=>!r.unknown));
+    }
+    assert.equal(view.acceptance.accepted,false);
+  }
+});
+
+test('C20 R1.3. Скрытый дополнительный вход не создаёт ложного запрета на той же редакции',()=>{
+  const input=components();
+  input.projects.push({id:'secret',access:false});
+  const sdk=input.evidence[1];
+  const hidden={...sdk,inputs:[...sdk.inputs,{...contract,project:'secret'}]};
+  const run=evidence=>evaluateWorkspace({...input,evidence,links:[{type:'consumes',from:contract,to:{...contract,project:'sdk'},
+    inputs:sdk.inputs}]});
+  const results=[run([...input.evidence,hidden]),run([hidden,...input.evidence])];
+  for(const view of results) {
+    assert.equal(view.status,'UNKNOWN');
+    assert.equal(view.scenarios[0].status,'UNKNOWN');
+    assert.ok(view.reasons.every(r=>r.unknown));
+    assert.doesNotMatch(JSON.stringify(view),/secret/);
+  }
+});

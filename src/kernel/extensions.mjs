@@ -1,11 +1,24 @@
 import {capabilities as allowed,providerMethods} from "./extension-types.js";
 import {digest,failure} from "./hash.mjs";
+import {pathParts} from "../config/roots.mjs";
 import {validId} from "./document.mjs";
 
 export const kinds=Object.freeze(["schema","workflow","template","requirements","identity","coordination","registry",
   "delivery","evidence","analyzer","checks","review","acceptance","storage","integration","agent","report","ui"]);
 export const events=Object.freeze(["beforeCreate","afterCreate","beforeReview","afterApproval","beforeStage","afterStage",
   "beforeVerification","afterDelivery","beforeAcceptance","afterAcceptance","beforeComplete","afterComplete","afterArchive"]);
+// Переход доверия принимает только экземпляр реестра от интегратора.
+// Декларация из проекта и сериализованный запрос этого признака не имеют.
+const registries=new WeakSet();
+export const registered=value=>registries.has(value);
+const actionEvents={
+  create:["beforeCreate","afterCreate"],propose:["beforeCreate","afterCreate"],"follow-up":["beforeCreate","afterCreate"],
+  activate:["beforeCreate"],begin:["beforeStage"],finish:["beforeStage","afterStage"],
+  review:["beforeReview","afterApproval"],verify:["beforeVerification"],deliver:["afterDelivery"],
+  accept:["beforeAcceptance","afterAcceptance"],complete:["beforeComplete","afterComplete"],archive:["afterArchive"]
+};
+export const planKinds=action=>["schema","workflow",...(["propose","revise"].includes(action)?["template"]:[]),
+  "analyzer","checks","delivery","evidence","review","acceptance"];
 const ok=()=>({version:1,status:"READY",reasons:[]});
 function order(list) {
   const active=new Set(),sorted=new Map();
@@ -24,6 +37,24 @@ function order(list) {
   return [...sorted.values()];
 }
 
+function validRunner(runner) {
+  if(!runner||Object.getPrototypeOf(runner)!==Object.prototype) return false;
+  const text=value=>typeof value==="string"&&value.trim();
+  return Object.entries(runner).every(([name,value])=>{
+    switch(name) {
+      case "environment": return true;
+      case "files":
+        try {return Array.isArray(value)&&value.every(path=>text(path)&&pathParts(path));}
+        catch {return false;}
+      case "resources": return Array.isArray(value)&&value.every(text);
+      case "ttl": return Number.isSafeInteger(value)&&value>=0;
+      case "fresh": case "revoked": return typeof value==="boolean";
+      case "noFilesReason": return text(value);
+      default: return false;
+    }
+  });
+}
+
 /** @param {import("./extension-types.js").ExtensionOptions} [options] */
 export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],permissions={},disabled=[],required=[],journal=new Map()}={}) {
   bindings=structuredClone(bindings);
@@ -32,7 +63,7 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
   required=[...required];
   const entries=new Map(),off=new Set(disabled);
   for(const mod of order(modules)) {
-    if(!validId(mod.id)||!kinds.includes(mod.kind)||!mod.version||![1,"1","^1"].includes(mod.apiVersion)
+    if(!validId(mod.id)||!kinds.includes(mod.kind)||typeof mod.version!=="string"||!mod.version.trim()||![1,"1","^1"].includes(mod.apiVersion)
       ||!Array.isArray(mod.capabilities)||typeof mod.invoke!=="function" || mod.id.startsWith("builtin."))
       throw Error("INVALID_EXTENSION");
     if((mod.permissions??[]).some(name=>!permissions[mod.id]?.includes(name))) throw Error("PERMISSION_DENIED");
@@ -43,18 +74,32 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
   }
   for(const {id,action,capability} of bindings) {
     const mod=entries.get(id)?.manifest;
-    if(!validId(id)||!validId(action)||mod && (["apply","lookup"].includes(capability) || !allowed[mod.kind].includes(capability) ||
+    if(!validId(id)||!validId(action)||mod && (["apply","lookup","run","parse"].includes(capability) || !allowed[mod.kind].includes(capability) ||
         !mod.capabilities.includes(capability))) throw Error("INVALID_BINDING");
   }
   const byKind=new Map();
-  for(const {id,kind,capability} of providers) {
+  const incomplete=new Set();
+  for(const provider of providers) {
+    const {id,kind,capability,source,write}=provider;
     const mod=entries.get(id)?.manifest;
     const methods=kind==="storage"?["snapshot","preview","apply","lookup"]:
       kind==="integration"?["preview","apply","lookup"]:kind==="registry"?["read","apply","lookup"]:[];
     if(!validId(id)||!kinds.includes(kind)||byKind.has(kind)||providerMethods[kind]!==capability||
        mod && (mod.kind!==kind||
        ![capability,...methods].every(method=>mod.capabilities.includes(method)))) throw Error("INVALID_PROVIDER");
-    byKind.set(kind,{id,kind,capability,version:mod?.version});
+    if(source!==undefined||write!==undefined) {
+      if(kind!=="requirements"||!validId(source)||write!==undefined&&typeof write!=="boolean") throw Error("INVALID_PROVIDER");
+      const required=write?["read","compare","preview","apply","lookup"]:["read","compare"];
+      if(!required.every(method=>mod?.capabilities.includes(method))) incomplete.add(id);
+    }
+    if(provider.runners!==undefined) {
+      const runners=provider.runners;
+      if(kind!=="checks"||!runners||typeof runners!=="object"||Array.isArray(runners)||
+         !Object.keys(runners).length||!Object.keys(runners).every(validId)||
+         !Object.values(runners).every(validRunner)) throw Error("INVALID_PROVIDER");
+      if(!["run","parse"].every(method=>mod?.capabilities.includes(method))) incomplete.add(id);
+    }
+    byKind.set(kind,{...provider,version:mod?.version});
   }
   const chain=order(hooks);
   for(const hook of chain) {
@@ -64,7 +109,7 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
   }
   function enabled(id) {
     const mod=entries.get(id);
-    return Boolean(mod && !off.has(id) && mod.manifest.dependencies.every(enabled));
+    return Boolean(mod && !incomplete.has(id) && !off.has(id) && mod.manifest.dependencies.every(enabled));
   }
   function inspect(id) {
     const value=entries.get(id);
@@ -99,18 +144,41 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
     }
     return {...ok(),results};
   }
-  function authority() {
-    const ids=new Set();
+  function graph(roots,pinned) {
+    const saved=pinned && new Map(pinned.map(mod=>[mod.id,mod]));
+    const manifest=id=>saved?saved.get(id):entries.get(id)?.manifest;
+    const ids=new Set(),dependencies=new Set();
     function include(id) {
       if(ids.has(id)) return;
       ids.add(id);
-      for(const dependency of entries.get(id)?.manifest.dependencies??[]) include(dependency);
+      for(const dependency of manifest(id)?.dependencies??[]) {
+        dependencies.add(dependency);
+        include(dependency);
+      }
     }
-    for(const id of required) include(id);
-    for(const hook of hooks) include(hook.module);
-    for(const binding of bindings) include(binding.id);
-    for(const provider of providers) include(provider.id);
-    return structuredClone({hooks,bindings,required,...(providers.length&&{providers}),modules:[...ids].sort().map(id=>entries.get(id)?.manifest??{id})});
+    for(const id of roots) include(id);
+    const modules=structuredClone([...ids].sort().map(id=>manifest(id)??{id}));
+    return {modules,dependencies:[...dependencies].sort(),digest:digest(modules)};
+  }
+  function authority(extra=[]) {
+    const roots=[...required,...extra,...hooks.map(h=>h.module),...bindings.map(b=>b.id),...providers.map(p=>p.id)];
+    return structuredClone({hooks,bindings,required,...(providers.length&&{providers}),modules:graph(roots).modules});
+  }
+  function authorityFor(action,subject={}) {
+    const kinds=subject.providers??[...planKinds(action),...({status:["ui","report"],context:["agent"],
+      explore:["requirements"]}[action]??[])];
+    const events=subject.events??(action==="verify"&&subject.mode==="plan"?[]:actionEvents[action]??[]);
+    const roots=[...required,...(subject.required??[]),
+      ...bindings.filter(b=>b.action===action).map(b=>b.id),
+      ...hooks.filter(h=>events.includes(h.event)).map(h=>h.module),
+      ...providers.filter(p=>["identity","coordination",...kinds].includes(p.kind)).map(p=>p.id)];
+    return graph(roots,subject.pinned);
+  }
+  function affected(changed,policyRequired=[]) {
+    const uses=id=>graph([id]).modules.some(row=>changed.includes(row.id));
+    return [...new Set([...bindings.filter(b=>uses(b.id)).map(b=>b.action),
+      ...hooks.filter(h=>uses(h.module)).map(h=>h.event),
+      ...providers.filter(p=>uses(p.id)).map(p=>p.kind),...[...required,...policyRequired].filter(uses)])].sort();
   }
   function configure(id,enable,confirmation) {
     const current=inspect(id);
@@ -156,7 +224,7 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
       }
       if(preview) {effects.push(row); completed.add(hook.id);continue;}
       if(!context.operationId||!context.project) return failure("OPERATION_ID");
-      const fingerprint=digest([context,hook,entries.get(hook.module).manifest.version]);
+      const fingerprint=digest([context,hook,graph([hook.module]).digest]);
       const prior=await journal.get(key);
       if(prior && prior.fingerprint!==fingerprint) return failure("OPERATION_CONFLICT");
       if(!prior) {
@@ -178,8 +246,13 @@ export function createExtensions({modules=[],hooks=[],bindings=[],providers=[],p
     return {...ok(),effects};
   }
   function signature(event) {
-    return digest(chain.filter(h=>!event||h.event===event).map(h=>[h,entries.get(h.module)?.manifest]));
+    return digest(chain.filter(h=>!event||h.event===event).map(h=>{
+      const mod=entries.get(h.module)?.manifest;
+      return [h,mod?.dependencies.length?graph([h.module]).modules:mod];
+    }));
   }
-  return {signature,authority,evaluate,provider:kind=>structuredClone(byKind.get(kind)),required:()=>[...required],list:()=>[...entries.keys()].map(inspect),inspect,validate,invoke,dispatch,
-    enable:(id,confirmation)=>configure(id,true,confirmation),disable:(id,confirmation)=>configure(id,false,confirmation)};
+  const registry=Object.freeze({signature,authority,authorityFor,affected,evaluate,provider:kind=>structuredClone(byKind.get(kind)),required:()=>[...required],list:()=>[...entries.keys()].map(inspect),inspect,validate,invoke,dispatch,
+    enable:(id,confirmation)=>configure(id,true,confirmation),disable:(id,confirmation)=>configure(id,false,confirmation)});
+  registries.add(registry);
+  return registry;
 }

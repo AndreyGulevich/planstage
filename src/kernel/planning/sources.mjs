@@ -1,7 +1,7 @@
-import {readdirSync} from 'node:fs';
-import {safe,stat} from '../../config/roots.mjs';
+import {safe} from '../../config/roots.mjs';
 import {parseDocument} from 'yaml';
-import {fromMarkdown} from 'mdast-util-from-markdown';
+import {headings,normalize,requirementsIn,directories,validId,uniqueSpecName} from './specifications.mjs';
+export {requirementsIn} from './specifications.mjs';
 import {privateKey,storedText} from '../store.mjs';
 import {read} from '../../storage/transactions.mjs';
 import {filled,own,hash,same} from './common.mjs';
@@ -11,8 +11,6 @@ export function check(value,code,detail={}) {
 }
 function item(path,before,after) { return {path,before,after}; }
 const unique=values=>new Set(values).size===values.length;
-const validId=value=>filled(value)&&/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
-
 function validRule(rule) {
   check(rule && [rule.id,rule.area,rule.text].every(filled)&&Array.isArray(rule.scenarios)&&rule.scenarios.length
     && rule.scenarios.every(s=>[s.id,s.when,s.then].every(filled)) && unique(rule.scenarios.map(s=>s.id)),'INVALID_RULE');
@@ -70,17 +68,6 @@ function native(root,source,d,overlay) {
   const text=doc.toString({lineWidth:0});
   const after=(before?.startsWith('\uFEFF')?'\uFEFF':'')+text.replace(/\n/g,before?.includes('\r\n')?'\r\n':'\n');
   return {...result,patches:[item(path,before,after)]};
-}
-
-function headings(text) {
-  const offset=text.startsWith('\uFEFF')?1:0;
-  const nodes=fromMarkdown(text.slice(offset)).children.filter(n=>n.type==='heading');
-  return nodes.map((node,i)=>{
-    const from=node.position.start.offset+offset,body=node.position.end.offset+offset;
-    const end=nodes.slice(i+1).find(n=>n.depth<=node.depth)?.position.start.offset;
-    return {from,body,end:end==null?text.length:end+offset,depth:node.depth,
-      title:node.children.map(n=>n.value??'').join('').trim()};
-  });
 }
 
 // Проверяем тот же документ, который прочитает следующий шаг. Разбор одной
@@ -149,13 +136,6 @@ function markdown(root,source,d,overlay,anchors=Object.values(source.anchors??{}
   return {...result,patches:[patch(before.slice(0,start)+replacement+before.slice(stop),start,stop)]};
 }
 
-const normalize=text=>text.trim().replaceAll('\r\n','\n');
-export function requirementsIn(text) {
-  if(!text) return [];
-  return headings(text).filter(h=>h.depth===3&&h.title.startsWith('Requirement: ')).map(h=>({
-    ...h,name:h.title.slice(13).trim(),block:normalize(text.slice(h.from,h.end))
-  }));
-}
 export function scenarios(text) {
   if(!text) return [];
   const nodes=headings(text);
@@ -192,11 +172,6 @@ function activeRenames(text) {
     check(!from,'OPENSPEC_STRUCTURE');
   }
   return pairs;
-}
-
-function directories(root,path) {
-  const dir=safe(root,path);
-  return !stat(dir)?[]:readdirSync(dir,{withFileTypes:true}).filter(d=>d.isDirectory()&&validId(d.name)).map(d=>d.name).sort();
 }
 
 // Одна локальная карта на источник, независимо от редакции names в настройках.
@@ -281,18 +256,14 @@ export function openspec(root,source,d) {
   }
   const old=find(base,name),target=moved||renamed?find(dest,renamed?d.toName:name):null;
   check(!old||!target,'RULE_OCCUPIED');
-  if(!address.area) {
-    // Без зафиксированной области ID из names должен иметь единственное
-    // действующее правило, даже если вызывающий указал фильтр по области.
-    for(const scope of directories(root,source.path+'/specs')) {
-      if(scope===area||moved&&scope===d.toArea) continue;
-      const other=requirementsIn(read(root,paths(scope)));
-      check(!other.some(r=>r.name===address.name),'RULE_AMBIGUOUS');
-    }
-  }
+  const uniqueness=!address.area&&{path:source.path+'/specs',name:address.name,areas:moved?[area,d.toArea]:[area]};
+  if(uniqueness) check(uniqueSpecName(root,uniqueness),'RULE_AMBIGUOUS');
   const current=old??target;
   const specification=hash([source,base,dest]);
-  const result={current,version:hash([specification,raw]),specification,patches:[],exportOnly:true,name:address.name};
+  const inputs=[{path:key,local:true,digest:hash(raw)},{path:paths(area),digest:hash(base)}];
+  if(uniqueness) inputs.push({uniqueness});
+  if(moved) inputs.push({path:paths(d.toArea),digest:hash(dest)});
+  const result={current,version:hash([specification,raw]),specification,inputs,patches:[],exportOnly:true,name:address.name};
   if(!d.operation) return {...result,current:current===null?null:{id:d.rule,area,name,block:current}};
   if(moved||renamed) {
     check(!old||atOrigin,'OPENSPEC_KEY');
@@ -319,6 +290,7 @@ export function openspec(root,source,d) {
     const path=source.path+'/changes/'+d.id+'/specs/'+area+'/spec.md';
     const before=read(root,path),after='## '+operation+' Requirements\n\n'+body+'\n';
     check(before===null||before===after,'OPENSPEC_ACTIVE_CONFLICT',{path});
+    inputs.push({path,digest:hash(before)});
     result.patches.push(item(path,before,after));
   };
   if(moved||d.operation==='REMOVED') {
@@ -339,6 +311,27 @@ function validatePath(root,source) {
   } catch { check(false,'SOURCE_PATH'); }
 }
 
+async function readExternal(client,d,context) {
+  check(client?.read,'SOURCE_UNAVAILABLE');
+  const value=await client.read({...context,source:d.source,area:d.area,rule:d.rule,operation:d.operation,toArea:d.toArea});
+  check(!['BLOCKED','denied'].includes(value?.status),'SOURCE_ACCESS');
+  check(value?.status==null || value.status==='READY','SOURCE_UNAVAILABLE');
+  check(value?.version!=null && value.current!==undefined,'SOURCE_UNAVAILABLE');
+  if(value.current!==null) {
+    validRule(value.current);
+    check(value.current.id===d.rule && (value.current.area===d.area ||
+      (d.operation==='MOVED' && value.current.area===d.toArea)),'RULE_KEY');
+  }
+  return value;
+}
+
+// Для выдачи истории нужна актуальная видимость источника, но не
+// совпадение текущего текста с редакцией завершённого действия.
+export async function authorizeSourceRead(root,source,client,d,context) {
+  validatePath(root,source);
+  if(source.type==='external') await readExternal(client,d,context);
+}
+
 export async function inspect(root,source,client,d,context) {
   validatePath(root,source);
   switch(source?.type) {
@@ -346,16 +339,7 @@ export async function inspect(root,source,client,d,context) {
     case 'markdown': return markdown(root,source,d,context?.overlay,context?.anchors);
     case 'openspec': return openspec(root,source,d);
     case 'external': {
-      check(client?.read,'SOURCE_UNAVAILABLE');
-      const value=await client.read({...context,source:d.source,area:d.area,rule:d.rule,operation:d.operation,toArea:d.toArea});
-      check(!['BLOCKED','denied'].includes(value?.status),'SOURCE_ACCESS');
-      check(value?.status==null || value.status==='READY','SOURCE_UNAVAILABLE');
-      check(value?.version!=null && value.current!==undefined,'SOURCE_UNAVAILABLE');
-      if(value.current!==null) {
-        validRule(value.current);
-        check(value.current.id===d.rule && (value.current.area===d.area ||
-          (d.operation==='MOVED' && value.current.area===d.toArea)),'RULE_KEY');
-      }
+      const value=await readExternal(client,d,context);
       if(d.operation) validateRuleChange(d);
       if(d.operation==='REMOVED') check(!value.references?.length,'RULE_REFERENCED');
       return {current:value.current,version:value.version,patches:[],references:value.references??[]};

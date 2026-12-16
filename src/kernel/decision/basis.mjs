@@ -1,3 +1,4 @@
+import { syncStatus } from '../planning/preparation.mjs'
 import { digest } from '../hash.mjs'
 import { acceptanceScope, changeApproval, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
 import { coverage, deliveryDecision, deliveryTargets, matchesPromotion } from './delivery.mjs'
@@ -58,21 +59,22 @@ function approvalResultMatches(row, basis, mode) {
   return whole || text(scoped) && row.scopeResult === scoped
 }
 
-export function buildBasis(ctx, decision) {
+export function buildBasis(ctx, decision, steps) {
   const { facts } = ctx
   const delivery = deliveryDecision(ctx)
   const { required: checkIds } = checkObligations({ ...ctx, selection: facts.checkSelection })
   const required = conditionsFor(ctx, checkIds, delivery.applicable)
   const evidence = decision.used
   const approvals = evidence.approvals
+  const records = [...approvals, ...(evidence.reviewOrder ?? [])]
   const scope = ctx.acceptanceScope ?? { kind: 'plan', id: ctx.plan.id }
   const result = resultRevision(ctx, scope) ?? undefined
   // Ручное сужение сохраняем только для реально перенесённого голоса.
   const mode = ctx.policy.review?.mode
-  const reviewResults = Object.fromEntries(approvals.filter(row => partialResult(row, mode) &&
+  const reviewResults = Object.fromEntries(records.filter(row => partialResult(row, mode) &&
     (mode === 'impact' || (row.result ?? null) !== (result ?? null))).map(reviewScope)
     .map(subject => [digest(subject), resultRevision(ctx, subject, true)]))
-  const subjectRevisions = Object.fromEntries(approvals.filter(r => r.role === 'review')
+  const subjectRevisions = Object.fromEntries(records.filter(r => r.role === 'review')
     .map(r => subjectId(r.subject)).filter(id => own(facts.subjectRevisions, id) != null)
     .map(id => [id, facts.subjectRevisions[id]]))
   const exceptions = evidence.exceptions
@@ -93,7 +95,19 @@ export function buildBasis(ctx, decision) {
   })
   const data = { version: 1, scope, fingerprint: decision.fingerprint, result, reviewResults, conditions, approvals, exceptions, deliveries,
     requiredChecks: checkIds, subjectRevisions, measurements: decision.measurements, workspace: ctx.workspace?.basis ?? [] }
+  if (evidence.reviewOrder) data.reviewOrder = evidence.reviewOrder
+  if (steps) {
+    const written = new Set(steps.map(step => step.id))
+    data.synchronized = ctx.planning.sync.filter(row => !written.has(row.id)).map(({ id, revision }) => ({ id, revision }))
+  }
   return { ...data, checksum: digest(data) }
+}
+
+// Изменение состояния собственных шагов sync ожидаемо. Сверяем выбранные
+// свидетельства, а не все поля обновлённого наблюдения и его отпечаток.
+export function sameDecisionBasis(ctx, decision, receipt) {
+  const selected = ({ checksum, fingerprint, ...data }) => digest(data)
+  return selected(receipt.basis) === selected(buildBasis(ctx, decision, receipt.syncSteps))
 }
 
 export function validBasis(basis) {
@@ -113,13 +127,45 @@ export function validHistory(receipt) {
       .some(key => Object.hasOwn(receipt, key))
   }
   return sameScope(receipt.basis.scope, { kind: 'plan', id: receipt.plan }) &&
-    (receipt.basis.fingerprint === undefined || matchesPreview(receipt))
+    (receipt.basis.fingerprint === undefined || matchesPreview(receipt) ||
+      receipt.basis.synchronized === undefined && matchesPreview({ ...receipt, syncSteps: undefined }))
+}
+
+function validDependency(row) {
+  return row && ['project', 'plan', 'id', 'revision', 'source', 'proof'].every(field => text(row[field])) &&
+    ['plan', 'task', 'stage', 'requirement', 'contract'].includes(row.kind) &&
+    ['closed', 'published', 'accepted', 'implemented', 'delivered', 'verified'].includes(row.condition) &&
+    Number.isSafeInteger(row.generation) && row.generation > 0 &&
+    (row.receipt === undefined && row.condition !== 'closed' || hash(row.receipt))
+}
+
+function syncMatches(receipt, plan, policy) {
+  const { syncSteps, basis, operationId } = receipt
+  const deltas = plan.requirements ?? []
+  if (!deltas.length) return syncSteps === undefined && basis.synchronized === undefined
+  if (!Array.isArray(syncSteps) || !Array.isArray(basis.synchronized)) return false
+  let written = 0, prior = 0
+  for (const delta of deltas) {
+    const step = syncSteps[written]
+    if (step?.id !== delta.id) {
+      const row = basis.synchronized[prior++]
+      if (row?.id !== delta.id || row.revision !== syncStatus(delta, plan, policy, {}).revision) return false
+      continue
+    }
+    const { event } = step
+    if (step.operationId !== digest([operationId, plan.project, plan.id, delta.source, delta.id]) || !hash(event?.proof)) return false
+    const row = syncStatus(delta, plan, policy, { events: { [delta.id]: event } })
+    if (row.state !== 'due' || row.reasons.length || row.target !== event.target) return false
+    written++
+  }
+  return written === syncSteps.length && prior === basis.synchronized.length
 }
 
 export function basisMatches(receipt, plan, policy) {
   if (receipt.basis === undefined) return validHistory(receipt) && receipt.strategy === (policy.delivery?.strategy ?? 'plan')
   if (receipt.strategy !== (policy.delivery?.strategy ?? 'none') || !matchesPreview(receipt)) return false
   const { basis } = receipt
+  if (!basis.workspace.every(validDependency) || !syncMatches(receipt, plan, policy)) return false
   const ctx = { plan, policy, action: 'complete' }
   const { matchesPolicy } = policyIdentity(policy)
   // Анализ зависимостей мог добавить обязательные CHECK. Его выбор хранится
@@ -166,6 +212,23 @@ function approvalsMatch({ plan, policy }, receipt, matchesPolicy) {
   const acceptance = acceptanceRules(policy.acceptance)
   if (review.reasons.length || !Array.isArray(acceptance) ||
       !['automatic', 'none'].includes(policy.acceptance?.mode ?? 'none') && !acceptance.length) return false
+  const order = basis.reviewOrder ?? []
+  if (!Array.isArray(order)) return false
+  const proven = new Set()
+  function ordered(rule, row) {
+    if (!rule.after) return true
+    const prior = order.find(p => p?.id === rule.after && p.role === 'review' && validTime(p.at) &&
+      validTime(row.at) && Date.parse(p.at) < Date.parse(row.at) && sameSubject(p, rule, plan) &&
+      ['user', 'agent', 'gitlab', 'github', 'external'].includes(p.source) &&
+      (p.source !== 'agent' || p.reportVerified === true) && p.authorized === true && validApprovalFields(p) &&
+      p.decision === 'approved' && !p.superseded && !p.remarks?.some(r => r.required && !r.resolved) &&
+      (p.generation == null || p.generation === plan.generation) && matchesPolicy(p.policyDigest) &&
+      p.revision === approvalRevision({ subject: rule.subject }, basis.subjectRevisions, receipt.revision) &&
+      approvalResultMatches(p, basis, policy.review?.mode) &&
+      (!changeApproval(p) || basis.deliveries.some(d => matchesChange(p, d))))
+    if (prior) proven.add(prior)
+    return Boolean(prior)
+  }
   const matched = new Set()
   function covered(rule) {
     const people = new Set()
@@ -181,7 +244,7 @@ function approvalsMatch({ plan, policy }, receipt, matchesPolicy) {
           row.generation != null && row.generation !== receipt.generation ||
           !approvalResultMatches(row, basis, policy.review?.mode) ||
           changeApproval(row) && !basis.deliveries.some(d => matchesChange(row, d)) ||
-          row.remarks?.some(r => r.required && !r.resolved)) continue
+          row.remarks?.some(r => r.required && !r.resolved) || !ordered(rule, row)) continue
       matched.add(row)
       people.add(row.principal ?? row.id)
     }
@@ -189,7 +252,7 @@ function approvalsMatch({ plan, policy }, receipt, matchesPolicy) {
   }
   return review.groups.every(group => group.rules.filter(covered).length >= group.minimum) &&
     acceptance.every(rule => (!rule.subject || sameScope(acceptanceScope(plan, rule.subject), basis.scope)) &&
-      covered({ ...rule, subject: basis.scope, acceptance: true })) && matched.size === basis.approvals.length
+      covered({ ...rule, subject: basis.scope, acceptance: true })) && matched.size === basis.approvals.length && proven.size === order.length
 }
 
 function deliveriesMatch(ctx, receipt, matchesPolicy) {
@@ -237,7 +300,7 @@ export function receiptPreview(receipt) {
   const { project, plan, generation, revision, policyDigest, strategy, files, evidence, actor, operationId,
     from, to, decision, basis } = receipt
   return digest({ project, plan, generation, revision, policyDigest, strategy, files, evidence, actor, operationId,
-    from, to, decision, basis: basis.checksum })
+    from, to, decision, syncSteps: receipt.syncSteps, basis: basis.checksum })
 }
 
 function matchesPreview(receipt) {

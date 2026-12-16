@@ -17,14 +17,14 @@ const denied=failure("LEGACY_DENIED");
 
 // Кандидат получает собственный локальный журнал. Из рабочей копии не
 // переносим полномочия, Git, секреты, настройки окружения или рабочие логи.
-function stage(root,{project,plans,outputs},config) {
+function stage(root,{project,plans,outputs,coreInputs}) {
   function put(path,text) {
     const target=safe(root,path);
     mkdirSync(dirname(target),{recursive:true,mode:0o700});
     writeFileSync(target,text,{flag:"wx",mode:0o600});
   }
   for(const [path,text] of Object.entries(outputs)) put(path,text);
-  if(config!==null) put(configPath,config);
+  for(const [path,text] of Object.entries(coreInputs)) if(text!==null) put(path,text);
   const row={version:1,root,project,operationId:"candidate",ids:plans.map(p=>p.id),
     constraints:originalConstraints(plans),phase:"active"};
   put(".planstage/local-v5/migration/migration.json",JSON.stringify({...row,checksum:digest(row)}));
@@ -62,7 +62,7 @@ async function verifyCandidate(data,options,open) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),"planstage-candidate-")));
   const {inventory,project,plans}=data;
   try {
-    stage(root,data,read(options.root,configPath));
+    stage(root,data);
     const {createPlanStage}=await import("../index.js");
     const {registry,provider,trusted}=options.migration??{};
     const previous=createPlanStage({root:options.root,registry,provider,trusted});
@@ -163,7 +163,14 @@ export async function visibleJournal(root,options,config,actor,action) {
     }
     if(id&&!subject) continue;
     const access=await authorizeCore(options,{...scope,subject,unit,assignment:true,operationId:entry.operationId});
-    if(access.status==="READY") pending.push(entry.operationId);
+    if(access.status!=="READY") continue;
+    const subjects=[...(entry.access?.group??[]).map(row=>row.plan),entry.access?.rollbackSource].filter(Boolean);
+    let allowed=true;
+    for(const subject of subjects) {
+      const current=await authorizeCore(options,{...scope,subject,assignment:true,operationId:entry.operationId});
+      if(current.status!=="READY") {allowed=false;break;}
+    }
+    if(allowed) pending.push(entry.operationId);
   }
   let restricted=false;
   if(options.observe && migration.ids) {
@@ -187,6 +194,7 @@ export async function doctor(root,options,config,actor,inspectPlans) {
     await createMigration({...options.migration,root,project:options.project,actor,
       coreOptions:options,authorizeInventory:data=>authorizeInventory({...options,root,actor},data,"doctor")}).inspect():ok;
   const view=await inspectPlans();
+  if(view.status!=="READY") return view;
   const inventory=result.inventory??{core:{version:3,policyDigest:digest(policy)},documents:[],issues:[]};
   for(const {id,status,revisions} of view.plans)
     inventory.documents.push({id,status,version:5,path:view.paths.get(id),revision:revisions.files});

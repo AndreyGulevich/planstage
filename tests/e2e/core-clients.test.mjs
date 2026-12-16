@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {execFileSync} from "node:child_process";
+import {once} from "node:events";
+import {execFileSync,spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {parse} from "yaml";
 import * as api from "../../dist/index.js";
@@ -101,7 +102,7 @@ test("Экспорт показывает семь соответствий и �
 });
 
 const desktopRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"execute",id:"timer",unit:"ST-01"};
-async function desktopProject(t,observe) {
+async function desktopProject(t,observe,identify) {
   const root=project(t);
   const policy={coordination:{mode:"single-owner",identity:"local"}};
   const state={profileHash:"local",cwd:root,type:"idle",intent:"implement",enqueueCalls:0};
@@ -114,7 +115,7 @@ async function desktopProject(t,observe) {
     lookup:async()=>({status:"UNKNOWN"}),
     enqueue:async()=>{state.enqueueCalls++;return {queueId:"one"};}
   };
-  const connect=()=>api.createPlanStageCore({root,actor:{id:"alice"},policy,desktop,observe});
+  const connect=()=>api.createPlanStageCore({root,actor:{id:"alice"},policy,desktop,observe,identify});
   const core=connect();
   const change=async input=>{
     const {operationId,digest}=await core.preview(input);
@@ -354,4 +355,547 @@ test("C14. После смены настроек нужен новый прос
   assert.equal(result.reasons[0].code,"STALE_PREVIEW");
   assert.deepEqual((await core.read()).pending,[]);
   assert.equal((await core.tools(desktopRequest)).status,"READY");
+});
+
+test("C16. Попытки CHECK отделены от действующего результата и ограничены автором",async t=>{
+  const root=project(t),id="timer",unit="A";
+  let passed=false;
+  const runners={C:{version:"1",noFilesReason:"Проверяется модель",fresh:true,run:async()=>({
+    passed,observed:"actual",selected:1,executed:1,skipped:0,failed:passed?0:1})}};
+  const connect=actor=>api.createPlanStageCore({root,actor:{id:actor},runners});
+  const core=connect("alice");
+  async function apply(action,params={}) {
+    const input={id,action,...params};
+    const {operationId,digest}=await core.preview(input);
+    assert.ok(digest,action);
+    return core.apply({...input,operationId,digest});
+  }
+  await apply("create",{goal:"60s",units:[{id:unit,kind:"stage",title:"Timer"}],checks:[{id:"C",type:"unit"}]});
+  await apply("finish",{unit});
+  const first=await apply("verify");
+  passed=true;
+  const second=await apply("verify");
+  assert.deepEqual([first.status,second.status],["BLOCKED","READY"]);
+  const input={action:"context",id,unit,mode:"full"};
+  const {attempts}=await connect("alice").read(input);
+  assert.deepEqual(attempts.map(x=>x.status),["BLOCKED","READY"]);
+  assert.deepEqual(attempts.map(x=>x.operationId),[first.operationId,second.operationId]);
+  assert.ok((await core.read({...input,mode:"minimal"})).omitted.includes("attempts"));
+  assert.deepEqual((await connect("bob").read(input)).attempts,[]);
+  assert.equal((await core.preview({action:"complete",id})).status,"READY");
+});
+
+test("C16. Замечания по плану и этапу доступны в кратком и полном контексте",async t=>{
+  const reviews=["plan",{kind:"plan",id:"timer"},"ST-01",{kind:"stage",id:"ST-01"}]
+    .map((subject,i)=>({id:"R"+i,subject,remarks:[{id:"M",text:"Уточнить "+i}]}));
+  const {core}=await desktopProject(t,()=>({reviews}));
+  const read=mode=>core.read({action:"context",id:"timer",unit:"ST-01",mode});
+  const full=await read("full");
+  assert.equal(full.reviews.length,4);
+  for(const mode of ["focused","stage","adaptive"]) assert.deepEqual((await read(mode)).reviews,full.reviews);
+  const minimal=await read("minimal");
+  assert.ok(minimal.omitted.includes("reviews"));
+  assert.ok(minimal.reference);
+});
+
+async function currentDesktop(t,observe) {
+  const fixture=await desktopProject(t,observe);
+  const {desktop,state}=fixture,probe=desktop.probe;
+  state.permissions="desktop-current";
+  state.queue=[];
+  state.turn={id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1};
+  desktop.probe=async()=>({...await probe(),permissions:state.permissions,canPlan:state.canPlan??false});
+  desktop.queue=async()=>({data:state.queue,nextCursor:null});
+  desktop.turns=async()=>({data:[state.turn],nextCursor:null});
+  return fixture;
+}
+
+for(const intent of ["execute","discuss"]) test("C16. Текущие права требуют согласия · "+intent,async t=>{
+  const {core,state,connect}=await currentDesktop(t);
+  if(intent==="discuss") state.intent="discuss";
+  const request={...desktopRequest,intent};
+  const {operationId,digest,permissions}=await core.tools(request);
+  assert.ok(digest);
+  const apply={...request,mode:"apply",operationId,digest};
+  const refused=await core.tools(apply);
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(permissions,"desktop-current");
+  assert.equal(refused.reasons[0].code,"CODEX_PERMISSIONS_REQUIRED");
+  const confirmed={...apply,acceptDesktopPermissions:true};
+  const result=await core.tools(confirmed);
+  assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  assert.deepEqual(await connect().tools(confirmed),result);
+  assert.equal((await connect().tools(apply)).status,"BLOCKED");
+  assert.equal(state.enqueueCalls,1);
+});
+
+for(const [reason,alter,expected] of [
+  ["Смена прав",s=>delete s.permissions,"BLOCKED"],
+  ["Нет сведений",s=>s.type="notLoaded","UNKNOWN"],
+  ["Очередь",s=>s.queue.push({id:"one",clientUserMessageId:"two"}),"BLOCKED"],
+  ["Нет очереди",s=>s.queue=undefined,"UNKNOWN"],
+  ["Последний ход",s=>Object.assign(s.turn,{status:"inProgress",completedAt:null}),"BLOCKED"],
+  ["Новый ход",s=>s.turn.id="cccccccc-cccc-cccc-cccc-cccccccccccc","BLOCKED"]
+]) test("C16. Перед отправкой в связанный чат · "+reason,async t=>{
+  const {core,state}=await currentDesktop(t);
+  const {operationId,digest}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  alter(state);
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(result.status,expected);
+  assert.deepEqual((await core.read()).pending,[]);
+});
+
+test("C16. Смена профиля во время последней проверки чата отменяет отправку",async t=>{
+  const {desktop,state,core}=await currentDesktop(t);
+  const {operationId,digest}=await core.tools(desktopRequest);
+  let count=0;
+  const read=desktop.read;
+  desktop.read=async thread=>{
+    if(++count===4) state.profileHash="changed";
+    return read(thread);
+  };
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
+  assert.equal(state.enqueueCalls,0);
+  assert.notEqual(result.status,"READY");
+  assert.deepEqual((await core.read()).pending,[]);
+});
+
+test("C16. Открытие занятого связанного чата запрещено",async t=>{
+  const {desktop,state,core}=await currentDesktop(t);
+  let opened=0;
+  desktop.open=async()=>{opened++};
+  const request={...desktopRequest,intent:"open"};
+  const {operationId,digest}=await core.tools(request);
+  assert.ok(digest);
+  state.queue.push({id:"one",clientUserMessageId:"two"});
+  const result=await core.tools({...request,mode:"apply",operationId,digest});
+  assert.equal(opened,0);
+  assert.equal(result.status,"BLOCKED");
+});
+
+const planningRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"plan",id:"alarm",
+  candidate:{goal:"Предупредить через 60 секунд",units:[{id:"A",kind:"stage",title:"Сигнал"}]}};
+async function planningDesktop(t,onPlan) {
+  const vote={id:"bob",subject:"plan",source:"user",authorized:true,type:"architecture",
+    decision:"approved",independent:true,generation:1};
+  const fixture=await currentDesktop(t,async({plan})=>{
+    if(plan.id!=="alarm") return {};
+    await onPlan?.(fixture.state);
+    return {authors:["alice"],reviews:[vote]};
+  });
+  fixture.state.canPlan=true;
+  fixture.state.intent="implement";
+  const bind=await fixture.core.tools(bindRequest);
+  assert.equal((await fixture.core.tools(confirmBinding(bind))).status,"READY");
+  const {decision}=await fixture.core.preview({...planningRequest.candidate,action:"propose",id:"alarm"});
+  Object.assign(vote,{revision:decision.revision,policyDigest:decision.policyDigest});
+  return {...fixture,vote};
+}
+const confirmPlanning=({operationId,digest,designDigest,textDigest})=>({...planningRequest,operationId,digest,mode:"apply",
+  acceptDesktopPermissions:true,acceptDesign:designDigest,acceptText:textDigest});
+
+test("C16. Связанный план создаётся один раз с подтверждением дизайна и точного текста",async t=>{
+  const {core,root,connect,state}=await planningDesktop(t);
+  const plans=async()=>(await core.read()).plans.map(p=>p.id);
+  const capabilities=await core.tools({tool:"desktop",mode:"inspect"});
+  assert.equal(capabilities.capabilities.plan.available,true);
+  const preview=await core.tools(planningRequest);
+  assert.equal(preview.status,"READY",JSON.stringify(preview.reasons));
+  assert.equal(preview.permissions,"desktop-current");
+  assert.match(preview.text,/Предупредить через 60 секунд/);
+  assert.equal(preview.independentReview.id,"bob");
+  assert.deepEqual(await plans(),["timer"]);
+  const request=confirmPlanning(preview);
+  for(const key of ["acceptDesktopPermissions","acceptDesign","acceptText"]) {
+    const input={...request};
+    delete input[key];
+    assert.equal((await core.tools(input)).status,"BLOCKED",key);
+    assert.deepEqual(await plans(),["timer"]);
+  }
+  const result=await core.tools(request);
+  assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  assert.equal(result.plan.status,"draft");
+  assert.equal(result.text,readFileSync(join(root,"docs/plans/alarm.md"),"utf8"));
+  assert.deepEqual(await connect().recover({operationId:result.operationId}),result);
+  assert.deepEqual(await connect().tools(request),result);
+  assert.deepEqual((await plans()).sort(),["alarm","timer"]);
+  assert.equal(state.enqueueCalls,0);
+});
+
+for(const [reason,alter] of [
+  ["Самопроверка",({vote})=>vote.id="alice"],
+  ["Тот же участник",({vote})=>vote.principal="alice"],
+  ["Отзыв",({vote})=>vote.revoked=true],
+  ["Истечение решения",({vote})=>vote.expiresAt="2000-01-01T00:00:00Z"],
+  ["Смена прав",({state})=>delete state.permissions],
+  ["Очередь",({state})=>state.queue.push({id:"one",clientUserMessageId:"two"})],
+  ["Изменение кандидата",(_,input)=>input.candidate={...input.candidate,goal:"90s"}],
+  ["Замена текста",(_,input)=>input.acceptText="0".repeat(64)]
+]) test("C16. Связанный план отклонён до записи · "+reason,async t=>{
+  const fixture=await planningDesktop(t);
+  const {core,state}=fixture;
+  const preview=await core.tools(planningRequest);
+  assert.equal(preview.status,"READY",JSON.stringify(preview.reasons));
+  const request=confirmPlanning(preview);
+  alter(fixture,request);
+  assert.notEqual((await core.tools(request)).status,"READY");
+  assert.deepEqual((await core.read()).plans.map(p=>p.id),["timer"]);
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.equal(state.enqueueCalls,0);
+});
+
+test("C16. Восстановление не принимает исход после смены прав при поиске",async t=>{
+  const {core,desktop,state,connect}=await currentDesktop(t);
+  const {operationId,digest}=await core.tools(desktopRequest);
+  desktop.enqueue=async()=>{state.enqueueCalls++;throw Error("Ответ потерян");};
+  const request={...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true};
+  assert.equal((await core.tools(request)).status,"UNKNOWN");
+  desktop.lookup=async()=>{delete state.permissions;return {status:"READY",queueId:"one"};};
+  const pending=await connect().recover({operationId});
+  const lookup=()=>connect().recover({operationId,digest:pending.digest});
+  assert.equal((await lookup()).status,"UNKNOWN");
+  state.permissions="desktop-current";
+  desktop.lookup=async()=>({status:"READY",queueId:"one"});
+  assert.equal((await lookup()).outcome.queueId,"one");
+  assert.equal(state.enqueueCalls,1);
+});
+
+test("C16. Занятость при последнем подтверждении намерения отменяет создание",async t=>{
+  const {core,desktop,state}=await planningDesktop(t);
+  const preview=await core.tools(planningRequest);
+  const input=confirmPlanning(preview);
+  let count=0;
+  desktop.confirmIntent=async()=>{
+    if(++count===2) state.queue.push({id:"one",clientUserMessageId:"two"});
+    return true;
+  };
+  const result=await core.tools(input);
+  assert.deepEqual((await core.read()).plans.map(p=>p.id),["timer"]);
+  assert.equal(result.status,"BLOCKED");
+});
+
+test("C16. Отзыв доступа во время последнего чтения ходов исключает отправку",async t=>{
+  let allow=true;
+  const {core,state,desktop}=await currentDesktop(t,()=>({permissions:{desktop:allow}}));
+  const {digest,operationId}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  const turns=desktop.turns;
+  let reads=0;
+  desktop.turns=async(...args)=>{
+    if(++reads===4) allow=false;
+    return turns(...args);
+  };
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
+  assert.equal(allow,false);
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
+  assert.deepEqual((await core.read()).pending,[]);
+});
+
+for(const fault of ["queue","permissions"]) test("C16. Изменение при проверке кандидата · "+fault,async t=>{
+  let count,changed=false;
+  const {core,state}=await planningDesktop(t,state=>{
+    if(++count===2) {
+      changed=true;
+      if(fault==="permissions") delete state.permissions;
+      else state.queue.push({id:"one",clientUserMessageId:"two"});
+    }
+  });
+  const preview=await core.tools(planningRequest);
+  assert.equal(preview.status,"READY");
+  count=0;
+  const result=await core.tools(confirmPlanning(preview));
+  assert.equal(changed,true);
+  const {pending,plans}=await core.read();
+  assert.deepEqual(plans.map(p=>p.id),["timer"]);
+  assert.deepEqual(pending,[]);
+  assert.equal(state.enqueueCalls,0);
+  assert.notEqual(result.status,"READY");
+});
+
+for(const fault of ["same","changed","revoked","invalid"])
+  test("C16. Новый просмотр отозвал прежнее подтверждение · "+fault,async t=>{
+    const {core,root,connect,vote}=await planningDesktop(t);
+    const files=()=>readdirSync(root,{recursive:true}).sort().map(path=>
+      [path,path.includes(".") && /\.(md|yaml|json)$/.test(path)?readFileSync(join(root,path),"base64"):null]);
+    const before=files();
+    const first=await core.tools(planningRequest);
+    assert.equal(first.status,"READY");
+    const again={...planningRequest,operationId:first.operationId};
+    if(fault==="changed") again.candidate={...again.candidate,goal:"Изменено"};
+    if(fault==="revoked") vote.revoked=true;
+    if(fault==="invalid") delete again.candidate;
+    const second=await connect().tools(again);
+    assert.equal(second.status==="READY",fault==="same");
+    delete vote.revoked;
+    assert.deepEqual(files(),before);
+    const stale=await core.tools(confirmPlanning(first));
+    assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["timer"]);
+    assert.notEqual(stale.status,"READY");
+    assert.deepEqual((await core.read()).pending,[]);
+    const current=fault==="same"?second:await core.tools({...planningRequest,operationId:first.operationId});
+    assert.notEqual(current.digest,first.digest);
+    const applied=await connect().tools(confirmPlanning(current));
+    assert.equal(applied.status,"READY");
+    assert.deepEqual(await core.tools(confirmPlanning(current)),applied);
+    assert.deepEqual(await connect().recover({operationId:first.operationId}),applied);
+  });
+
+test("C16. Поздний просмотр не восстанавливает отозванное подтверждение",async t=>{
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  let hold=false;
+  const {core,connect}=await planningDesktop(t,async()=>{
+    if(!hold) return;
+    hold=false;
+    started.resolve();
+    await resume.promise;
+  });
+  const request={...planningRequest,operationId:"one"};
+  hold=true;
+  const late=core.tools(request);
+  await started.promise;
+  const current=await connect().tools(request);
+  resume.resolve();
+  const expired=await late;
+  assert.notEqual(expired.status,"READY");
+  assert.equal(expired.digest,undefined);
+  assert.equal((await core.tools(confirmPlanning(current))).status,"READY");
+});
+
+test("C16. Новый просмотр во время последней сверки отменяет ожидающую запись",async t=>{
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  let count;
+  const {core,connect}=await planningDesktop(t,async()=>{
+    if(++count===2) {
+      started.resolve();
+      await resume.promise;
+    }
+  });
+  const first=await core.tools(planningRequest);
+  count=0;
+  const write=core.tools(confirmPlanning(first));
+  await started.promise;
+  const current=await connect().tools({...planningRequest,operationId:first.operationId});
+  resume.resolve();
+  assert.notEqual((await write).status,"READY");
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.read()).plans.map(p=>p.id),["timer"]);
+  assert.equal((await core.tools(confirmPlanning(current))).status,"READY");
+});
+
+const bindRequest={tool:"desktop",intent:"bind-planning",mode:"preview",thread:"bound"};
+const confirmBinding=({digest,operationId})=>({...bindRequest,mode:"apply",digest,operationId,acceptDesktopPermissions:true});
+
+function anotherProcess(t,root,vote) {
+  const script=`
+    import {createPlanStageCore} from "./dist/index.js";
+    const [root,vote]=JSON.parse(process.argv[1]);
+    const desktop={
+      probe:async()=>({profileHash:"local",permissions:"desktop-current",canOpen:true,canPlan:true,canImplement:true,canDiscuss:true}),
+      read:async id=>({id,cwd:root,status:{type:"idle"}}),confirmIntent:async()=>true,
+      queue:async()=>({data:[],nextCursor:null}),
+      turns:async()=>({data:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1}],nextCursor:null})};
+    const core=createPlanStageCore({root,actor:{id:"alice"},policy:{coordination:{mode:"single-owner",identity:"local"}},
+      desktop,observe:({plan})=>plan.id==="alarm"?{authors:["alice"],reviews:[vote]}:{}});
+    process.on("message",async input=>process.send(await (input.tool?core.tools(input):core.recover(input))));
+  `;
+  const child=spawn(process.execPath,["--input-type=module","-e",script,JSON.stringify([root,vote])],
+    {stdio:["ignore","ignore","inherit","ipc"]});
+  t.after(()=>child.kill());
+  return async input=>{
+    child.send(input);
+    const [reply]=await once(child,"message",{signal:AbortSignal.timeout(10000)});
+    return reply;
+  };
+}
+
+test("C16. Два процесса не могут одновременно подтвердить один связанный план",async t=>{
+  const {core,root,vote}=await planningDesktop(t);
+  const remote=anotherProcess(t,root,vote);
+  const first=await core.tools(planningRequest);
+  assert.equal(first.status,"READY");
+  const request={...planningRequest,operationId:first.operationId};
+  const competing=await remote(request);
+  assert.notEqual(competing.status,"READY");
+  assert.equal(competing.reasons[0].code,"PLANNING_BINDING_REQUIRED");
+  const bind=await remote(bindRequest);
+  assert.equal(bind.status,"READY");
+  assert.equal((await remote(confirmBinding(bind))).status,"READY");
+  const latest=await remote(request);
+  assert.equal(latest.status,"READY");
+  const old=await core.tools(confirmPlanning(first));
+  assert.notEqual(old.status,"READY");
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["timer"]);
+  const applied=await remote(confirmPlanning(latest));
+  assert.equal(applied.status,"READY",JSON.stringify(applied.reasons));
+  assert.deepEqual(await core.tools(confirmPlanning(latest)),applied);
+  assert.deepEqual(await core.recover({operationId:first.operationId}),applied);
+  assert.equal((await core.read()).plans.length,2);
+});
+
+test("C16. Условная перепривязка не перезаписывает другого владельца",async t=>{
+  const {core,root,vote}=await planningDesktop(t);
+  const remote=anotherProcess(t,root,vote);
+  const first=await core.tools(bindRequest);
+  const second=await remote(bindRequest);
+  assert.equal(first.status,"READY");
+  assert.equal(second.status,"READY");
+  const applied=await remote(confirmBinding(second));
+  assert.equal(applied.status,"READY");
+  assert.notEqual((await core.tools(confirmBinding(first))).status,"READY");
+  assert.notEqual((await core.tools(planningRequest)).status,"READY");
+  assert.equal((await remote(planningRequest)).status,"READY");
+  assert.deepEqual(await core.recover({operationId:second.operationId}),applied);
+});
+
+test("C16. Для привязки чата нужны право записи, полномочия Desktop и подтверждение",async t=>{
+  const permissions={desktop:true,write:true};
+  const {core,state}=await currentDesktop(t,()=>({permissions}));
+  state.canPlan=true;
+  const first=await core.tools(bindRequest);
+  assert.equal(first.status,"READY");
+  const request=confirmBinding(first);
+  assert.notEqual((await core.tools({...request,acceptDesktopPermissions:false})).status,"READY");
+  for(const key of ["desktop","write"]) {
+    permissions[key]=false;
+    assert.notEqual((await core.tools(request)).status,"READY");
+    assert.deepEqual((await core.read()).pending,[]);
+    permissions[key]=true;
+  }
+  assert.equal((await core.tools(request)).status,"READY");
+  assert.equal(state.enqueueCalls,0);
+});
+
+test("C16. Перепривязка из второго процесса не прерывает начатую запись",async t=>{
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  let hold=false;
+  const {core,root,vote}=await planningDesktop(t,async()=>{
+    if(!hold) return;
+    hold=false;
+    started.resolve();
+    await resume.promise;
+  });
+  const remote=anotherProcess(t,root,vote);
+  const first=await core.tools(planningRequest);
+  const transfer=await remote(bindRequest);
+  assert.equal(transfer.status,"READY");
+  hold=true;
+  const request=confirmPlanning(first);
+  const applying=core.tools(request);
+  await started.promise;
+  try {
+    assert.notEqual((await remote(confirmBinding(transfer))).status,"READY");
+  } finally {resume.resolve();}
+  const applied=await applying;
+  assert.equal(applied.status,"READY");
+  assert.deepEqual(await remote(request),applied);
+  assert.deepEqual(await remote({operationId:first.operationId}),applied);
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.equal((await core.read()).plans.length,2);
+});
+
+for(const fault of ["profile","queue","turn","none"])
+  test("ARCH-10. Чат после авторизации "+fault,t=>desktopAuthorization(t,4,fault));
+for(const fault of ["profile","queue","unknown","none"])
+  test("ARCH-10s. Чат после последней авторизации "+fault,t=>desktopAuthorization(t,5,fault));
+
+async function desktopAuthorization(t,at,fault) {
+  let reads=0;
+  const {core,state,desktop,root}=await currentDesktop(t,({phase})=>{
+    if(phase==="apply" && reads===at) {
+      if(fault==="unknown") state.queue=undefined;
+      if(fault==="profile") state.profileHash="changed";
+      if(fault==="queue") state.queue.push({id:"one",clientUserMessageId:"two"});
+      if(fault==="turn") state.turn.id="cccccccc-cccc-cccc-cccc-cccccccccccc";
+    }
+    return {};
+  });
+  const queue=desktop.queue;
+  desktop.queue=async(...args)=>{reads++;return queue(...args);};
+  const {operationId,digest}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  const bytes=()=>readFileSync(join(root,"docs/plans/timer.md"));
+  const before=bytes();
+  reads=0;
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
+  assert.deepEqual(bytes(),before);
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.equal(state.enqueueCalls,Number(fault==="none"));
+  if(fault==="none") assert.equal(result.status,"READY");
+  else assert.equal(result.reasons[0].code,{queue:"CODEX_BUSY",profile:"DESKTOP_PROFILE_CHANGED",turn:"STALE_PREVIEW",
+    unknown:"CODEX_OBSERVATION"}[fault]);
+}
+
+for(const mode of ["status","context","next","execute","sender","alice","bob"]) test("ARCH-11. Личность допуска "+mode,async t=>{
+  let active=false;
+  const identify=({action})=>({id:!active||mode==="alice"?"alice":mode==="bob"?"bob":
+    mode==="sender"?(action==="read"?"bob":"alice"):(action==="begin"?"alice":"bob")});
+  const {core,state}=await desktopProject(t,()=>({}),identify);
+  active=true;
+  const {id,unit}=desktopRequest;
+  if(["status","context","next"].includes(mode)) {
+    const result=await core.read({action:mode,id,unit});
+    if(mode==="status") {
+      assert.equal(result.actor,"bob");
+      assert.equal(result.next,null);
+      assert.equal(result.eligible[0].decisions.begin.reasons[0].code,"IDENTITY_CHANGED");
+    } else {
+      assert.notEqual(result.status,"READY");
+      if(mode==="context") assert.equal(result.authority.status,"BLOCKED");
+    }
+  } else {
+    const view=await core.tools(desktopRequest);
+    if(mode==="alice") {
+      assert.equal(view.status,"READY");
+      const {operationId,digest}=view;
+      assert.equal((await core.tools({...desktopRequest,mode:"apply",operationId,digest})).status,"READY");
+    } else assert.equal(view.reasons[0]?.code,mode==="bob"?"NOT_OWNER":"IDENTITY_CHANGED");
+  }
+  assert.equal(state.enqueueCalls,Number(mode==="alice"));
+  assert.deepEqual((await core.read()).pending,[]);
+});
+
+for(const current of [true,false]) for(const missing of ["queue","turns","both","none"]) {
+  test("ARCH-12. Доступность открытия чата "+[current,missing],async t=>{
+    const {core,desktop,state}=await currentDesktop(t);
+    if(!current) delete state.permissions;
+    for(const method of ["queue","turns"]) if(missing==="both"||missing===method) delete desktop[method];
+    let opened=0;
+    desktop.open=async()=>{opened++;};
+    const {capabilities:{open}}=await core.tools({tool:"desktop",mode:"inspect"});
+    const result=await core.tools({...desktopRequest,intent:"open"});
+    const available=missing==="none"||(!current&&missing==="both");
+    assert.equal(open.available,available);
+    assert.equal(result.status,available?"READY":"UNKNOWN");
+    if(!available) {
+      assert.equal(open.reasons[0].code,"DESKTOP_HISTORY_REQUIRED");
+      assert.deepEqual(result.reasons,open.reasons);
+    }
+    assert.equal(opened,0);
+    assert.equal(state.enqueueCalls,0);
+  });
+}
+
+for(const permission of ["desktop","begin","unchanged"]) test("ARCH-10r. Полномочия при последнем чтении ходов "+permission,async t=>{
+  let allow=true,reads=0;
+  const {core,state,desktop,root}=await currentDesktop(t,()=>({permissions:{[permission]:allow}}));
+  const {digest,operationId}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  const bytes=()=>readFileSync(join(root,"docs/plans/timer.md"));
+  const before=bytes();
+  const turns=desktop.turns;
+  desktop.turns=async(...args)=>{
+    if(++reads===5&&permission!=="unchanged") allow=false;
+    return turns(...args);
+  };
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
+  assert.equal(reads,5);
+  assert.deepEqual(bytes(),before);
+  assert.equal(state.enqueueCalls,Number(permission==="unchanged"));
+  assert.deepEqual((await core.read()).pending,[]);
+  if(permission==="unchanged") assert.equal(result.status,"READY");
+  else assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
 });

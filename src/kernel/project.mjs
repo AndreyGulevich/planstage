@@ -1,31 +1,151 @@
 import {effectivePolicy,inheritedRestriction,verifyConstraints} from "./legacy/parity.mjs";
 import {parse,parseDocument,stringify} from "yaml";
+import {safe} from "../config/roots.mjs";
 import {read,fingerprint} from "../storage/transactions.mjs";
 import {digest,intentOf,failure} from "./hash.mjs";
-import {privateKey,localArea,recover,completedAt} from "./store.mjs";
+import {privateKey,localArea,recover,completedAt,verificationIds} from "./store.mjs";
 import {migrationStateAt} from "./legacy/journal.mjs";
-import {migratedPlanning} from "./planning/preparation.mjs";
+import {cycles} from "./planning/common.mjs";
+import {migratedPlanning,builtInNames} from "./planning/preparation.mjs";
 import {planningStatus,createRequirements} from "./planning/index.mjs";
-import {checkCoverage,checkSnapshot,checkInputs,analyze,analysisCurrent,verificationScope} from "./checks.mjs";
+import {planChecks,checkCoverage,checkSnapshot,checkInputs,analyze,analysisCurrent,verificationScope} from "./checks.mjs";
 import {rootIdentity} from "./planning/workspace.mjs";
 import {policyIdentity,requestScope,acceptanceUnit,own} from "./decision/common.mjs";
 import {decide} from "./decision/decide.mjs";
 import {localHistory} from "./decision/review.mjs";
 import {resolveCoordination} from "./decision/authority.mjs";
 import {creates,newPlan} from "./lifecycle.mjs";
-import {load} from "./document.mjs";
+import {planKinds} from "./extensions.mjs";
+import {load,validId} from "./document.mjs";
 
 export const configPath=".planstage/core.yaml";
 const fields=new Set(["project","version","schema","type","workflow","storage","workflows","schemas","types","coordination",
-  "execution","checks","review","delivery","acceptance","requirements","complete","extensions","language","templates","allowedSchemas","allowedTypes","allowedWorkflows","trustedPolicy"]);
+  "execution","checks","review","delivery","acceptance","requirements","complete","extensions","language","templates","allowedSchemas","allowedTypes","allowedWorkflows","trustedPolicy","declarations","preset"]);
 const ok={version:1,status:"READY",reasons:[]};
-export function settings(root,options) {
+const catalogs=["schemas","workflows","templates","checks","rules","presets"];
+const requireDeclaration=(condition,code="DECLARATION_INVALID")=>{ if(!condition) throw Error(code); };
+
+const keys=(value,allowed)=>record(value)&&Object.keys(value).every(key=>allowed.includes(key));
+const ids=items=>Array.isArray(items)&&items.every(validId)&&new Set(items).size===items.length;
+const optional=(value,fields,test)=>fields.every(key=>!Object.hasOwn(value,key)||test(value[key]));
+const flag=value=>typeof value==="boolean";
+const validDocument=doc=>validId(doc)||keys(doc,["id","sections"])&&validId(doc.id)&&optional(doc,["sections"],ids);
+const validNode=node=>keys(node,["id","role","template","dependsOn","sections","inputs","criterion","skipIf","approval"])&&
+  validId(node.id)&&optional(node,["role","template","criterion","skipIf"],validId)&&
+  optional(node,["sections","inputs","dependsOn"],ids)&&optional(node,["approval"],flag);
+
+// Только явные ссылки из core.yaml. В реестр модулей эти данные не попадают.
+export function resolveDeclarations(root,config,options={}) {
+  const {declarations,preset,...local}=config;
+  if(declarations===undefined&&preset===undefined) return {local};
+  requireDeclaration(record(declarations)&&Object.keys(declarations).every(key=>catalogs.includes(key)));
+  const files={},entries=new Map();
+  for(const kind of catalogs) {
+    const paths=declarations[kind]??[];
+    requireDeclaration(Array.isArray(paths));
+    for(const path of paths) {
+      const template=kind==="templates";
+      requireDeclaration(typeof path==="string"&&path.startsWith(kind+"/")&&
+        (template?path.endsWith(".md"):/\.ya?ml$/.test(path)));
+      const key=".planstage/"+path;
+      const raw=read(root,key);
+      requireDeclaration(raw?.trim());
+      files[key]=raw;
+      const doc=template?null:parseDocument(raw);
+      requireDeclaration(!doc?.errors.length&&!doc?.warnings.length);
+      const row=template?{id:path.slice(path.lastIndexOf("/")+1,-3),version:1,text:raw}:doc.toJS({maxAliasCount:0});
+      requireDeclaration(record(row)&&validId(row.id));
+      const {id,version,...definition}=row;
+      requireDeclaration(version===1,"DECLARATION_VERSION");
+      const inline=kind==="checks"?local.checks?.rules?.some(row=>row.id===id):
+        Object.hasOwn(local[kind]??{},id);
+      requireDeclaration(!entries.has(id)&&!id.startsWith("builtin.")&&!builtInNames[kind]?.includes(id)&&
+        !inline&&!Object.hasOwn(options.policy??{},kind)&&
+        options.extensions?.inspect(id).kind===undefined,"DECLARATION_COLLISION");
+      entries.set(id,{id,kind,version,path,definition,dependencies:[],affected:[]});
+    }
+  }
+  const known=(kind,id)=>entries.get(id)?.kind===kind||builtInNames[kind]?.includes(id)||
+    Object.hasOwn(options.policy?.[kind]??local[kind]??{},id);
+  const checks=new Map();
+  for(const entry of entries.values()) {
+    const {id,kind,definition:value,dependencies}=entry;
+    switch(kind) {
+      case "schemas":
+        requireDeclaration(keys(value,["documents","extends","checks"])&&optional(value,["extends"],validId)&&
+          optional(value,["checks"],flag)&&optional(value,["documents"],items=>Array.isArray(items)&&items.every(validDocument)));
+        if(value.extends) dependencies.push(value.extends);
+        break;
+      case "workflows": {
+        requireDeclaration(keys(value,["nodes"])&&Array.isArray(value.nodes)&&value.nodes.length&&value.nodes.every(validNode));
+        const edges=new Map(value.nodes.map(n=>[n.id,n.dependsOn??[]]));
+        requireDeclaration(edges.size===value.nodes.length&&!cycles(edges).length,"DECLARATION_CYCLE");
+        for(const node of value.nodes) {
+          requireDeclaration((node.dependsOn??[]).every(dep=>edges.has(dep)),"DECLARATION_DEPENDENCY");
+          const template=node.template??node.role??node.id;
+          if(node.template) requireDeclaration(known("templates",template),"DECLARATION_DEPENDENCY");
+          if(known("templates",template)&&!dependencies.includes(template)) dependencies.push(template);
+        }
+        break;
+      }
+      case "checks":
+        requireDeclaration(keys(value,["type","files","resources","scenarios","fresh","ttl","required"])&&
+          optional(value,["fresh","required"],flag)&&optional(value,["resources","scenarios"],ids)&&
+          planChecks({checks:[{id,...value}]}).status==="READY");
+        for(const file of value.files??[]) safe(root,file);
+        checks.set(id,{id,...value});
+        break;
+      case "rules":
+        requireDeclaration(keys(value,["checks"])&&ids(value.checks)&&value.checks.length);
+        requireDeclaration(value.checks.every(check=>checks.has(check)),"DECLARATION_DEPENDENCY");
+        dependencies.push(...value.checks);
+        for(const check of value.checks) checks.get(check).required=true;
+        break;
+      case "presets":
+        requireDeclaration(keys(value,["schema","workflow"])&&Object.keys(value).length&&optional(value,["schema","workflow"],validId));
+        requireDeclaration((!value.schema||known("schemas",value.schema))&&
+          (!value.workflow||known("workflows",value.workflow)),"DECLARATION_DEPENDENCY");
+        if(value.schema) dependencies.push(value.schema);
+        if(value.workflow) dependencies.push(value.workflow);
+        break;
+    }
+    if(["schemas","workflows","templates"].includes(kind))
+      local[kind]={...local[kind],[id]:kind==="templates"?value.text:value};
+  }
+  // Как в planningStatus, встроенные определения имеют приоритет. Проверяем
+  // каждое звено наследования, в том числе заданное в core.yaml или интегратором.
+  const parents=new Map();
+  for(const [id,item] of Object.entries(options.policy?.schemas??local.schemas??{})) {
+    if(builtInNames.schemas.includes(id)) continue;
+    requireDeclaration(record(item)&&optional(item,["extends"],parent=>validId(parent)&&known("schemas",parent)),
+      "DECLARATION_DEPENDENCY");
+    parents.set(id,item.extends?[item.extends]:[]);
+  }
+  requireDeclaration(!cycles(parents).length,"DECLARATION_CYCLE");
+  if(preset!==undefined) {
+    const selected=entries.get(preset);
+    requireDeclaration(selected?.kind==="presets");
+    for(const key of ["schema","workflow"]) local[key]??=selected.definition[key];
+  }
+  for(const name of ["schema","workflow"]) if(local[name]!==undefined)
+    requireDeclaration(known(name+"s",local[name]),"DECLARATION_DEPENDENCY");
+  if(checks.size) local.checks={...local.checks,rules:[...(local.checks?.rules??[]),...checks.values()]};
+  for(const entry of entries.values()) for(const dep of entry.dependencies) entries.get(dep)?.affected.push(entry.id);
+  const manifest=[...entries.values()].map(({definition,...item})=>({...item,enabled:true,declaration:true}));
+  return {local,declarations:manifest,declarationFiles:files};
+}
+
+export function settings(root,options,knownArea) {
   const raw=read(root,configPath);
   const parsed=raw===null?{version:3}:parse(raw,{maxAliasCount:0});
   if(parsed?.version!==3 || Object.keys(parsed).some(k=>!fields.has(k)) || (raw!==null&&!parsed.project))
     throw Error("CONFIG_INVALID");
-  const {project,version,trustedPolicy,...local}=parsed;
-  const area=localArea(root);
+  const {project,version,trustedPolicy,...config}=parsed;
+  if(config.extensions!==undefined&&(!keys(config.extensions,["required"])||!optional(config.extensions,["required"],ids)))
+    throw Error("CONFIG_INVALID");
+  const resolved=resolveDeclarations(root,config,options);
+  const {local}=resolved;
+  const area=knownArea??localArea(root);
   const migration=migrationStateAt(root,area);
   const id=project??migration.project??options.project??"local-"+digest(root).slice(0,20);
   if(typeof id!=="string" || !id.trim() || (options.project && options.project!==id)
@@ -34,12 +154,51 @@ export function settings(root,options) {
   const sealPath=privateKey("authority",id);
   const sealValue=privateRecord(area,sealPath,null);
   const services=["observe","identify","workspace","analysis","extensions"].filter(key=>options[key]);
-  const authority=services.length?digest({policy:options.policy,services,
-    extensions:options.extensions?.authority()}):options.policy?digest(options.policy):null;
-  if(sealValue.value!==null && sealValue.value!==authority) throw Error("TRUSTED_POLICY_REQUIRED");
+  // Старая общая сумма остаётся идентификатором в YAML и в намерении плана.
+  // Раскрыть её впервые можно только с исходным доверенным реестром.
+  const registry=options.extensions;
+  const full=services.length?digest({policy:options.policy,services,
+    extensions:registry?.authority()}):options.policy?digest(options.policy):null;
+  const saved=sealValue.value;
+  const split=saved!==null && typeof saved==="object";
+  const authority=split?saved.authority:full;
+  let registration;
+  if(registry) {
+    const {modules,...routes}=registry.authority(policy.extensions?.required);
+    const base=digest({policy:options.policy,services,routes,required:policy.extensions?.required});
+    if(split && (saved.base!==base || !Array.isArray(saved.modules) || !authority))
+      throw Error("TRUSTED_POLICY_REQUIRED");
+    registration=split?saved:{authority,base,modules};
+    // Даже для чтения прав и подтверждения перехода нужны доверенные поставщики.
+    if(!matchesRegistration(registration,registry.authorityFor(null,{providers:[]})))
+      throw Error("TRUSTED_POLICY_REQUIRED");
+  }
+  if(split?!registry:saved!==null && saved!==authority) throw Error("TRUSTED_POLICY_REQUIRED");
   if(trustedPolicy && trustedPolicy!==authority) throw Error("TRUSTED_POLICY_REQUIRED");
   const initial=stringify({version:3,project:id,...(authority && {trustedPolicy:authority})});
-  return {project:id,policy,local,area,raw,initial,migration,sealPath,sealRaw:sealValue.raw,authority};
+  return {project:id,policy,...resolved,area,raw,initial,migration,sealPath,sealRaw:sealValue.raw,authority,registration};
+}
+
+function matchesRegistration(registration,graph) {
+  const pinned=new Map(registration.modules.map(mod=>[mod.id,mod]));
+  return graph.modules.every(mod=>pinned.has(mod.id)&&digest(pinned.get(mod.id))===digest(mod));
+}
+
+function operationGraph(config,extensions,action,subject={}) {
+  const providers=[...planKinds(action)];
+  if(["shared","external"].includes(config.policy.coordination?.registry)) providers.push("registry");
+  const source=extensions.provider("requirements")?.source;
+  if(source && subject.plan?.requirements.some(d=>d.source===source)) providers.push("requirements");
+  if(action==="status") providers.push("report","ui");
+  if(action==="context") providers.push("agent");
+  return extensions.authorityFor(action,{providers,required:config.policy.extensions?.required,...subject});
+}
+
+export function extensionScope(config,extensions,action,subject={}) {
+  const graph=operationGraph(config,extensions,action,subject);
+  if(!matchesRegistration(config.registration,graph)) return failure("EXTENSION_CHANGED","UNKNOWN");
+  const active=graph.modules.filter(mod=>extensions.inspect(mod.id).enabled).map(mod=>mod.id);
+  return {...ok,graph,active};
 }
 
 // Разрешённые параметры задают начальные значения. Доверенная политика
@@ -83,17 +242,17 @@ export function preparePreferences(root,config,options,change) {
   const eol=source.includes("\r\n")?"\r\n":"\n";
   const next=(source.startsWith("\uFEFF")?"\uFEFF":"")+doc.toString({lineWidth:0}).replaceAll("\n",eol);
   if(digest(parse(next,{maxAliasCount:0}))!==digest(target)) return failure("CONFIG_INVALID");
-  const expected={[configPath]:config.raw},files={[configPath]:next};
+  const expected={...config.declarationFiles,[configPath]:config.raw},files={[configPath]:next};
   if(config.authority && config.sealRaw===null) {
     expected[config.sealPath]=null;
-    files[config.sealPath]=seal(config.authority);
+    files[config.sealPath]=seal(config.registration??config.authority);
   }
   const proposed=projectPreferences({local:target,policy:{...target,...options.policy}},options,ok);
   return {result:{previous:settings,settings:proposed,change},snapshot:{policy:config.policy,authority:config.authority},expected,files,
     access:{tool:"settings",action:"manageSettings"}};
 }
 
-function privateRecord(area,path,empty) {
+export function privateRecord(area,path,empty) {
   const raw=read(area,path);
   if(raw===null) return {raw,value:empty};
   const {checksum,value}=JSON.parse(raw);
@@ -216,14 +375,33 @@ export function resultStatus(ctx) {
   if(!resultInputsCurrent(ctx)) return failure("RESULT_CHANGED");
   // После ожидания и чтения файлов повторно применяем правила к тому же
   // снимку. Только решение знает область и действующие условия приёмки.
-  if(ctx.action==="accept"||ctx.action==="complete")
-    return decide({...ctx,now:new Date().toISOString()});
+  if(ctx.action==="accept"||ctx.action==="complete") {
+    const now=new Date().toISOString();
+    const workspace=ctx.refreshWorkspace?.(now)??ctx.workspace;
+    if(workspace && workspace.status!=="READY") return workspace;
+    if(workspace?.fingerprint!==ctx.workspace?.fingerprint) return failure("WORKSPACE_CHANGED");
+    return decide({...ctx,workspace,now});
+  }
   return ok;
 }
 
 export const resultCurrent=ctx=>resultStatus(ctx).status==="READY";
 
-export async function context(root,options,input,actor,config,recoveryPlan,readSource) {
+// Для истории применяем те же права, что при сверке исхода по ID.
+// Действующее доказательство по-прежнему определяется только state.verification.
+export async function verificationHistory(root,{config,plan,actor},authorize) {
+  const attempts=[];
+  for(const operationId of verificationIds(config.area,plan,actor)) {
+    const proof=await recover(root,{project:plan.project,operationId,actor},undefined,authorize);
+    if(proof.action!=="verify" || proof.id!==plan.id || proof.generation!==plan.generation ||
+       proof.operationId!==operationId || !Array.isArray(proof.outcome?.results)) continue;
+    for(const {id,status,at,reused} of proof.outcome.results)
+      attempts.push({operationId,id,status,at,...(reused&&{reused:true})});
+  }
+  return attempts;
+}
+
+export async function context(root,options,input,actor,config,recoveryPlan,readSource,operation=input.action) {
   const {project,migration}=config;
   let {policy}=config;
   if(migration.status!=="READY") return migration;
@@ -233,6 +411,8 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
   if(!recoveryPlan && creates(input.action)===Boolean(source)) return failure(source?"PLAN_EXISTS":"PLAN_MISSING");
   const plan=recoveryPlan??source?.plan??newPlan(input,project,policy);
   if(plan.project!==project) return failure("WRONG_PROJECT");
+  const trust=options.extensions&&extensionScope(config,options.extensions,operation,{mode:input.mode,plan});
+  if(trust && trust.status!=="READY") return trust;
   if(plan.trustedPolicy && plan.trustedPolicy!==config.authority) return failure("TRUSTED_POLICY_REQUIRED","UNKNOWN");
   if(creates(input.action) && config.authority) plan.trustedPolicy=config.authority;
   if(Boolean(plan.legacy)!==Boolean(migration.active && migration.ids.includes(plan.id))) return failure("MIGRATION_REQUIRED");
@@ -290,14 +470,26 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
     facts.registry=snapshot.registry;
   }
   if(isLocalOwner(policy) && state.owner) facts.owner=state.owner;
-  if(state.deliveries) facts.deliveries=[...(facts.deliveries??[]),...state.deliveries
-    .filter(r=>r.revision===intentOf(plan) && matchesPolicy(r.policyDigest))
+  // Для сохранённых результатов берём одобренный граф, даже если этот экземпляр
+  // ещё использует старый модуль. Журнал самой операции остаётся неизменным.
+  const history=(action,rows)=>{
+    if(!config.registration) return rows;
+    const {initial,modules}=config.registration;
+    const key=pinned=>operationGraph(config,options.extensions,action,{pinned,plan}).digest;
+    const current=key(modules),legacy=initial?key(initial):current;
+    return rows.map(row=>(row.extensionDigest??legacy)===current?row:{...row,stale:true});
+  };
+  if(state.deliveries) facts.deliveries=[...(facts.deliveries??[]),...history("deliver",state.deliveries)
+    .filter(r=>!r.stale && r.revision===intentOf(plan) && matchesPolicy(r.policyDigest))
     .map(r=>({...r,observedAt:completedAt(root,project,r.id)}))];
   if(isLocalOwner(policy) && state.owner?.binding && state.owner.binding!==rootIdentity(root))
     facts.owner={...state.owner,bindingChanged:true};
   const at=id=>completedAt(root,project,id);
-  if(state.reviews) facts.reviews=[...(facts.reviews??[]),...localHistory(state.reviews,state.reviewTransitions,at)];
-  if(state.approvals) facts.acceptances=[...(facts.acceptances??facts.approvals??[]),...localHistory(state.approvals,[],at)];
+  const automatic=input.action==="status" && policy.acceptance?.mode==="automatic" &&
+    state.automaticAcceptances?.findLast(r=>r.generation===plan.generation&&r.scope.kind==="plan"&&r.scope.id===plan.id);
+  const automaticAcceptedAt=automatic?.operationId?at(automatic.operationId):undefined;
+  if(state.reviews) facts.reviews=[...(facts.reviews??[]),...localHistory(history("review",state.reviews),state.reviewTransitions,at)];
+  if(state.approvals) facts.acceptances=[...(facts.acceptances??facts.approvals??[]),...localHistory(history("accept",state.approvals),[],at)];
   if(state.links) {
     const selected=state.links.filter(r=>r.revision===intentOf(plan) && r.generation===plan.generation &&
       matchesPolicy(r.policyDigest));
@@ -314,9 +506,12 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
   }
   const include=rows=>data.checks?rows.map(row=>data.checks.selected.includes(row.id)?{...row,required:true}:row):rows;
   const selection=input.action==="verify"?verificationScope(input):{mode:"final"};
-  const checks={root,plan,checks:include(plan.checks),rules:include(checkPolicy.rules??[]),policy:checkPolicy.policy??"explicit",
+  const verifier=options.extensions?.authorityFor("verify",{providers:["checks","analyzer"],
+    required:config.policy.extensions?.required,pinned:config.registration.modules});
+  const checks={root,plan,actor,operationId:input.operationId,checks:include(plan.checks),rules:include(checkPolicy.rules??[]),policy:checkPolicy.policy??"explicit",
     ...selection,analysis,runners:options.runners,exactBuild:checkPolicy.exactBuild,
     inputs:{...facts.checkInputs,revision:intentOf(plan),policy:policyDigest,
+      ...(verifier?.modules.length&&{extensions:verifier.digest}),
       ...(checkPolicy.exactBuild&&{build:facts.build})}};
   const checkView=checkSnapshot(checks);
   facts.checkSelection=checkView.view;
@@ -358,6 +553,6 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
     row.implementation=view?.implementation??syncIssues.get(row.id);
     if(row.mode==="stage"&&view) row.preparation={patches:view.patches,sourceRevision:view.sourceRevision};
   }
-  return {...ok,...entry,providerData:supplied?.data,config,source,statePath,state,stateRaw,registryPath,registryRaw,checks,checkView,planning,
+  return {...ok,...entry,automaticAcceptedAt,extensionGraph:trust?.graph,activeModules:trust?.active,providerData:supplied?.data,config,source,statePath,state,stateRaw,registryPath,registryRaw,checks,checkView,planning,
     planningFacts,requirements,syncIssues,syncViews,admission};
 }

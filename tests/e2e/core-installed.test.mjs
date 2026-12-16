@@ -45,7 +45,35 @@ test("Установленный архив содержит оба API, тип�
 test("Строгий TypeScript-потребитель видит типы версии 5 и различает просмотр и запись",()=>{
   const {cwd}=emptyProject();
   writeFileSync(join(cwd,"consumer.mts"),`
-    import {createPlanStageCore, createExtensions, type ExtensionByKind, type CoreOptions, type CoreChange} from "planstage";
+    import {createPlanStageCore, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
+    const compare=(input:Extract<ExtensionInput<"requirements">,{capability:"compare"|"preview"}>)=>input.delta.rule;
+    const source:ExtensionByKind["requirements"]={id:"src",kind:"requirements",version:"1",apiVersion:1,
+      capabilities:["read","search","compare","preview","apply","lookup"],invoke(method,input) {
+        if(input.invocation!=="provider") return {status:"UNKNOWN"};
+        if(input.capability==="apply") {
+          input.preview.toUpperCase();
+          return {status:"READY",scopeDigest:input.scopeDigest,
+            value:{status:"applied",operationId:input.operationId,fingerprint:input.fingerprint}};
+        }
+        if(input.capability==="read") input.rule.toUpperCase();
+        if(input.capability==="compare") compare(input).toUpperCase();
+        if(input.capability==="lookup") return {status:"READY",scopeDigest:input.scopeDigest,
+          value:{status:"absent",operationId:input.operationId,fingerprint:input.fingerprint}};
+        if(input.capability==="search") input.query.toUpperCase();
+        return {status:"UNKNOWN"};
+      }};
+    createExtensions({modules:[source],providers:[{id:"src",kind:"requirements",capability:"search",source:"main",write:true}]});
+    const checks:ExtensionByKind["checks"]={id:"tests",kind:"checks",version:"1",apiVersion:1,
+      capabilities:["select","run","parse"],invoke(method,input) {
+        if(input.invocation!=="provider") return {status:"UNKNOWN"};
+        if(input.capability==="select") return {status:"READY",scopeDigest:input.scopeDigest,value:{selected:input.checkIds}};
+        const {id,key,operationId}=input;
+        if(input.capability==="run") return {status:"READY",scopeDigest:input.scopeDigest,value:{id,key,operationId,output:"ok"}};
+        return {status:"READY",scopeDigest:input.scopeDigest,value:{id,key,operationId,report:{passed:true,observed:input.output}}};
+      }};
+    createExtensions({modules:[checks],providers:[{id:"tests",kind:"checks",capability:"select",runners:{C:{files:["code.ts"]}}}]});
+    // @ts-expect-error Запуск не может быть привязкой чтения
+    createExtensions({bindings:[{id:"tests",action:"status",capability:"run"}]});
     const report:ExtensionByKind["report"]={id:"report",kind:"report",version:"1",apiVersion:1,
       capabilities:["summarize","afterCreate"],permissions:[],dependencies:[],settings:{},
       invoke:async(method,input)=>{
