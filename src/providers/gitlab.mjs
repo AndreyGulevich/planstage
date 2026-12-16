@@ -284,6 +284,15 @@ async function capture({ project, get }, { target, refs, planPath, removals, str
 }
 
 // Проверка отдельного MR. capture сохраняет прежний протокол допуска плана Enterprise.
+/**
+ * @typedef {Readonly<{
+ *   id:string, path:string, base:string, head:string, merged:string, previous:string,
+ *   sourceRevision:string, revision:string, epic:string, target:string,
+ *   project:string, projectId:number, planTargetSha:string, number:number,
+ *   author:number, previousNumber:number, previousHead:string, reviewer:number
+ * }>} DeliveryReview
+ */
+/** @returns {Promise<import('../application/change-provider.js').Change & {diffBase:string, inheritedReview?:DeliveryReview}>} */
 async function inspectChange(project, get, { number, target, base, head, merged }, verify, strictApproval, receipt, expectedReviewer) {
   const identity = await get('');
   known(id(identity?.id));

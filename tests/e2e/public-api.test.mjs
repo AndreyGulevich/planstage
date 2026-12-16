@@ -22,6 +22,15 @@ const draft = await api.create({ name:"Demo", slug:"demo", issue:"T", dryRun:tru
   execFileSync(process.execPath, ["client.mjs"], { cwd });
   writeFileSync(join(cwd, "client.mts"), client + `
 import {startUI,type Planning,type CandidateInput,type Brief} from "planstage";
+import {createGitlabProvider} from "planstage";
+async function inspectReview(result: {deliveryReview?: unknown}) {
+  const provider = createGitlabProvider({project:"https://git.example.test/team/project"});
+  const request = {number:2, target:"main", base:"base", head:"head", merged:"merged"};
+  const checked = await provider.inspect(request, true, true, result.deliveryReview);
+  const reviewer: number | undefined = checked.approver;
+  const approved: string | undefined = checked.approvalHead;
+  const inherited: number | undefined = checked.inheritedReview?.reviewer;
+}
 const planning:Planning=api.planning;
 const planFromChat=async (brief:Brief,input:CandidateInput)=>{
   const consent=await planning.preview(brief);
