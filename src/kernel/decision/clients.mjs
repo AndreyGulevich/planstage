@@ -68,7 +68,7 @@ function publicRecord(record, paged) {
   const fields = ['id', 'project', 'plan', 'generation', 'server', 'source', 'author', 'target', 'input', 'output', 'revision',
     'policyDigest', 'observedAt', 'expiresAt', 'part', 'position', 'epic', 'method', 'integrated', 'preserved',
     'revoked', 'authorized', 'unavailable', 'replaced', 'stale', 'complete', 'superseded', 'reverted', 'reportVerified',
-    'authorVerified', 'contentVerified', 'epicIntegrated', 'jobsComplete', 'checksum', 'status']
+    'authorVerified', 'contentVerified', 'epicIntegrated', 'epicMerge', 'finalTarget', 'jobsComplete', 'checksum', 'status']
   const result = pick(record, fields)
   if (fields.some(key => record[key] != null && !Object.hasOwn(result, key))) result.complete = false
   if (Array.isArray(record.units)) result.units = record.units.filter(text)

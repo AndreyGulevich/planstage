@@ -358,6 +358,27 @@ test("draftsOnly сохраняет право редактирования бе
     assert.equal(current.status,"BLOCKED");
     reason(current,"DRAFTS_ONLY");
   }
+  await checkReturn(root,plan.id,"drafts-only");
+});
+
+async function checkReturn(root,id,operationId) {
+  const {createPlanStage:previous}=await legacyClient();
+  const source=previous({root}).locate(id);
+  const core=createPlanStageCore({root,migration:{exclusive:true},legacyAdmission:()=>({status:"READY",reasons:[]})});
+  const {digest}=ready(await core.migration.preview());
+  ready(await core.migration.apply({digest,operationId}));
+  ready(await core.migration.verify({digest,operationId}));
+  const rollback=ready(await core.migration.rollback({operationId}));
+  ready(await core.migration.rollback({operationId,digest:rollback.digest}));
+  assert.equal(load(root,id),null);
+  assert.equal(previous({root}).locate(id).text,source.text);
+}
+
+test("C13. Возврат verifying и Blocked сохраняет исходник прежнего клиента",async t=>{
+  const {root,put,id,path,body}=fixture(t);
+  put(path,body.replace("** active","** verifying").replace("Committed","Blocked"));
+  renameSync(join(root,path),join(root,path.replace("/active/","/verifying/")));
+  await checkReturn(root,id,"restricted-return");
 });
 
 async function ownerProject({initProject,createPlanStage}) {
@@ -824,6 +845,10 @@ test("Сверка сохраняет вместе недоказанный до
   assert.equal(result.status,"BLOCKED");
   reason(result,"ADMISSION_CHANGED");
   reason(result,"ADMISSION_UNPROVEN");
+  const unknown=()=>({status:"UNKNOWN"});
+  const pair=await compareAdmissions({subjects:[{id:"offline"}],legacy:unknown,core:unknown});
+  assert.equal(pair.status,"UNKNOWN");
+  assert.deepEqual(pair.differences,[{id:"offline",before:"UNKNOWN",after:"UNKNOWN"}]);
 });
 
 import {runConsumerTrial} from "../qualification/consumer.mjs";

@@ -1,6 +1,7 @@
 import {semanticPlan} from '../hash.mjs';
 import {templateFor} from './authoring.mjs';
 import {acceptanceScope,sameScope,descendants} from '../decision/common.mjs';
+import {deliveryTargets} from '../decision/delivery.mjs';
 import {cycles,decision,filled,hash,own,reason} from './common.mjs';
 
 const schemas={
@@ -143,7 +144,7 @@ function syncOptions({requirements={},delivery={},acceptance={},complete={}}) {
     manual:requirements.manual===true,
     stage:true,
     delivery:delivery.required!==false && delivery.strategy!=='none' &&
-      (filled(delivery.target)||delivery.targets?.some(t=>filled(t.id) && t.required===true)),
+      deliveryTargets(delivery).some(filled),
     acceptance:!!acceptance.mode && acceptance.mode!=='none' && acceptance.required!==false,
     complete:complete.enabled!==false && complete.verifyBeforeReceipt!==false
   };
@@ -170,7 +171,8 @@ export function syncStatus(delta,plan,policy,facts) {
   const delivery=policy.delivery??{}, acceptance=policy.acceptance??{};
   const revision=deltaRevision(delta,plan,policy);
   const stage=plan.units?.find(u=>u.id===delta.stage && u.kind==='stage');
-  const target=delta.target??delivery.target;
+  const targets=deliveryTargets(delivery);
+  const target=delta.target??targets[0];
   const bound=stage && !stage.retired && delta.units.every(id=>descendants(plan,stage.id)
     .some(u=>!u.retired && u.kind!=='group' && id===u.id));
   const scope=delta.scope??'plan';
@@ -179,8 +181,7 @@ export function syncStatus(delta,plan,policy,facts) {
     delta.units.every(id=>descendants(plan,subject.id).some(u=>u.id===id))));
   const options=syncOptions(policy);
   options.stage=Boolean(bound);
-  options.delivery&&=!!target && (!delta.stage||bound) &&
-    (delivery.target===target || delivery.targets?.some(t=>t.id===target && t.required===true));
+  options.delivery&&=!!target && (!delta.stage||bound) && targets.includes(target);
   options.acceptance&&=inScope &&
     (!acceptance.scope || sameScope(acceptanceScope(plan,acceptance.scope),subject) || acceptance.scope===subject?.kind);
   const causes=[];
@@ -257,17 +258,8 @@ function required(plan,policy,errors,pending) {
   return documents;
 }
 
-export function planningStatus({plan,policy={},facts={}}) {
-  const errors=[],pending=[],sync=[],seen=new Set(),ids=new Set();
-  for(const [field,allowed,defaultValue] of [['schema',policy.allowedSchemas,'lightweight'],
-    ['workflow',policy.allowedWorkflows,'quick'],['type',policy.allowedTypes,'feature']]) {
-    const value=plan[field]??policy[field]??defaultValue;
-    if(allowed!==undefined && (!Array.isArray(allowed)||!allowed.includes(value)))
-      errors.push(reason('PLAN_POLICY','Проект не разрешает такой выбор.',{field,value}));
-  }
-  const workflow=graph(plan,policy,errors,facts.extensionNodes);
-  const docs=required(plan,policy,errors,pending);
-  for(const id of facts.extensionDocuments??[]) if(!docs.has(id)) docs.set(id,[]);
+function requirementRows(plan,policy,facts,errors,pending) {
+  const sync=[],seen=new Set(),ids=new Set();
   const deltas=Array.isArray(plan.requirements)?plan.requirements:[];
   if(plan.requirements!=null && !Array.isArray(plan.requirements)) errors.push(reason('REQUIREMENT_INVALID','Ожидается список дельт.'));
   for(const delta of deltas) {
@@ -280,7 +272,30 @@ export function planningStatus({plan,policy={},facts={}}) {
     sync.push(item);
     for(const issue of item.reasons) (issue.unknown?pending:errors).push(issue);
   }
-  if(policy.requirements?.required && !deltas.length && !filled(plan.noDeltaReason)) pending.push(reason('REQUIREMENT_REQUIRED','Укажите изменение или обоснуйте его отсутствие.'));
+  return sync;
+}
+
+// В прежнем документе нет обязательных узлов нового процесса планирования.
+// Дельты, добавленные после перехода, проходят общую проверку.
+export function migratedPlanning(plan,policy,facts) {
+  const errors=[],pending=[];
+  const sync=requirementRows(plan,policy,facts,errors,pending);
+  return decision([...errors,...pending],{structure:decision(errors),next:[],sync});
+}
+
+export function planningStatus({plan,policy={},facts={}}) {
+  const errors=[],pending=[];
+  for(const [field,allowed,defaultValue] of [['schema',policy.allowedSchemas,'lightweight'],
+    ['workflow',policy.allowedWorkflows,'quick'],['type',policy.allowedTypes,'feature']]) {
+    const value=plan[field]??policy[field]??defaultValue;
+    if(allowed!==undefined && (!Array.isArray(allowed)||!allowed.includes(value)))
+      errors.push(reason('PLAN_POLICY','Проект не разрешает такой выбор.',{field,value}));
+  }
+  const workflow=graph(plan,policy,errors,facts.extensionNodes);
+  const docs=required(plan,policy,errors,pending);
+  for(const id of facts.extensionDocuments??[]) if(!docs.has(id)) docs.set(id,[]);
+  const sync=requirementRows(plan,policy,facts,errors,pending);
+  if(policy.requirements?.required && !plan.requirements?.length && !filled(plan.noDeltaReason)) pending.push(reason('REQUIREMENT_REQUIRED','Укажите изменение или обоснуйте его отсутствие.'));
   const readyTasks=plan.units?.some(u=>u.kind!=='group') && plan.units.every(u=>filled(u.title) && (u.kind==='group'||filled(u.criterion)));
   function complete(id,sections=[]) {
     const doc=own(plan.documents,id);

@@ -1,4 +1,5 @@
 import {digest,failure} from '../hash.mjs';
+import {effectivePolicy} from '../legacy/parity.mjs';
 import {load} from '../document.mjs';
 import {context,identity,isLocalOwner,resultCurrent,settings} from '../project.mjs';
 import {pendingOwner,prepareOwner,consumedOwner} from '../decision/authority.mjs';
@@ -161,7 +162,7 @@ function syncExecution(root,options,actor,entry,resume) {
   };
   async function checkStep(step,delta) {
     const config=settings(root,options);
-    if(config.raw!==access.config||digest(config.policy)!==access.policyDigest) return failure('STALE_POLICY');
+    if(config.raw!==access.config||digest(effectivePolicy(config.policy,plan))!==access.policyDigest) return failure('STALE_POLICY');
     const fresh=await context(root,options,scope,actor,config);
     if(fresh.status!=='READY') return fresh;
     await attachWorkspace(fresh,options,scope);

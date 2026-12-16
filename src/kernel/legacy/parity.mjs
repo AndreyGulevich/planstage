@@ -56,15 +56,18 @@ export function verifyConstraints(root,plan) {
 // незавершённой операции по журналу.
 export function effectivePolicy(policy,plan) {
   if(!plan.legacy) return policy;
-  for(const key of ["strategy","provider","target","stageTarget","epic","epicMerge"]) {
-    if(policy.delivery?.[key]!==undefined && policy.delivery[key]!==plan.delivery?.[key])
+  const overrides=Object.fromEntries(Object.entries(policy.delivery??{}).filter(([,value])=>value!==undefined));
+  for(const key of ["strategy","provider","method","target","stageTarget","epic","epicMerge","integrationRequired","enterpriseGitlab"]) {
+    if(Object.hasOwn(overrides,key) && overrides[key]!==plan.delivery?.[key])
       throw Error("LEGACY_DELIVERY_CHANGED");
   }
+  if(plan.delivery.workflow?.requireSuccessfulCI && overrides.workflow!==undefined &&
+    overrides.workflow?.requireSuccessfulCI!==true) throw Error("LEGACY_DELIVERY_CHANGED");
   for(const key of ["mode","identity","registry","exclusivity"]) {
     if(policy.coordination?.[key]!==undefined && plan.coordination?.[key]!==undefined &&
       policy.coordination[key]!==plan.coordination[key]) throw Error("LEGACY_COORDINATION_CHANGED");
   }
-  return {...policy,delivery:{...plan.delivery,...policy.delivery,required:true,distinctPerStage:true},
+  return {...policy,delivery:{...plan.delivery,...overrides,required:true,distinctPerStage:true},
     coordination:{...policy.coordination,...plan.coordination}};
 }
 

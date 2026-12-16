@@ -296,3 +296,62 @@ test("Новый просмотр после потери ответа напр�
   assert.equal(read.status,"UNKNOWN");
   assert.equal(read.reasons[0].code,"RECOVERY_REQUIRED");
 });
+
+for(const at of ["status","begin","authorize"]) test("C14. Правка во время просмотра Desktop · "+at,async t=>{
+  let begins=0,writing;
+  const {core,connect,state}=await desktopProject(t,async ({action,phase})=>{
+    if(action==="begin") begins++;
+    const edit=at==="status"?action==="status"&&!phase:at==="begin"?action==="begin"&&begins===2:
+      phase==="preview"&&begins>0;
+    if(edit&&!writing) writing=(async()=>{
+      const other=connect();
+      const input={id:"timer",action:"revise",reason:"Уточнение",change:{goal:"90s"}};
+      const {operationId,digest}=await other.preview(input);
+      return other.apply({...input,operationId,digest});
+    })();
+    if(edit) await writing;
+    return {};
+  });
+  const result=await core.tools(desktopRequest);
+  assert.equal((await writing).status,"READY");
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.equal(result.text,undefined);
+  const current=await core.read({action:"status",id:"timer"});
+  const preview=await core.tools(desktopRequest);
+  assert.equal(preview.status,"READY");
+  assert.match(preview.text,/90s/);
+  assert.equal(preview.decision.revision,current.revisions.intent);
+  assert.equal(state.enqueueCalls,0);
+});
+
+test("C14. Смена редакции во время последней проверки чата отменяет отправку",async t=>{
+  const {core,state,desktop,root}=await desktopProject(t);
+  const {digest,operationId}=await core.tools(desktopRequest);
+  const read=desktop.read;
+  let checks=0;
+  const path=join(root,"docs/plans/timer.md");
+  desktop.read=async thread=>{
+    if(++checks===4) writeFileSync(path,readFileSync(path,"utf8")+"\nПравка\n");
+    return read(thread);
+  };
+  const result=await core.tools({...desktopRequest,mode:"apply",digest,operationId});
+  assert.equal(checks,4);
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.match(readFileSync(path,"utf8"),/Правка/);
+  assert.deepEqual((await core.read()).pending,[]);
+});
+
+test("C14. После смены настроек нужен новый просмотр Desktop",async t=>{
+  const {core,state,root}=await desktopProject(t);
+  const {digest,operationId}=await core.tools(desktopRequest);
+  const path=join(root,".planstage/core.yaml");
+  writeFileSync(path,readFileSync(path,"utf8")+"\nlanguage: en\n");
+  const result=await core.tools({...desktopRequest,mode:"apply",digest,operationId});
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(result.reasons[0].code,"STALE_PREVIEW");
+  assert.deepEqual((await core.read()).pending,[]);
+  assert.equal((await core.tools(desktopRequest)).status,"READY");
+});

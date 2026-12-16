@@ -1897,3 +1897,169 @@ test("C10. Редакция наблюдаемого предмета ревью
   review.revision=receipt.revision;
   assert.equal(coreDecision.verifyClosure({plan,policy,...reseal(receipt)}).status,"BLOCKED");
 });
+
+for(const action of ["status","context","next"]) test("C14. Правка во время observe · "+action,async t=>{
+  let writing;
+  const observe=async scope=>{
+    if(!writing&&scope.action==="status"&&!scope.phase)
+      await (writing=execute(other,{action:"revise",change:{goal:"90 секунд"},reason:"Уточнение"}));
+    return {};
+  };
+  const {root,api}=fixture(t,{observe});
+  const other=createPlanStageCore({root,observe:()=>({})});
+  await execute(api,create);
+  const input={id:"timer",action,unit:"A"};
+  const result=await api.read(input);
+  ready(await writing);
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.equal(result.plan??result.goal??result.next,undefined);
+  const view=ready(await api.read({id:"timer",action:"status"}));
+  assert.equal(view.plan.goal,"90 секунд");
+  assert.equal(view.next.decisions.begin.revision,view.revisions.intent);
+  const fresh=ready(await api.read(input));
+  if(action==="context") assert.equal(fresh.revision.intent,view.revisions.intent);
+  else assert.equal(fresh.next.decisions.begin.revision,view.revisions.intent);
+});
+
+for(const mode of ["local","observe","observeMany"]) test("C14. Смена настроек при чтении · "+mode,async t=>{
+  let active=false,changed=false;
+  const edit=()=>{
+    if(active&&!changed) {
+      const file=join(root,".planstage/core.yaml");
+      writeFileSync(file,readFileSync(file,"utf8")+"\ncoordination:\n  permissions:\n    begin: [alice]\n");
+      changed=true;
+    }
+  };
+  const options=mode==="local"?{workspace:()=>{edit();return {plans:[],bindings:[],edges:[]};}}:
+    mode==="observe"?{observe:({action})=>{if(action==="begin") edit();return {};}}:
+      {observeMany:({revision,requests})=>{
+        if(requests.some(r=>r.action==="begin")) edit();
+        return {revision,results:Object.fromEntries(requests.map(({key})=>[key,{}]))};
+      }};
+  const {root,api}=fixture(t,options);
+  await execute(api,create);
+  active=true;
+  const input={id:"timer",action:"status"};
+  const result=await api.read(input);
+  assert.equal(changed,true);
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.equal(result.plan,undefined);
+  assert.equal(ready(await api.read(input)).eligible[0].decisions.begin.reasons[0].code,"PERMISSION_DENIED");
+});
+
+test("C14. Отдельный evaluate не выдаёт допуск после изменения настроек в observe",async t=>{
+  let changed=false;
+  const {root,api}=fixture(t,{observe:({action})=>{
+    if(action==="begin"&&!changed) {
+      const file=join(root,".planstage/core.yaml");
+      writeFileSync(file,readFileSync(file,"utf8")+"\ncoordination:\n  permissions:\n    begin: [alice]\n");
+      changed=true;
+    }
+    return {};
+  }});
+  await execute(api,create);
+  const input={id:"timer",action:"evaluate",operation:"begin",unit:"A"};
+  const result=await api.read(input);
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.equal((await api.read(input)).status,"BLOCKED");
+});
+
+for(const kind of ["required","optional","result","analysis"]) test("C14. Изменение входа во время оценки complete · "+kind,async t=>{
+  let runs=0,edit=false;
+  const runners={C:{version:"1",run:()=>{
+    runs++;
+    return {passed:true,selected:1,executed:1,skipped:0,failed:0,observed:"ok"};
+  }}};
+  const analysis=kind==="analysis"?{analyzers:["typescript"],paths:["a.ts"],files:["a.ts"]}:undefined;
+  const {root,api}=fixture(t,{analysis,runners,observe:({action})=>{
+    if(edit&&action==="complete") {
+      writeFileSync(file,"export const n=2");
+      edit=false;
+    }
+    return {};
+  }});
+  const file=join(root,"a.ts");
+  writeFileSync(file,"export const n=1");
+  const unit={...create.units[0],paths:["required","result"].includes(kind)?["a.ts"]:[]};
+  const checks=["required","optional"].includes(kind)?[{id:"C",type:"unit",required:kind==="required",files:["a.ts"]}]:[];
+  await execute(api,{...create,units:[unit],checks});
+  await execute(api,{action:"finish",unit:"A"});
+  if(checks.length) await execute(api,{action:"verify"});
+  const status=()=>api.read({id:"timer",action:"status"});
+  const before=ready(await status());
+  if(kind==="required") assert.equal(before.axes.checks.state,"passed");
+  ready(before.completion);
+  const oldRuns=runs;
+  edit=true;
+  const result=await status();
+  assert.equal(readFileSync(file,"utf8"),"export const n=2");
+  assert.equal(result.status,"UNKNOWN");
+  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.equal(result.axes,undefined);
+  const fresh=ready(await status());
+  assert.deepEqual(fresh.revisions,before.revisions);
+  if(kind==="required") {
+    assert.equal(fresh.axes.checks.state,"incomplete");
+    assert.ok(fresh.completion.reasons.some(r=>r.code==="CHECK_NOT_CURRENT"));
+  }
+  assert.equal(runs,oldRuns);
+  assert.deepEqual(ready(await api.read()).pending,[]);
+});
+
+test("C15. Частичная опись не раскрывает закрытый план и не позволяет записать повреждённую цель",async t=>{
+  const {root,api}=fixture(t);
+  execFileSync("git",["init","--quiet"],{cwd:root});
+  await execute(api,create);
+  await execute(api,{...create,id:"secret",title:"Скрытый текст"});
+  await execute(api,{...create,id:"broken",units:[{id:"ST-01",kind:"stage",title:"Шаг"}]});
+  const input={action:"begin",id:"broken",unit:"ST-01"};
+  const {digest,operationId}=ready(await api.preview(input));
+  const observer=createPlanStageCore({root,observe:({id})=>({permissions:{read:id!=="secret"}})});
+  assert.equal(ready(await observer.read({action:"list"})).plans.length,2);
+  const path=join(root,"docs/plans/broken.md");
+  const original=readFileSync(path,"utf8");
+  const damaged=original.replace("<!-- unit:ST-01 -->","");
+  writeFileSync(path,damaged);
+  for(const action of ["list","explore","doctor"]) {
+    const result=await observer.read({action});
+    assert.equal(result.partial,true);
+    assert.ok(result.issues.some(i=>i.code==="INVALID_CHECKLIST"));
+    if(action==="doctor") assert.equal(result.status,"BLOCKED");
+    else ready(result);
+    assert.deepEqual((result.plans??result.inventory.documents).map(p=>p.id),["timer"]);
+    assert.doesNotMatch(JSON.stringify(result),/secret|Скрытый текст/);
+  }
+  for(const result of [await api.preview(input),await api.apply({...input,digest,operationId})])
+    assert.equal(result.reasons[0].code,"INVALID_CHECKLIST");
+  await execute(api,{action:"begin",unit:"A"});
+  assert.equal(readFileSync(path,"utf8"),damaged);
+  writeFileSync(path,original);
+  assert.equal(ready(await observer.read({action:"list"})).partial,false);
+  assert.deepEqual(ready(await observer.read({action:"doctor"})).inventory.documents.map(p=>p.id),["broken","timer"]);
+  const privatePath=join(root,"docs/plans/secret.md");
+  writeFileSync(privatePath,readFileSync(privatePath,"utf8").replace("<!-- unit:A -->",""));
+  for(const action of ["list","explore","doctor"])
+    assert.doesNotMatch(JSON.stringify(await observer.read({action})),/secret|Скрытый текст/);
+});
+
+for(const action of ["list","explore","doctor"])
+test("C15. Повреждение во время проверки прав исключает устаревшую строку из "+action,async t=>{
+  const {root,api}=fixture(t);
+  execFileSync("git",["init","--quiet"],{cwd:root});
+  await execute(api,create);
+  await execute(api,{...create,id:"visible",title:"Второй"});
+  const file=join(root,"docs/plans/timer.md");
+  const damaged=readFileSync(file,"utf8").replace("<!-- unit:A -->","");
+  const observer=createPlanStageCore({root,observe:({id})=>{
+    if(id==="visible") writeFileSync(file,damaged);
+    return {};
+  }});
+  const result=await observer.read({action});
+  assert.equal(result.partial,true);
+  assert.deepEqual((result.plans??result.inventory.documents).map(p=>p.id),["visible"]);
+  if(action==="doctor") assert.notEqual(result.status,"READY");
+  assert.equal(readFileSync(file,"utf8"),damaged);
+});

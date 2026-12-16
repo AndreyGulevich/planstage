@@ -10,13 +10,14 @@ import {realpathSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {read} from "../storage/transactions.mjs";
 import {inspectImport,previewLayout} from "../kernel/layout.mjs";
-import {catalog,load,render,revisions,validId,parseRendered} from "../kernel/document.mjs";
+import {catalog,inspectCatalog,load,render,revisions,validId,parseRendered} from "../kernel/document.mjs";
 import {digest,sha256,intentOf,failure} from "../kernel/hash.mjs";
 import {lookupOperation} from "../kernel/operations.mjs";
 import {transact,recover,unfinished} from "../kernel/store.mjs";
 import {attachWorkspace,rootIdentity} from "../kernel/planning/workspace.mjs";
 import {syncEligibility,completionSync,prepareSync,ruleNamesCurrent} from "../kernel/planning/sync.mjs";
 import {proposal,revisionImpact,explore} from "../kernel/planning/authoring.mjs";
+import {migratedPlanning} from "../kernel/planning/preparation.mjs";
 import {planningStatus} from "../kernel/planning/index.mjs";
 import {decide,registerAssignment,deliveryDecision,transferOwnership} from "../kernel/decision/index.mjs";
 import * as clients from "../kernel/clients.mjs";
@@ -33,7 +34,7 @@ import {decisionPolicyDigest,acceptanceScope,sameScope,evidenceInputs,outcome,pu
 import {agentContext} from "../kernel/context.mjs";
 import {workspaceTool} from "../kernel/planning/updates.mjs";
 import {runChecks,checkTypes} from "../kernel/checks.mjs";
-import {settings,projectPreferences,preparePreferences,context,resultStatus,identity,observations,singleObserver,configPath,seal,receiptPath,isLocalOwner} from "../kernel/project.mjs";
+import {settings,projectPreferences,preparePreferences,context,resultStatus,readInputsCurrent,identity,observations,singleObserver,configPath,seal,receiptPath,isLocalOwner} from "../kernel/project.mjs";
 import {creates,actionFor,advance,actions} from "../kernel/lifecycle.mjs";
 
 const ok={version:1,status:"READY",reasons:[]};
@@ -207,7 +208,10 @@ async function prepare(ctx,input,options,root) {
   const restricted=checkTransition(before,plan,input);
   if(restricted) return restricted;
   let providerData=ctx.providerData;
-  if(!plan.legacy) {
+  if(plan.legacy) {
+    const {structure}=migratedPlanning(plan,policy,ctx.planningFacts);
+    if(structure.status!=="READY") return structure;
+  } else {
     let facts=ctx.planningFacts;
     if(options.planResults&&intentOf(before)!==intentOf(plan)) {
       const ids=[...plan.checks,...(policy.checks?.rules??[])].map(row=>row.id);
@@ -471,13 +475,13 @@ async function observeDecisions(ctx,options,requests) {
     const results=await observations(options,project,actor,source.revisions.files,rows.map(row=>row.scope));
     rows.forEach(({request,scope},i)=>{
       request.operationId=scope.operationId;
-      snapshots.set(request,{actor,source,config:ctx.config,observe:()=>results[i]});
+      snapshots.set(request,{actor,observe:()=>results[i]});
     });
   }
   return snapshots;
 }
 
-async function detail(ctx,input,evaluate,options) {
+async function detail(ctx,input,evaluate,options,validate) {
   if(input.action==="candidates") return candidates(ctx,input.unit);
   const {plan,planning,source,policy,actor}=ctx;
   const eligible=[];
@@ -531,7 +535,8 @@ async function detail(ctx,input,evaluate,options) {
   if(input.action==="context") {
     const unit=plan.units.find(u=>u.id===(input.unit??next?.id));
     const admission=eligible.find(row=>row.id===unit?.id)?.decisions.begin??failure("NO_ELIGIBLE_UNIT");
-    return agentContext(ctx,input,unit,admission);
+    const current=validate(ctx);
+    return current.status==="READY"?agentContext(ctx,input,unit,admission):current;
   }
   const result={...ok,plan,planning,markdown:source.files,history:plan.history??[],checkTypes,delivery:deliveryDecision(ctx),
     workspace:ctx.workspace,admission:ctx.admission,revisions:source.revisions,actor:actor.id,eligible,
@@ -605,7 +610,8 @@ export function createPlanStageCore(options) {
     if(tool==="settings") return settingsTool(mode,input);
     if(tool==="migrate"&&["inspect","preview","apply","verify","rollback"].includes(mode))
       return migration[mode](input);
-    const {project,policy}=settings(root,options);
+    const config=settings(root,options);
+    const {project,policy}=config;
     const install=tool==="clients" && ["preview","apply"].includes(mode);
     const write=tool==="extensions"&&["preview","apply"].includes(mode);
     if(write&&mode==="preview") input.operationId??=randomUUID();
@@ -618,8 +624,13 @@ export function createPlanStageCore(options) {
       desktopAccess(input,scope):authorizeCore(options,scope);
     const access=await authorize();
     if(access.status!=="READY") return access;
-    if(tool==="desktop") return desktopTool({root,project,actor,adapter:options.desktop,mode,input,read:inspect,authorize,
-      evaluate:parent=>evaluateAction(req=>change(req,true,undefined,parent),{action:"begin",id:input.id,unit:input.unit})});
+    if(tool==="desktop") {
+      let subject;
+      return desktopTool({root,project,actor,adapter:options.desktop,mode,input,authorize,settingsRevision:digest(config),
+        read:request=>inspect(request,false,ctx=>{subject=ctx;}),
+        validate:()=>validateReadView(subject,config),
+        evaluate:parent=>evaluateRead({action:"begin",id:input.id,unit:input.unit},{ctx:subject,parent})});
+    }
     if(tool==="workspace") return workspaceTool({root,project,options,actor,mode,input,authorize});
     if(tool==="clients" && mode==="list") return clients.list();
     if(write) return writeExtension(root,extensions,scope,input,authorize);
@@ -650,26 +661,39 @@ export function createPlanStageCore(options) {
     return failure("INVALID_TOOL");
   }
   const summaries=new Map();
-  async function searchPlans({project,policy,actor,action},term) {
+  async function searchPlans({project,policy,actor,action},term,strict=false) {
     const plans=[],documents=[],paths=new Map();
-    let partial=false;
-    for(const row of catalog(root,summaries,summarize)) {
-      if(row.project!==project) continue;
-      const source=options.observe||action==="explore"?load(root,row.id):undefined;
+    const full=options.observe||action==="explore";
+    const cache=full?null:summaries;
+    const projectRow=source=>({row:summarize(source),path:source.main,source:full?source:undefined});
+    const view=strict?{plans:catalog(root,cache,projectRow),issues:[]}:inspectCatalog(root,cache,projectRow);
+    const {issues}=view;
+    const visible=[];
+    for(const entry of view.plans) {
+      if(entry.row.project!==project) continue;
       if(options.observe) {
-        if(source?.revisions.files!==row.revisions.files) {partial=true;continue;}
-        const access=await authorizeCore(options,{project,policy,actor,action,subject:source.plan,phase:"read",
+        const access=await authorizeCore(options,{project,policy,actor,action,subject:entry.source.plan,phase:"read",
           ...(action==="explore"&&{operation:action})});
-        if(access.status==="UNKNOWN") partial=true;
+        if(access.status==="UNKNOWN") issues.push({code:"ACCESS_UNAVAILABLE",message:"ACCESS_UNAVAILABLE",status:"UNKNOWN"});
         if(access.status!=="READY") continue;
       }
-      if(action==="explore") {
-        documents.push(source.plan);
-        paths.set(row.id,source.main);
+      visible.push(entry);
+    }
+    // Проверка прав последней строки могла изменить и первую.
+    for(const {row,path,source} of visible) {
+      if(options.observe) {
+        let current;
+        try {current=load(root,row.id);} catch { /* Изменён после описи. */ }
+        if(current?.revisions.files!==row.revisions.files) {
+          issues.push({code:"STALE_REVISION",message:"STALE_REVISION",status:"UNKNOWN"});
+          continue;
+        }
       }
+      if(action==="explore") documents.push(source.plan);
+      paths.set(row.id,path);
       if(!term||[row.id,row.title,row.goal].some(t=>t.toLowerCase().includes(term))) plans.push(row);
     }
-    return {plans,documents,paths,partial};
+    return {plans,documents,paths,issues,partial:issues.length>0};
   }
 
   async function relatedPlans({project,policy,actor},candidate) {
@@ -677,7 +701,7 @@ export function createPlanStageCore(options) {
     const scope={project,policy,actor,action:"explore"};
     const access=await authorizeCore(options,{...scope,operation:"explore",phase:"read"});
     if(access.status!=="READY") return [];
-    const {plans,documents,paths}=await searchPlans(scope,query);
+    const {plans,documents,paths}=await searchPlans(scope,query,true);
     // Введённую цель ищем только в локальных планах, без обращения к поставщикам правил.
     const {decisions}=await explore({root,actor,project,options:{},query,plans:documents});
     const ids=new Set([...plans.map(p=>p.id),...decisions.map(d=>d.plan)]);
@@ -685,7 +709,48 @@ export function createPlanStageCore(options) {
       p.archivedStatus!=="cancelled").map(({id,status})=>({id,status,path:paths.get(id)}));
   }
 
-  async function inspect(input={},includeText=false) {
+  function operationAccess(ctx,input) {
+    return checkAccess({...ctx,action:actionFor(input),operation:input.action,assignment:true});
+  }
+  // Решения одного чтения используют общий документ и настройки. После
+  // ожидания сверяем также локальные факты, которые меняются без правки Markdown.
+  function validateReadView(ctx,config=ctx.config) {
+    try {
+      if((config===ctx.config || digest(config)===digest(ctx.config)) &&
+         digest(settings(root,options))===digest(config) &&
+         load(root,ctx.plan.id)?.revisions.files===ctx.source?.revisions.files &&
+         (!ctx.statePath || read(config.area,ctx.statePath)===ctx.stateRaw) &&
+         (!ctx.registryPath || read(config.area,ctx.registryPath)===ctx.registryRaw) &&
+         (!ctx.checkView || readInputsCurrent(ctx))) return ok;
+    } catch { /* Удалённый или повреждённый вход не подтверждает прежнее решение. */ }
+    return failure("STALE_REVISION","UNKNOWN");
+  }
+  async function evaluateRead(request,{ctx,view,parent,capture}={}) {
+    let snapshot;
+    const remember=row=>{snapshot=row;capture?.(row);};
+    const result=await safeCall(()=>evaluateAction(req=>change(req,true,remember,parent,view,ctx),request));
+    // Сводка проверяется целиком после всех строк.
+    if(!ctx && snapshot) {
+      const current=validateReadView(snapshot);
+      if(current.status!=="READY") return current;
+    }
+    return result;
+  }
+  async function readDecision(ctx,request,view,capture) {
+    if(ctx.restriction) return ctx.restriction;
+    if(view?.failure) return view.failure;
+    if(options.observe||options.identify||options.extensions||ctx.plan.legacy||request.action==="complete")
+      return evaluateRead(request,{ctx,view,capture});
+    const access=operationAccess(ctx,request);
+    if(access.status!=="READY") return access;
+    capture?.(ctx);
+    const decision=permission(ctx,request);
+    if(decision.status!=="READY"||request.action==="begin"&&ctx.plan.status==="active") return decision;
+    const next=advance(ctx.plan,request,ctx.actor,ctx.policy);
+    return next.status==="READY"?decision:next;
+  }
+
+  async function inspect(input={},includeText=false,capture) {
     let config;
     try {config=settings(root,options);}
     catch(error) {
@@ -703,7 +768,7 @@ export function createPlanStageCore(options) {
     const collection=["catalog","list","explore","doctor","inspectImport"].includes(action);
     if(action==="evaluate") {
       if(!actions.includes(input.operation)) return failure("INVALID_ACTION");
-      return evaluateAction(req=>change(req,true),{...input.params,action:input.operation,
+      return evaluateRead({...input.params,action:input.operation,
         id:input.id,unit:input.unit??input.params?.unit});
     }
     const authorizedSource=collection||!options.observe && !["receipt","compare"].includes(action)?undefined:load(root,input.id);
@@ -711,16 +776,19 @@ export function createPlanStageCore(options) {
     const access=await authorizeCore(options,{project,policy,actor,action,subject,phase:"read",unit:input.unit,
       assignment:!collection});
     if(access.status!=="READY") return access;
-    if(!collection && options.observe && load(root,input.id)?.revisions.files!==authorizedSource?.revisions.files)
-      return failure("STALE_REVISION","UNKNOWN");
-    if(action==="doctor") return doctor(root,options,config,actor);
+    if(!collection && options.observe) {
+      const current=validateReadView({config,source:authorizedSource,plan:{id:input.id}});
+      if(current.status!=="READY") return current;
+    }
+    if(action==="doctor") return doctor(root,options,config,actor,()=>searchPlans({project,policy,actor,action}));
     if(action==="inspectImport") return inspectImport(root,input,validId,includeText);
     if(action==="catalog") return {...ok,actions,operations:operationCatalog(options),policy,project,clients:clients.list().clients,
       extensions:extensions.list(),migrationWrite:Boolean(options.migration?.exclusive),
       capabilities:{desktop:Boolean(options.desktop),registry:Boolean(options.registry),requirements:Object.keys(options.sources??{})}};
     if(action==="list"||action==="explore") {
       const term=(input.query??"").toLowerCase();
-      const {plans,documents,partial:incomplete}=await searchPlans({project,policy,actor,action},term);
+      const {pending,migration}=await visibleJournal(root,options,config,actor,action);
+      const {plans,documents,issues,partial:incomplete}=await searchPlans({project,policy,actor,action},term);
       let partial=incomplete;
       const findings=action==="explore"?await explore({root,project,actor,options,query:term,plans:documents}):{};
       if(action==="explore") {
@@ -729,8 +797,7 @@ export function createPlanStageCore(options) {
         findings.rules.push(...supplied.value.matches);
       }
       if(findings.unavailable?.length) partial=true;
-      const {pending,migration}=await visibleJournal(root,options,config,actor,action);
-      return {...ok,project,plans,partial,...findings,pending,migration};
+      return {...ok,project,plans,partial,issues,...findings,pending,migration};
     }
     if(action==="compare") return subject?.project===project?compare(root,subject,input):failure("PLAN_MISSING");
     if(action==="receipt") {
@@ -759,23 +826,17 @@ export function createPlanStageCore(options) {
 
     const bound=await extensions.evaluate(action,{project,actor,plan:ctx.plan,unit:input.unit,revision:intentOf(ctx.plan)});
     if(bound.status!=="READY") return bound;
-    if(action==="checks") return ctx.checkView.view;
+    if(action==="checks") {
+      const current=validateReadView(ctx);
+      return current.status==="READY"?ctx.checkView.view:current;
+    }
     if(!["status","context","next","continue","history","candidates"].includes(action)) return failure("INVALID_ACTION");
-    const result=await detail(ctx,input,async (request,capture,view)=>{
-      const {action:operation}=request;
-      if(ctx.restriction) return ctx.restriction;
-      if(view?.failure) return view.failure;
-      if(options.observe||options.identify||options.extensions||ctx.plan.legacy||operation==="complete")
-        return safeCall(()=>evaluateAction(req=>change(req,true,capture,undefined,view,ctx),request));
-      capture?.(ctx);
-      const decision=permission(ctx,request);
-      if(decision.status!=="READY"||operation==="begin"&&ctx.plan.status==="active") return decision;
-      const next=advance(ctx.plan,request,actor,ctx.policy);
-      return next.status==="READY"?decision:next;
-    },options);
-    if(options.observeMany && (load(root,ctx.plan.id)?.revisions.files!==ctx.source.revisions.files ||
-       digest(settings(root,options))!==digest(config))) return failure("STALE_REVISION","UNKNOWN");
-    return projections(extensions,ctx,action,result);
+    const result=await detail(ctx,input,(request,record,view)=>readDecision(ctx,request,view,record),options,validateReadView);
+    const response=await projections(extensions,ctx,action,result);
+    const current=validateReadView(ctx);
+    if(current.status!=="READY") return current;
+    capture?.(ctx);
+    return response;
   }
   function evaluateBindings({action,actor,plan,unit,subject}) {
     return extensions.evaluate(action,{project:plan.project,actor,plan,unit,subject,revision:intentOf(plan)});
@@ -868,7 +929,7 @@ export function createPlanStageCore(options) {
     if(!actions.includes(input.action) || ["actor","facts","policy","provider","project"].some(k=>Object.hasOwn(input,k)))
       return failure("INVALID_REQUEST");
     input=structuredClone(input);
-    const config=view?.config??settings(root,options);
+    const config=readContext?.config??settings(root,options);
     const {project}=config;
     if(!preview && (!input.operationId||!input.digest)) return failure("PREVIEW_REQUIRED");
     const operationId=input.operationId??randomUUID();
@@ -891,12 +952,12 @@ export function createPlanStageCore(options) {
       params={...request,units,documents:{...request.documents,imported}};
     }
     async function resolve() {
-      const current=view?.config??settings(root,options);
+      const current=readContext?.config??settings(root,options);
       if(current.project!==project) return failure("WRONG_PROJECT");
       const scopeOptions=view?connectProviders({...providers,observe:view.observe}):options;
-      const ctx=await context(root,scopeOptions,params,actor,current,undefined,view?.source);
+      const ctx=await context(root,scopeOptions,params,actor,current,undefined,readContext?.source);
       if(ctx.status!=="READY") return ctx;
-      const access=checkAccess({...ctx,action:actionFor(input),operation:input.action,assignment:true});
+      const access=operationAccess(ctx,input);
       if(access.status!=="READY") return access;
       if((current.policy.extensions?.required??[]).some(id=>!extensions?.inspect(id).enabled))
         return failure("EXTENSION_REQUIRED","UNKNOWN");

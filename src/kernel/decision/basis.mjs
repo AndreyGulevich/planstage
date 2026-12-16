@@ -1,6 +1,6 @@
 import { digest } from '../hash.mjs'
 import { acceptanceScope, changeApproval, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
-import { coverage, deliveryDecision, deliveryTargets } from './delivery.mjs'
+import { coverage, deliveryDecision, deliveryTargets, matchesPromotion } from './delivery.mjs'
 import { evidenceSources, publicationFields } from './clients.mjs'
 import { checkObligations } from './obligations.mjs'
 import { resultRevision } from './result.mjs'
@@ -78,7 +78,8 @@ export function buildBasis(ctx, decision) {
   const exceptions = evidence.exceptions
   const deliveries = (delivery.selected ?? []).map(({ id, target }) => {
     const record = facts.deliveries.find(r => !r.superseded && r.id === id && r.target === target)
-    return pick(record, record.source === 'git' ? link.filter(k => k !== 'observedAt') : link)
+    const fields = record.source === 'git' ? link.filter(k => k !== 'observedAt') : link
+    return pick(record, ctx.policy.delivery.epic ? [...fields, 'epic', 'epicMerge', 'epicIntegrated', 'finalTarget'] : fields)
   })
   const conditions = [...required].map(condition => {
     const exception = exceptions.find(e => e.condition === condition)
@@ -206,6 +207,7 @@ function deliveriesMatch(ctx, receipt, matchesPolicy) {
     for (const [index, part] of parts.entries()) {
       const row = basis.deliveries[i++]
       if (!linkMatches(row, receipt, matchesPolicy) || row.source !== rule.provider || row.target !== target ||
+          !matchesPromotion(rule, row) ||
           !text(row.author) || row.source !== 'git' && !validTime(row.observedAt) ||
           rule.server != null && row.server !== rule.server ||
           rule.provider === 'manual' && rule.witnesses && !rule.witnesses.includes(row.author) ||

@@ -43,7 +43,7 @@ export async function desktopOutcome(root,adapter,{thread,profileHash,intent},op
   } catch {return unknown;}
 }
 
-export async function desktopTool({root,actor,project,adapter,mode,input,read,authorize,evaluate}) {
+export async function desktopTool({root,actor,project,adapter,mode,input,read,authorize,evaluate,validate,settingsRevision}) {
   const {thread,id,unit,intent,operationId=randomUUID(),digest:confirmation,expiresAt}=input;
   const probe=async()=>{try{return await adapter?.probe();}catch{return null;}};
   if(mode==="inspect") return {...ok,capabilities:desktopCapabilities(await probe(),adapter)};
@@ -70,13 +70,14 @@ export async function desktopTool({root,actor,project,adapter,mode,input,read,au
     const item=subject.plan.units.find(row=>row.id===unit);
     if(unit&&!item) return failure("UNKNOWN_UNIT");
     const decision=intent==="execute"?await evaluate(parent):ok;
-    if(decision.status!=="READY") return decision;
-    const access=await authorize();
+    const access=decision.status==="READY"?await authorize():decision;
+    const current=validate();
+    if(current.status!=="READY") return current;
     if(access.status!=="READY") return access;
     const text=[intent==="execute"?"Выполни этап после повторной проверки допуска через planstage core evaluate. Требуется подтверждение begin.":
       "Обсуди план без записи и запуска работ.",id,unit,subject.plan.goal,item?.title,item?.criterion,subject.revisions.intent].filter(Boolean).join("\n");
     const binding=digest({thread,project,id,unit,actor,profile:profile.profileHash,revision:subject.revisions,
-      intent,text,decision:decision.fingerprint});
+      settingsRevision,intent,text,decision:decision.fingerprint});
     return {...ok,binding,profileHash:profile.profileHash,capabilities,decision,text};
   }
   const result=await transact(root,request,async()=>{
@@ -97,14 +98,20 @@ export async function desktopTool({root,actor,project,adapter,mode,input,read,au
         try {chat=await boundThread(adapter,root,thread);}
         catch {return failure("THREAD_UNAVAILABLE","UNKNOWN");}
         if(chat.status!=="READY") return chat;
-        return intent!=="open"&&!chat.idle?failure("THREAD_NOT_IDLE","UNKNOWN"):ok;
+        return intent!=="open"&&!chat.idle?failure("THREAD_NOT_IDLE","UNKNOWN"):validate();
       },effect:async()=>{
         if(intent==="open") {await adapter.open(thread);return ok;}
         const response=await adapter.enqueue(thread,operationId,text);
         return present(response?.queueId)?{...ok,queueId:response.queueId}:failure("OUTCOME_UNKNOWN","UNKNOWN");
       }};
   },mode==="preview",authorize);
-  if(result.status==="READY") return result;
+  if(result.status==="READY") {
+    if(mode==="preview") {
+      const current=validate();
+      if(current.status!=="READY") return current;
+    }
+    return result;
+  }
   if(result.reasons.some(r=>r.code==="RECOVERY_REQUIRED"))
     return {...result,nextActions:["list"]};
   if(result.reasons.some(r=>r.code==="OUTCOME_UNKNOWN"))

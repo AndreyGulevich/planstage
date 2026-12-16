@@ -204,16 +204,17 @@ function render() {
   const heading = between(el("h1","",name),plan&&row(code(plan.id),badge(plan.status)));
   section.replaceChildren(heading);
   if (!index) return;
-  if (index.status!=="READY") return section.append(panel(verdict(index),raw(index)));
-  if (index.partial) section.append(card(t("Доступна только часть каталога. Повторите загрузку.","Partial catalog. Try refreshing.")));
+  if (page==="diagnostics") return section.append(diagnostics());
+  if (index.status!=="READY") return section.append(panel(verdict(index),raw(index),diagnosticsButton()));
+  if (index.partial) section.append(card(between(
+    t("Доступна только часть каталога. Повторите загрузку.","Partial catalog. Try refreshing."),diagnosticsButton())));
   if (index.pending?.length && page!=="diagnostics")
     section.append(card(between(t("Есть незавершённые операции","Unfinished operations"),button(t(...sections.diagnostics),()=>navigate("diagnostics")))));
   if (page==="plans") return section.append(plans());
-  if (page==="diagnostics") return section.append(diagnostics());
   if (page==="catalog" || page==="settings") return section.append(configuration());
   if (detail && !plan) return section.append(panel(title(t("План загружен не полностью","Plan partially loaded")),verdict(detail),raw(detail)));
   if (!plan) {
-    if (index.status==="READY") section.append(panel(title(t("Пока нет планов","No plans yet")),
+    if (!index.partial) section.append(panel(title(t("Пока нет планов","No plans yet")),
       muted(t("Укажите цель и разбейте работу на задачи или этапы. Перед записью вы увидите изменения.",
         "Define a goal and break the work into tasks or stages. You can review changes before saving.")),
       row(button(label("create"),()=>create(),"primary"))));
@@ -752,7 +753,7 @@ function plans() {
     const matches=(index.plans??[]).filter(p=>[p.id,p.title,p.goal].join(" ").toLowerCase().includes(search.control.value.toLowerCase()));
     body.replaceChildren(...matches.map(p=>card(between(row(code(p.id),badge(p.status)),muted(p.done+" / "+p.total)),
       between(title(p.title),button(t("Открыть","Open"),()=>run(async()=>{page="overview";filter="";await load(p.id);}))),muted(p.goal))));
-    if (!matches.length) body.append(muted(index.plans?.length?t("Совпадений нет","No matches"):t("Нет планов","No plans")));
+    if (!matches.length && !index.partial) body.append(muted(index.plans?.length?t("Совпадений нет","No matches"):t("Нет планов","No plans")));
   }
   search.control.oninput=update;
   update();

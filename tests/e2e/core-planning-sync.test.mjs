@@ -83,6 +83,51 @@ test('delivery в main не подтверждает release',async t=>{
   await execute(api,complete);
 });
 
+const epicDelivery={strategy:'stage',provider:'git',target:'main',stageTarget:'topic',
+  epic:'topic',epicMerge:'none',integrationRequired:false};
+const onBranch=target=>({plan,policy,now})=>({deliveries:[{project:plan.project,plan:plan.id,id:'delivery',
+  target,units:[plan.units[0].id],source:'git',author:'alice',revision:coreDecision.decisionRevision(plan),
+  policyDigest:coreDecision.decisionPolicyDigest(policy),authorized:true,input:'in',output:'out',observedAt:now,
+  integrated:true,preserved:true,complete:true,revoked:false}]});
+
+for(const target of [undefined,'topic']) test('C13. Синхронизация по цели этапов '+(target??'по умолчанию'),async t=>{
+  const {api,path}=fixture(t,{policy:{delivery:epicDelivery},observe:onBranch('topic')});
+  await execute(api,{...create,units:[{...create.units[0],kind:'stage'}],
+    requirements:[{...delta,sync:'delivery',target}]});
+  await execute(api,{action:'finish',unit:'T'});
+  const view=ready(await api.read({id:'A',action:'status'}));
+  assert.equal(view.delivery.status,'READY');
+  assert.equal(view.planning.sync[0].target,'topic');
+  await execute(api,sync);
+  assert.match(readFileSync(path,'utf8'),/Wait 60/);
+});
+
+test('C13. После переноса новая дельта получает событие поставки в topic',async t=>{
+  const {fixture:legacy}=await import('./accept-fixture.mjs');
+  const {createPlanStage}=await import('../../dist/index.js');
+  const {root,put,get}=legacy(t);
+  const config='.planstage/config.yaml';
+  put(config,get(config)+'planDelivery: {allowed: [direct-commit, epic-commit], epicMerge: [none]}\n');
+  const {id,path}=createPlanStage({root}).create({name:'Feature',issue:'PLAN',slug:'feature',delivery:'commit',epic:'topic'});
+  const parts=['goal','scope','| ST-01 | A | Нет | 1 | 0 | 1 | '+'1'.repeat(40)+' | Committed |','| CHECK-01 | ST-01 A | Passed |'];
+  put(path,get(path).replace(/^## .*$/gm,h=>h+'\n\n'+parts.shift()));
+  const before=JSON.stringify({rules:[rule(30)]});
+  put('rules.yaml',before);
+  let branch='main';
+  const api=createPlanStageCore({root,migration:{exclusive:true},legacyAdmission:()=>({status:'READY',reasons:[]}),
+    sources:{main:{type:'native',path:'rules.yaml'}},observe:scope=>scope.plan?.units?.length?onBranch(branch)(scope):{}});
+  const {digest}=ready(await api.migration.preview());
+  ready(await api.migration.apply({operationId:'migrate',digest}));
+  const change={...delta,sync:'delivery',units:['ST-01'],checks:['CHECK-01']};
+  await execute(api,{id,action:'revise',change:{requirements:[change]},reason:'New requirement'});
+  const denied=await api.preview({...sync,id});
+  assert.ok(denied.reasons.some(r=>r.code==='DELIVERY_MISSING'),JSON.stringify(denied.reasons));
+  assert.equal(get('rules.yaml'),before);
+  branch='topic';
+  await execute(api,{...sync,id});
+  assert.match(get('rules.yaml'),/Wait 60/);
+});
+
 test('stage требует завершения связанного этапа',async t=>{
   const {api}=fixture(t);
   await execute(api,{...create,units:[{...create.units[0],kind:'stage'}],requirements:[{...delta,sync:'stage',stage:'T'}]});

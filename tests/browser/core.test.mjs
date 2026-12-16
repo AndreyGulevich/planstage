@@ -1044,3 +1044,89 @@ test("C06. Отказ после просмотра сохраняет форм�
   }
   assert.deepEqual(errors,[]);
 });
+
+test("C14. Начать недоступно для local и доступно для alice при разрешённом завершении",async t=>{
+  const {root,browser,errors}=await setup(t);
+  const policy={coordination:{permissions:{begin:["alice"]}}};
+  const api=createPlanStageCore({root,policy});
+  const input={action:"create",id:"timer",goal:"60s",units:[{id:"ST-01",kind:"stage",title:"Timer"}]};
+  const {digest,operationId}=await api.preview(input);
+  assert.equal((await api.apply({...input,digest,operationId})).status,"READY");
+  for(const id of ["local","alice"]) {
+    const app=await startUI(root,{core:{actor:{id},policy}});
+    t.after(()=>app.close());
+    const page=await browser.newPage();
+    page.on("pageerror",e=>errors.push(String(e)));
+    await page.goto(app.url);
+    const card=page.locator(".card").filter({hasText:"ST-01"}).first();
+    assert.equal(await card.getByRole("button",{name:"Начать"}).isDisabled(),id==="local");
+    assert.equal(await card.getByRole("button",{name:"Завершить"}).isDisabled(),false);
+    await page.close();
+  }
+  assert.deepEqual(errors,[]);
+});
+
+test("C15. Диагностика в Chrome доступна при частичной загрузке и отказе списка",async t=>{
+  const {root,browser,errors}=await setup(t);
+  execFileSync("git",["init","--quiet"],{cwd:root});
+  let denied=false;
+  const core={observe:({action,id})=>({permissions:{read:id!=="secret"&&!(denied&&action==="list")}})};
+  const api=createPlanStageCore({root});
+  const app=await startUI(root,{core});
+  t.after(()=>app.close());
+  const page=await browser.newPage();
+  page.on("pageerror",error=>errors.push(String(error)));
+  page.setDefaultTimeout(4000);
+  const click=name=>page.getByRole("button",{name,exact:true}).click();
+  const idle=()=>page.locator("body:not([aria-busy])").waitFor();
+  await page.goto(app.url);
+  await idle();
+  assert.match(await page.locator("main").innerText(),/Пока нет планов/);
+  for(const id of ["timer","broken","secret"]) {
+    const input={action:"create",id,title:id,goal:"Таймер",units:[{id:"ST-01",kind:"stage",title:"Шаг"}]};
+    const {digest,operationId}=await api.preview(input);
+    assert.equal((await api.apply({...input,digest,operationId})).status,"READY");
+  }
+  const file=join(root,"docs/plans/broken.md");
+  writeFileSync(file,readFileSync(file,"utf8").replace("<!-- unit:ST-01 -->",""));
+  await click("Обновить");
+  await idle();
+  const main=await page.locator("main").innerText();
+  assert.match(main,/Доступна только часть каталога/);
+  assert.match(main,/timer/);
+  assert.doesNotMatch(await page.locator("body").textContent(),/secret/);
+  await page.locator("nav summary").click();
+  await click("Диагностика");
+  for(denied of [false,true]) {
+    if(denied) {
+      await click("Обзор");
+      await click("Обновить");
+      await idle();
+      assert.match(await page.locator("main").innerText(),/PERMISSION_DENIED/);
+      await click("Диагностика");
+    }
+    await click("Проверить проект");
+    await idle();
+    const report=await page.locator("dialog").innerText();
+    assert.match(report,/INVALID_CHECKLIST/);
+    assert.doesNotMatch(report,/secret/);
+    await page.keyboard.press("Escape");
+  }
+  denied=false;
+  await click("Обзор");
+  mkdirSync(join(root,"docs/plans/timer"));
+  writeFileSync(join(root,"docs/plans/timer/plan.md"),readFileSync(join(root,"docs/plans/timer.md")));
+  await click("Обновить");
+  await idle();
+  assert.match(await page.locator("main").innerText(),/Доступна только часть каталога/);
+  assert.doesNotMatch(await page.locator("main").innerText(),/Пока нет планов|timer|secret/);
+  assert.equal(await page.getByRole("button",{name:"Начать",exact:true}).count(),0);
+  await click("К диагностике");
+  await idle();
+  await click("Проверить проект");
+  await idle();
+  assert.match(await page.locator("dialog").innerText(),/DUPLICATE_PLAN/);
+  assert.doesNotMatch(await page.locator("dialog").innerText(),/secret/);
+  assert.equal(readFileSync(file,"utf8").includes("<!-- unit:ST-01 -->"),false);
+  assert.deepEqual(errors,[]);
+});

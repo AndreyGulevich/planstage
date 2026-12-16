@@ -52,6 +52,7 @@ async function fixture(t) {
       const row=r=>r&&({status:r.status,codes:r.reasons?.map(reason=>reason.code),subject:r.subject,
         nextActions:r.nextActions,action:r.action,unit:r.unit?.id??r.unit,id:r.id??r.plan?.id});
       return JSON.parse(JSON.stringify({...row(result),decision:row(result.decision),next:row(result.next),
+        partial:result.partial,issues:result.issues,documents:result.inventory?.documents,
         eligible:result.eligible?.map(row),plans:result.plans?.map(row),nextNodes:result.nextNodes?.map(row),
         phase:result.phase,rolledBack:result.rolledBack,importSource:result.importSource,completion:row(result.completion),
         selectionMode:result.selectionMode,selection:result.selection?.map(r=>r.id),
@@ -473,4 +474,55 @@ test("C06. Отказ после просмотра без записи и вы�
   assert.equal(rejected.reasons[0].code,code);
   assert.equal(rejected.plan,undefined);
   assert.doesNotMatch(JSON.stringify(rejected),/Посторонние данные/);
+});
+
+test("C14. Раздельные права begin и finish совпадают с оценкой операции и выбором этапа",async t=>{
+  const {root}=await fixture(t);
+  const policy={coordination:{permissions:{begin:["alice"]}}};
+  const api=createPlanStageCore({root,policy});
+  const input={action:"create",id,...draft};
+  const view=ready(await api.preview(input));
+  ready(await api.apply({...input,operationId:view.operationId,digest:view.digest}));
+  const before=snapshot(root);
+  for(const [client,expected] of [[api,"BLOCKED"],[createPlanStageCore({root,policy,actor:{id:"alice"}}),"READY"]]) {
+    const status=ready(await client.read({action:"status",id}));
+    const {begin,finish}=status.eligible[0].decisions;
+    assert.equal(begin.status,expected);
+    assert.equal(finish.status,"READY");
+    for(const [operation,row] of Object.entries({begin,finish})) {
+      const evaluation=await client.read({action:"evaluate",operation,id,params:{unit}});
+      assert.equal(row.status,evaluation.status);
+      assert.deepEqual(row.reasons,evaluation.reasons);
+    }
+    assert.equal(status.next?.id,expected==="READY"?unit:undefined);
+    assert.equal((await client.read({action:"next",id})).status,expected);
+    assert.equal((await client.read({action:"context",id,unit})).status,expected);
+  }
+  assert.deepEqual(snapshot(root),before);
+});
+
+for(const code of ["INVALID_CHECKLIST","DUPLICATE_PLAN"])
+test("C15. CLI и HTTP сохраняют исправный план и показывают в doctor "+code,async t=>{
+  const {root,execute,parity}=await fixture(t);
+  await execute({action:"create",...draft,id});
+  await execute({action:"create",id:"broken",goal,units:[{id:"ST-01",kind:"stage",title:"Шаг"}]});
+  const path=join(root,"docs/plans/broken.md");
+  const text=readFileSync(path,"utf8");
+  if(code==="INVALID_CHECKLIST") writeFileSync(path,text.replace("<!-- unit:ST-01 -->",""));
+  else {
+    mkdirSync(join(root,"docs/plans/broken"));
+    writeFileSync(join(root,"docs/plans/broken/plan.md"),text);
+  }
+  const rejected=await parity("preview",{action:"begin",id:"broken",unit:"ST-01"});
+  assert.equal(rejected.reasons[0].code,code);
+  ready(await parity("read",{action:"status",id}));
+  const doctor=await parity("read",{action:"doctor"});
+  assert.equal(doctor.status,"BLOCKED");
+  assert.deepEqual(doctor.inventory.documents.map(p=>[p.id,p.version]),[[id,5]]);
+  const list=ready(await parity("read",{action:"list"}));
+  assert.deepEqual(list.plans.map(p=>p.id),[id]);
+  for(const result of [list,doctor]) {
+    assert.equal(result.partial,true);
+    assert.deepEqual(result.issues.map(i=>i.code),[code]);
+  }
 });
