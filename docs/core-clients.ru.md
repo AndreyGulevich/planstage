@@ -47,13 +47,72 @@ echo '{"clients":["codex","claude"],"operationId":"OPERATION_ID","digest":"DIGES
 
 ## Desktop и повтор операции
 
-`planstage ui --core --codex` подключает системный адаптер к формату 5. Отдельный сервер может передать доверенный `desktop` в `createPlanStageCore`. Запрос `tools({tool:"desktop",mode:"inspect"})` различает `open`, `discuss`, `execute` и `plan`. Для просмотра укажите `mode:"preview"`, `id`, `thread`, `intent` и для выполнения `unit`. Проверьте рабочую копию, текст, предмет и полномочия. Запись требует `mode:"apply"` и подтверждения именно этого просмотра.
+`planstage ui --core --codex` подключает системный адаптер к формату 5. Отдельный сервер может передать доверенный `desktop` в `createPlanStageCore`. Проверьте возможности через `await core.tools({tool:"desktop",mode:"inspect"})`. Для отправки доверенный адаптер должен подтвердить режим конкретного чата через `confirmIntent(thread,"discuss"|"implement")` и поддерживать `lookup(thread,operationId)`. Системный адаптер умеет читать очередь и историю, но у него нет подтверждения режима. В формате 5 отправка через него недоступна (`DESKTOP_INTENT_REQUIRED`), открытие проверяется отдельно. Системное планирование остаётся выключенным. Для подготовки с отдельным подтверждением используйте `planstage-planning`.
 
-В диалоге «Контекст» до ввода ID видны причины недоступности действий. Например, `CODEX_VERSION` означает, что пара версий отсутствует в проверенной матрице. Для ручной работы нажмите «Показать». Контекст содержит границы шага, условия остановки и `authority.confirmed:false`. При выполнении нужен отдельный допуск и подтверждение `begin`. Владелец в режиме `single-owner` пропускает `claim`.
+В диалоге «Контекст» до ввода ID видны причины недоступности действий. Например, `CODEX_VERSION` означает, что пара версий отсутствует в проверенной матрице. Для ручной работы нажмите «Показать». Контекст содержит границы шага, условия остановки и `authority.confirmed:false`.
 
-Для отправки доверенный адаптер должен подтвердить режим конкретного чата через `confirmIntent(thread,"discuss"|"implement")` и поддерживать `lookup(thread,operationId)`. Системный адаптер умеет читать очередь и историю, но у него нет подтверждения режима. В формате 5 отправка через него недоступна (`DESKTOP_INTENT_REQUIRED`), открытие проверяется отдельно. Системное планирование остаётся выключенным. Для подготовки с отдельным подтверждением используйте `planstage-planning`.
+### Резерв перед выполнением
 
-При потере ответа запросите `core recover` с исходным ID операции и подтвердите просмотр восстановления. Ядро повторно проверяет права, профиль и рабочую копию. Единственное совпадение в очереди возвращает `queueId`, в истории — `turnId`. Это подтверждает доставку. Выполнение проверяйте отдельно. Неполные данные, отсутствие совпадений, дубликаты или одновременное совпадение в очереди и истории оставляют `UNKNOWN`. Повторяйте сверку с тем же ID без новой отправки. При `RECOVERY_REQUIRED` откройте «Диагностику» или посмотрите доступные вам ID в `pending` команды `planstage core list --json`.
+В Core v5 даже владелец `single-owner` пропускает `claim` только при `coordination.claimRequired === false` или при действующем подходящем резерве. С локальным реестром и `exclusivity` равным `none` или `advisory` резерв владельцу не обязателен. При `stage`, `task` или `files` без него получится `BLOCKED / CLAIM_REQUIRED`. В [enterprise v4](migration.md#single-owner) при наличии `ownership` подтвердите владельца в GitLab и проверьте `readiness` этапа. Затем используйте `write` с текущей редакцией без `claim` и версии назначения.
+
+Для решения `coreDecision.decide` по действию `implement` выбирайте следующий просмотр с учётом всех причин. Если результат неизвестен или есть другие препятствия, остановитесь. После подтверждения `claim` получите новое решение. Для начала работы отдельно просмотрите и подтвердите `begin`.
+
+```js
+export function nextPreview(decision) {
+  if (decision.status === 'READY') return 'begin'
+  if (decision.status === 'BLOCKED' && decision.coordination?.claimRequired &&
+      decision.reasons.length === 1 && decision.reasons[0].code === 'CLAIM_REQUIRED') return 'claim'
+  return null
+}
+```
+
+### Подтверждения доверенного адаптера
+
+Выберите один запрос и вызовите `const view = await core.tools(request)`. При `READY` до `expiresAt` сверьте рабочую копию, чат, предмет, текст и права. Каждому действию соответствует свой просмотр и своё подтверждение.
+
+- `open` открывает чат без отправки. Отдельного согласия на текущие права не требуется.
+- `discuss` отправляет контекст для обсуждения. При `permissions: "desktop-current"` сначала получите явное согласие на текущие права Desktop.
+- `execute` отправляет задание для конкретной единицы `unit`. При `permissions: "desktop-current"` получите отдельное согласие на текущие права. Подтверждение доставки не означает начала работы.
+- Для `bind-planning` и `plan` адаптер должен подтвердить `confirmIntent(thread, "implement")`. Сначала просмотрите и подтвердите `bind-planning` для того же чата с согласием на текущие права. Затем в том же процессе передайте `candidate` и новый ID плана. Нужна независимая проверка архитектуры для этой редакции. Проверьте `independentReview`, получите согласие на права и два отдельных подтверждения — замысла (`designDigest`) и точного текста `text` (`textDigest`). Операция сохраняет черновик через `propose` без отправки сообщения.
+
+```js
+export function desktopRequests(thread) {
+  const base = { tool: 'desktop', mode: 'preview', thread }
+  const candidate = { goal: 'Предупредить через 60 секунд',
+    units: [{ id: 'A', kind: 'stage', title: 'Сигнал' }] }
+  return {
+    open: { ...base, intent: 'open', id: 'timer' },
+    discuss: { ...base, intent: 'discuss', id: 'timer' },
+    execute: { ...base, intent: 'execute', id: 'timer', unit: 'A' },
+    bind: { ...base, intent: 'bind-planning' },
+    plan: { ...base, intent: 'plan', id: 'alarm', candidate }
+  }
+}
+```
+
+В примере `consent` — запись согласий пользователя в приложении. Поле `preview` хранит подтверждённый `digest`, `permissions` — явное согласие на права, `design` и `text` — отдельно одобренные отпечатки. Не заполняйте запись автоматически из просмотра. Передайте результат `confirmedDesktop(request, view, consent)` в `await core.tools(apply)` только если он не равен `null`. При смене просмотра получите согласия заново.
+
+```js
+export function confirmedDesktop(request, view, consent) {
+  const { operationId, digest, permissions, designDigest, textDigest } = view
+  if (view.status !== 'READY' || !digest || consent?.preview !== digest) return null
+  const apply = { ...request, mode: 'apply', operationId, digest }
+  if (request.intent !== 'open' && permissions === 'desktop-current') {
+    if (consent.permissions !== true) return null
+    apply.acceptDesktopPermissions = true
+  }
+  if (request.intent === 'plan') {
+    if (!designDigest || consent.design !== designDigest || !textDigest || consent.text !== textDigest) return null
+    apply.acceptDesign = designDigest
+    apply.acceptText = textDigest
+  }
+  return apply
+}
+```
+
+### Восстановление
+
+При потере ответа запросите `core recover` с исходным ID операции и подтвердите просмотр восстановления. Ядро повторно проверяет права, профиль и рабочую копию. Единственное совпадение в очереди возвращает `outcome.queueId`, в истории — `outcome.turnId`. Это подтверждает доставку. Выполнение проверяйте отдельно. Неполные данные, отсутствие совпадений, дубликаты или одновременное совпадение в очереди и истории оставляют `UNKNOWN`. Повторяйте сверку с тем же ID без новой отправки. При `RECOVERY_REQUIRED` откройте «Диагностику» или посмотрите доступные вам ID в `pending` команды `planstage core list --json`.
 
 При потере ответа на открытие окна подтвердите просмотр восстановления по ID открытия. Операция закроется с `UNKNOWN` и причиной `DESKTOP_OPEN_UNCONFIRMED`. Новое открытие не запускается. Неизвестный исход открытия не блокирует дальнейшую работу. Для обсуждения и исполнения по-прежнему требуется подтверждение доставки.
 

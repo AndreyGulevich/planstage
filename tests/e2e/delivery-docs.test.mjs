@@ -6,6 +6,7 @@ import { resolve, join, dirname, basename } from "node:path";
 import { emptyProject, manifest, project, legacyProject, temp } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { sections } from "../helpers/sections.mjs";
+import { codeBlocks } from "../helpers/doc-examples.mjs";
 
 const argsOf=line=>line.slice(10).replaceAll("'","").split(" ");
 
@@ -38,6 +39,49 @@ for(const guide of ["docs/plan-delivery.md","docs/plan-delivery.ru.md"]) test("�
   assert.equal(readFileSync(path,"utf8"),config);
   assert.equal(api.list().length,3);
 });
+
+for (const guide of ["docs/plan-delivery.md", "docs/plan-delivery.ru.md"]) {
+  test("Локальная ветка эпика для claim по " + guide, async () => {
+    const {cwd,git,run} = project();
+    const config = join(cwd, ".planstage/config.yaml");
+    const policy = codeBlocks(guide, "yaml").find(block => block.startsWith("planDelivery:"));
+    assert.ok(policy,guide + " → planDelivery");
+    writeFileSync(config, readFileSync(config, "utf8") + policy + "\n");
+    const lines = codeBlocks(guide, "sh").flatMap(block => block.split("\n"));
+    const create = lines.find(line => line.startsWith("planstage create ") && line.includes("epic/team"));
+    assert.ok(create,guide + " → create epic/team");
+    const {limits,evidence,traceability,...standard} = sections(2);
+    const {id,localRevision} = run([...argsOf(create),"--sections",JSON.stringify(standard)]);
+    const {managed} = (await installed()).createPlanStage({root:cwd});
+    const target = "epic/team";
+    git("update-ref","refs/remotes/origin/" + target,"HEAD");
+    git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-qm","Advance main");
+    assert.equal((await managed.publishBasis({plan:id,revision:localRevision})).status,"READY");
+    const choice = await managed.available({plan:id});
+    assert.equal(choice.next,"ST-01");
+    const request = {plan:id,stage:choice.next,revision:choice.revision};
+    const {actor,operationId,status,reasons} = await managed.claim(request);
+    assert.equal(status,"UNKNOWN");
+    assert.deepEqual(reasons,["WRITE_UNCERTAIN"]);
+    const operations = await managed.operations();
+    assert.equal(operations.status,"READY");
+    assert.equal(operations.operations.find(op => op.operationId === operationId)?.state,"pending");
+    assert.deepEqual((await managed.assignments({plan:id})).assignments,[]);
+
+    function gitExample(command) {
+      const line = lines.find(line => line.startsWith("git " + command + " "));
+      assert.ok(line,guide + " → git " + command);
+      return git(...line.slice(4).replaceAll(/['"]/g,"").replaceAll("$STAGE_TARGET",target).split(" "));
+    }
+    assert.equal(gitExample("for-each-ref"),"");
+    gitExample("branch");
+    const sha = git("rev-parse","refs/remotes/origin/" + target);
+    assert.equal(gitExample("for-each-ref"),"refs/heads/epic/team\t" + sha);
+    assert.equal((await managed.claim({...request,actor,operationId})).status,"READY");
+    const {assignments} = await managed.assignments({plan:id});
+    assert.deepEqual(assignments.map(a => a.target),[{ref:"refs/heads/epic/team",sha}]);
+  });
+}
 
 test("Доверенная проверка замечает новый, удалённый или переопределённый план",async()=>{
   const {checkStrategies}=await import("../../examples/delivery/check-strategy.mjs");

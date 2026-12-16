@@ -20,7 +20,23 @@ Confirm the approved `strategy` against status and verified context. Use `strate
 
 ## Managed v3 and v4
 
-Use the full plan ID. Confirm the coordinator has published the basis. Run `planstage assignments ID --json` first. To resume, check that the assignment belongs to you, has `stale: false`, and its `localRevision` matches the local document. Keep the current `localRevision` and `assignmentVersion` for stage writes. Read both values again after each write. Resolve stale or conflicting assignments with the coordinator first.
+Use the full plan ID and inspect `ownership` in the status of this specific plan.
+
+### Enterprise v4 with ownership
+
+Confirm the signed-in GitLab user matches `ownership.owner`. Use the trusted HTTPS project URL matching origin. Require exit code 0 and `readiness: READY` for the intended stage against the current stage target. Add `--file proof.json` for dependencies.
+
+```sh
+planstage readiness ID --stage ST --project HTTPS_URL --json
+```
+
+Read the agreed document, stage and checks. Start only after approval and readiness. For stage changes use managed `write` with `--stage ST --revision REV --project HTTPS_URL` and refresh REV after each write. Use `--evidence FILE` as required. Never publish a basis or use assignments, claim or an assignment version. The GitLab owner coordinates agents across clones.
+
+### Plans without ownership
+
+These instructions also cover older plans in a project now configured for single-owner. Confirm the coordinator has published the basis. Run `planstage assignments ID --json` first. To resume, check that the assignment belongs to you, has `stale: false`, and its `localRevision` matches the local document. Keep the current `localRevision` and `assignmentVersion` for stage writes. Read both values again after each write. Resolve stale or conflicting assignments with the coordinator first.
+
+Before claim or assign, check the exact local branch `refs/heads/<strategy.epic>` or, without an epic, `refs/heads/<strategy.target>`. A remote branch alone can pass selection and still leave a claim uncertain.
 
 For v4 in `coordinator` mode, the authorized coordinator runs `planstage assign ID --stage ST --to ACTOR --json`. Require READY from the assignment and check its current owner and revision with `assignments` before starting. Read the requirements and checks for that stage from the published document and `contracts ID --stage ST`. Personal selection and claim are unavailable in this mode.
 
@@ -32,7 +48,7 @@ planstage context ID ST --revision REV --eligibility-digest DIGEST --json
 planstage claim ID --stage ST --revision REV --json
 ```
 
-Require exit code 0 and READY at each step. Use `next`, `revision` and `eligibilityDigest` from the first response as ST, REV and DIGEST. Save the returned actor and operationId. After losing a reply use `planstage operations --json` in the same worktree and retry with the original inputs, --actor and --operation-id. If selection fails, check `why ID ST` with the same evidence. Start after a successful claim or a verified coordinator assignment. Register GitLab delivery through `api.managed.write` with the trusted provider passed to `createPlanStage`.
+Require exit code 0 and READY at each step. Use `next`, `revision` and `eligibilityDigest` from the first response as ST, REV and DIGEST. Save the returned actor and operationId. After losing a reply or receiving UNKNOWN check `planstage operations --json` and `planstage assignments ID --json` in the same worktree. Resolve the outcome before writing again. For a confirmed pending claim without an assignment retry only with the original inputs, --actor and --operation-id. If selection fails, check `why ID ST` with the same evidence. Start after a successful claim or a verified coordinator assignment. Register GitLab delivery through `api.managed.write` with the trusted provider passed to `createPlanStage`.
 
 ## Document v2
 

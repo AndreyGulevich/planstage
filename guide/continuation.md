@@ -47,12 +47,19 @@
 ```sh
 npx --offline planstage core doctor --json < /dev/null
 npx --offline planstage core migrate inspect --json < /dev/null
+```
+
+Если в v4 есть только шаблон, опись вернёт `BLOCKED / NO_PLANS`. Сохраните настройки и реестр. Первый план в этом проекте создайте через `create --schema-version 4`. Для знакомства с v5 выберите отдельный чистый проект. Повторный `init --schema-version 5` в прежнем проекте потребует миграции.
+
+При `READY` в описи просмотрите изменения.
+
+```sh
 npx --offline planstage core migrate preview --json < /dev/null
 ```
 
 ![В изолированной копии изучите состояние, просмотрите изменения, проведите перенос и проверьте возможность возврата.](../assets/planstage-migration.ru.svg)
 
-Сверьте опись, ручные разделы, действующие решения и причины блокировок. Проверьте кандидат и возможность возврата по [инструкции миграции](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md). При `REGISTRY_UNAVAILABLE` восстановите доступ к исходному реестру. Для сохранения прежнего процесса используйте [справочник v2–v4](legacy.md).
+Сверьте опись, ручные разделы, действующие решения и причины блокировок. Проверьте кандидат и возможность возврата по [инструкции миграции](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md). При `REGISTRY_UNAVAILABLE` проверьте [совместимость манифеста](https://github.com/Krivega/planstage/blob/main/docs/migration.md#earlier-alpha-manifests) и доступ к исходному реестру. Для сохранения прежнего процесса используйте [справочник v2–v4](legacy.md).
 
 ## Производительность на большом проекте
 

@@ -6,6 +6,14 @@ Plain `planstage create` now writes a v5 draft using Core. In a new directory, `
 
 For scripts that use the format 3 registry, pass `--schema-version 4` to `init` and `create`. Local v2 scripts can use `create --schema-version 2`. The library entry points for those workflows are `initProject` and `createPlanStage`.
 
+### Empty v4 project
+
+If only the template exists, inspection returns `BLOCKED / NO_PLANS`. Stop before preview or apply. Both plain `create` and `init --schema-version 5` report `MIGRATION_REQUIRED`. Keep the configuration and registry. To try v5 now, use a separate clean project. To continue in v4, use the explicit format. For example, in a local project with a commit on `main`, create the first real plan as follows, substituting your own task.
+
+```sh
+planstage create --schema-version 4 --name Timer --slug timer --issue DEV-1 --base main --json
+```
+
 ## Single-owner
 
 For GitLab projects using enterprise v4 with merge requests, set the following
@@ -75,6 +83,20 @@ Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0, 0.12.1,
 
 Confirm that the version is `0.16.0-alpha.3`. In the same shell, run the following commands
 from the root of the disposable checkout.
+
+### Earlier alpha manifests
+
+**The 0.16.0-alpha.2 → alpha.3 upgrade is unsupported for legacy installation and skill manifests.** The installer checks the package version even when the manifest format and registry protocol match. This restriction does not describe a v5-only Core project without those manifests.
+
+Compare these independent checks with the original client's results on a disposable v4 copy. Use the Codex command only if Codex skills were installed.
+
+```sh
+"$PF" update --dry-run --json
+"$PF" core migrate inspect --json < /dev/null
+"$PF" agent update --agents codex --dry-run --json
+```
+
+With the earlier project manifest, update can report `REGISTRY_UNAVAILABLE` and inspection `UNKNOWN / MIGRATION_UNCERTAIN`. Even with a supported project manifest, an earlier skill manifest can fail the version check. Check both versions before diagnosing the registry. Stop on failure. Preserve later changes separately and return to the original client with its matching configuration, manifests, managed files, registry, bindings and journals. Never edit versions or checksums to bypass validation.
 
 ## Updating the agent skills from 0.11.0
 
@@ -249,8 +271,9 @@ Never edit the version or hashes in a manifest. The project configuration and pl
 can stay at v2. No catalog migration is needed for an existing v2 installation.
 
 These steps apply only to local v2 projects without a registry. Generate replacement
-files with **0.11.0**, then update them in place with 0.16.0-alpha.3. A fresh 0.16.0-alpha.3
-`init` writes `registryFormat: 3` into the project manifest. Copying that manifest
+files with **0.11.0**, then update them in place with 0.16.0-alpha.3. In a fresh Git project, 0.16.0-alpha.3
+`init --schema-version 4` writes `registryFormat: 3` into the project manifest.
+Plain `init` creates `.planstage/core.yaml` for v5. Copying the v4 manifest
 into an unbound local project blocks updates and local writes with `INIT_REQUIRED`.
 
 ### 1. Preserve and check the old installation
@@ -416,9 +439,16 @@ Use a separate checkout. Save the original tool, configuration, manifests, instr
 
 1. Follow the [installation steps](#install-the-cli-separately) to set `PF` and change imports to `import { createPlanStage } from "planstage"`. The previous factory name `createPlanflow` remains an alias. Update executable paths to `planstage`.
 2. Existing projects keep `.planflow/`, including local schemas. New projects use `.planstage/`. If both directories exist, reconcile them manually before running the tool. Follow [catalog migration](#catalog-migration) even for a project without an installation manifest. Do not initialize over an existing configuration.
-3. For a managed installation, run `"$PF" update --dry-run --json`. Inspect the file list and conflicts. Apply with `"$PF" update --revision SHA256` using the preview revision. Keep a backup of old manifests for rollback. The preview tool may reject updated manifests.
-4. Save any local agent skill changes. The new installer writes separate `planstage-*` skills. Review `"$PF" agent install --agents codex --dry-run`, install the selected skills and retire old copies after verifying the new instructions. CI templates use the `PLANSTAGE_` variable prefix. Configure credentials through the trusted runner.
-5. Check `"$PF" doctor`, `"$PF" check --all` and the project's acceptance checks. Restore the original snapshot and tool together if anything fails. Directory format version 1 preserves its existing internal markers and backup names.
+3. Check that `.planflow/config.yaml` and `.planflow/manifest.json` belong to one supported installation. Catalog migration updates an existing manifest only. If the manifest is absent, **stop before managed updates or skill installation**. Even the skill preview returns `REGISTRY_UNAVAILABLE`. If previously managed, restore the complete matching snapshot and repeat the migration. Otherwise agree on a [supported installation](#registry-format-3) first. [Importing drafts](#local-v4-drafts-in-a-mixed-catalog) changes the project to local v4 coordination and requires a separate decision.
+4. For a managed installation, run `"$PF" update --dry-run --json`. Inspect the file list and conflicts. Apply with `"$PF" update --revision SHA256` using the preview revision. Keep a backup of old manifests for rollback. The preview tool may reject updated manifests.
+5. Save any local agent skill changes. The new installer writes separate `planstage-*` skills. Preview the selected agent in the verified installation.
+
+```sh
+"$PF" agent install --agents codex --dry-run --json
+```
+
+6. Resolve conflicts, repeat the preview and install the selected skills with `"$PF" agent install --agents codex --revision SHA256` using the skill preview revision. Retire old copies after verifying the new instructions. CI templates use the `PLANSTAGE_` variable prefix. Configure credentials through the trusted runner.
+7. Check `"$PF" doctor`, `"$PF" check --all` and the project's acceptance checks. Restore the original snapshot and tool together if anything fails. Directory format version 1 preserves its existing internal markers and backup names.
 
 ## Local evidence
 

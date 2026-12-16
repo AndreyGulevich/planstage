@@ -58,9 +58,49 @@ const approval = {
 
 `registerDecisionClients({github: {project,server,identity,deliveries}}).observe(input)` вызывает только явно переданные функции, возвращает нормализованные `actor` и `facts`. Проверку подписи, подлинности сервера, токена, состава страниц и привязки результата к проекту выполняет соответствующий клиент. Допускаются другие настроенные источники. Для прямого коммита `localGitEvidence({git,link,now})` получает доверенную ссылку с полным хешем в `id`, веткой `target` и списком файлов `paths`. Адаптер `git(...args)` работает в проверенном корне без оболочки, возвращает текст, сохраняет нулевые разделители и сообщает об ошибках. Проверяются достижимость, включение путей в изменение и равенство объектов дерева на цели. Изменённое содержимое требует повторной проверки. Пользователь Git не удостоверяет личность.
 
-`assessmentDecision` разделяет готовность `accept` и решение `complete`. Режимы `none` и `automatic` не требуют отдельного предварительного акта, `manual`, `agent`, `independent` и `external` проверяют подтверждения соответствующего источника. В `combined` обязательны все группы `acceptance.approvals`. Закрытие требует выполнения обязательных листьев, проверок и применимых условий. Для `checks`, `verification`, `release`, `deployment`, `planning` и `sync` используйте отдельные доверенные итоги с `status`. Для свидетельства с контрольной суммой передайте содержимое журнала в `facts.logs[id]`. Исключения применяются к разрешённым условиям через `acceptance.exceptions`, с действующим решением и основанием в `facts.exceptions`.
+`assessmentDecision` разделяет готовность `accept` и решение `complete`. Режимы `none` и `automatic` не требуют отдельного предварительного акта, `manual`, `agent`, `independent` и `external` проверяют подтверждения соответствующего источника. В `combined` обязательны все группы `acceptance.approvals`. Закрытие требует выполнения обязательных листьев, проверок и применимых условий. Для `checks`, `verification`, `planning` и `sync` используйте отдельные доверенные итоги с `status`. Для свидетельства с контрольной суммой передайте содержимое журнала в `facts.logs[id]`. Исключения применяются к разрешённым условиям через `acceptance.exceptions`, с действующим решением и основанием в `facts.exceptions`.
 
-`verifyClosure({plan,policy,receipt,checksum,proof,now,requireIndependent})` проверяет протокол формата 1 и его SHA-256. При независимом закрытии проверяющий вне изменяемой ветки должен воспроизвести результат и сверить изменение. Передайте действующее подтверждение `{checksum,id,authorized:true,independent:true,reproduced:true,revoked:false}` из доверенного источника. Недоступность и отзыв запрещают зависимое действие, история сохраняется. Самостоятельно пересчитанная сумма не доказывает независимость.
+### Выпуск и развёртывание
+
+Если в `policy.acceptance.require` указаны `release` и `deployment`, передайте в `facts` два полных свидетельства. Одного `{status:'READY'}` недостаточно (`UNKNOWN / PUBLICATION_INCOMPLETE`). При развёртывании обязательна среда. Версии обоих событий должны совпадать, иначе решение будет `BLOCKED / DEPLOYMENT_VERSION`.
+
+Пример для имитации двух доверенных источников. В рабочем проекте каждый источник должен подтвердить предмет, редакцию, политику, результат, время наблюдения, полноту данных, полномочия и отсутствие отзыва. Не подставляйте текущую редакцию в прежнюю запись.
+
+```js
+import { coreDecision } from 'planstage'
+
+export function publications(plan, policy) {
+  const subject = {
+    project: plan.project, plan: plan.id, generation: plan.generation,
+    revision: coreDecision.decisionRevision(plan),
+    policyDigest: coreDecision.decisionPolicyDigest(policy),
+    status: 'READY', version: '1.2.0', authorized: true, complete: true, revoked: false
+  }
+  return {
+    release: { ...subject, id: 'R', source: 'ci', observedAt: '2026-03-10T10:00:00Z',
+      input: 'build-42', output: 'package-42' },
+    deployment: { ...subject, id: 'D', source: 'external', observedAt: '2026-03-10T11:00:00Z',
+      input: 'package-42', output: 'deployment-17', environment: 'staging' }
+  }
+}
+```
+
+### Независимое подтверждение закрытия
+
+`coreDecision.verifyClosure({plan,policy,receipt,checksum,proof,now,requireIndependent})` проверяет протокол версии 1 и его SHA-256. Для независимого подтверждения проверяющий вне изменяемой ветки воспроизводит результат и сверяет изменение. Передайте в `proof` его действующее свидетельство. Для прежнего краткого протокола без `basis` достаточно `{checksum,id,authorized:true,independent:true,reproduced:true,revoked:false}`.
+
+Для текущего протокола с `basis` такая краткая форма даёт `UNKNOWN / CLOSURE_SUBJECT`. В примере `attestation` содержит эти шесть полей от проверяющего, а `reproduced` — результат его независимой проверки. Проверяющий устанавливает каждое поле, включая просмотр и весь список `files` с `path`, `before` и `after`. Копирование этих данных из проверяемого протокола или пересчёт одной суммы не доказывают независимость.
+
+```js
+export function closureProof(attestation, reproduced) {
+  const { project, plan, generation, revision, policyDigest, strategy,
+    preview, from, to, decision, files } = reproduced
+  return { ...attestation, project, plan, generation, revision, policyDigest,
+    strategy, preview, from, to, decision, files }
+}
+```
+
+Недоступность или отзыв обязательного подтверждения запрещают зависимое действие. История сохраняется.
 
 ## Проверки и область зачёта
 

@@ -1,3 +1,4 @@
+import {codeBlocks} from "../helpers/doc-examples.mjs";
 import {test,mock} from "node:test";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -35,6 +36,50 @@ function historicalProject(t) {
   return { ...project, head: save() };
 }
 
+function archiveExample(fixture,version) {
+  const {root,write,read,save,files}=fixture;
+  const incoming="guide.md",oldLink="См. [план](docs/plans/active/clients.md#test)";
+  const newLink="См. [план](archive/clients.md#test)";
+  legacyManifest(fixture,version);
+  write(incoming,oldLink);
+  const base=save();
+  const [plan]=migrateDelivery(root,{inventory:true}).plans;
+  const from=files[0],to="archive/clients.md",index="archive/README.md";
+  const pointer="docs/plans/active/README.md";
+  const before=read(pointer);
+  mkdirSync(join(root,"archive"));
+  renameSync(join(root,from),join(root,to));
+  const note="Открыта приёмка";
+  const text="<!-- planstage:archive -->\n[SDK](../sdk/plans/active/sdk.md)\n"+plan.id+" [План](clients.md) [Источник](https://git.example/demo/plans/-/tree/"+base+")\n"+note;
+  write(index,text);write(pointer,"# Active");write(incoming,newLink);
+  const head=save();
+  const archive={id:plan.id,scope:plan.scope,path:from,status:plan.status,revision:plan.revision,
+    files:[{from,to,sha256:revision(read(to))}],index,obligations:[note]};
+  const companions=[{path:index,before:null,after:meta(text)},{path:pointer,before:meta(before),after:meta("# Active")},
+    {path:incoming,before:meta(oldLink),after:meta(newLink)}];
+  const values={BASE:base,HEAD:head,PLAN:plan.revision,INDEX:revision(text),
+    PREVIOUS:revision(before),NEXT:revision("# Active"),LINK:revision(oldLink),REDIRECT:revision(newLink)};
+  const [example]=codeBlocks("docs/enterprise-transition.ru.md","json");
+  assert.ok(example,"Пример разрешения на архивирование");
+  const approval=JSON.parse(example,(_,value)=>typeof value==="string" && Object.hasOwn(values,value) ? values[value] : value);
+  assert.deepEqual(approval,{project,mr,head,base,mode:"archive",archive,companions});
+  return {approval,plan,incoming,newLink,oldLink,text,to};
+}
+
+test("Пример разрешения на архивирование проходит сверку деревьев до проверки старого пакета",t=>{
+  const fixture=historicalProject(t);
+  const {root,git}=fixture;
+  const {approval}=archiveExample(fixture);
+  git("remote","add","origin","https://git.example/demo/plans.git");
+  // Не подменяем прежний клиент. Полный сценарий с архивом выполняется ниже.
+  const check=a=>verify(root,a,[root,packages[0][1]]);
+  assert.throws(()=>check({...approval,archive:undefined}),/состав архива/);
+  const changed=structuredClone(approval);
+  changed.archive.files[0].sha256="0".repeat(64);
+  assert.throws(()=>check(changed),/clients.md/);
+  assert.throws(()=>check(approval),/архив версии/);
+});
+
 for (const [oldPackage,oldPackageDigest,version] of packages) {
   const options={skip:oldPackage ? false : "Нужен закреплённый архив "+version};
   test("Переход и обратный MR с отдельным описанием CI "+version,options,t=>{
@@ -69,27 +114,10 @@ for (const [oldPackage,oldPackageDigest,version] of packages) {
   });
   test("Архивирование одного ID сохраняет материалы и обязательства "+version,options,t=>{
     const fixture=largeProject(t);
-    const {root,write,read,save,files,git,editTree,commitTree,blob}=fixture;
-    const incoming="guide.md",oldLink="См. [план](docs/plans/active/clients.md#test)";
-    const newLink="См. [план](archive/clients.md#test)";
-    legacyManifest(fixture,version);
-    write(incoming,oldLink);
-    const base=save();
-    const [plan]=migrateDelivery(root,{inventory:true}).plans;
-    const from=files[0],to="archive/clients.md",index="archive/README.md";
-    const pointer="docs/plans/active/README.md";
-    const before=read(pointer);
-    mkdirSync(join(root,"archive"));
-    renameSync(join(root,from),join(root,to));
-    const note="Открыта приёмка";
-    const text="<!-- planstage:archive -->\n[SDK](../sdk/plans/active/sdk.md)\n"+plan.id+" [План](clients.md) [Источник](https://git.example/demo/plans/-/tree/"+base+")\n"+note;
-    write(index,text);write(pointer,"# Active");write(incoming,newLink);
-    const head=save();
-    const archive={id:plan.id,scope:plan.scope,path:from,status:plan.status,revision:plan.revision,
-      files:[{from,to,sha256:revision(read(to))}],index,obligations:[note]};
-    const companions=[{path:index,before:null,after:meta(text)},{path:pointer,before:meta(before),after:meta("# Active")},
-      {path:incoming,before:meta(oldLink),after:meta(newLink)}];
-    const approval={project,mr,head,base,mode:"archive",archive,companions};
+    const {root,write,read,save,git,editTree,commitTree,blob}=fixture;
+    const {approval,plan,incoming,newLink,oldLink,text,to}=archiveExample(fixture,version);
+    const {archive,companions,head}=approval;
+    const {index,path:from}=archive;
     const run=a=>verify(root,a,[oldPackage,oldPackageDigest]);
     assert.throws(()=>run(approval),/README.md/);
     git("remote","add","origin","https://git.example/demo/plans.git");

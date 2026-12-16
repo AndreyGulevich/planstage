@@ -22,8 +22,8 @@ Run [the standalone example](../examples/delivery/reviewed-plan.mjs) with `node 
 1. Initialize a new project with `--schema-version 4 --schema standard --provider gitlab --branch main`. Keep `git.base: origin/main`, `git.target: refs/heads/main`, `provider.type: gitlab` and `workflow.delivery: mr`. Add the block below if you need more delivery options.
 2. Fetch main, branch from origin/main and run `planstage create --schema-version 4 --name Labels --slug labels --issue DEMO-4 --base origin/main`. This saves the same direct strategy as `composition.strategy: {delivery: mr, target: main}`. Submit only the plan and its index in !10. Agree on scope, dependencies, checks and rollback before merging.
 3. Run `planstage change check` on !10 before merging and again with `--merged` afterwards. Verify the source, the approved document and its presence on main in trusted CI. Require READY. Portable schemas do not bind this MR to `next --verified`. Enabling `requirePlanApproval` or `requirePlanMerge` there leaves approval unknown.
-4. Branch ST-01 from the updated main. Merge !11 into main after review and CI. Record !11 as Merged and verify CHECK-01 against its integration SHA. Require `next --verified` to allow ST-02. Repeat for !12 from fresh main.
-5. Refresh the target SHA for both MRs and regenerate evidence for the final document. Only !11 and !12 belong in `mergeRequests`. Use [acceptance and complete](#resume-and-close) without `epicRequest`. For protected main, submit the receipt and document move in a separate administrative MR !13.
+4. Branch ST-01 from the updated main. Merge !11 into main after review and CI. Record !11 as Merged and verify CHECK-01 against its integration SHA. Require `next --verified` to allow ST-02. Branch ST-02 from fresh main and merge !12.
+5. Before the first write after !12, refresh `base` for both MRs to the current main SHA. Supply evidence for the current revision at each write and also for the resulting revision when registering delivery. After updating CHECK-02 regenerate evidence before republishing. Only !11 and !12 belong in `mergeRequests`. Use [acceptance and complete](#resume-and-close) without `epicRequest`. For protected main, submit the receipt and document move in a separate administrative MR !13.
 
 ## Enable the options
 
@@ -99,9 +99,25 @@ Both MR objects use `{ number, target, base, head, merged }`. For Search, stageM
 
 Each MR needs approval and a successful MR pipeline on the source SHA. PlanStage checks `source: merge_request_event` and `ref: refs/merge-requests/<iid>/head`, where `<iid>` is the MR number. A successful `push` pipeline on the same SHA does not qualify.
 
-For commits followed by a final MR, choose `epicMerge: mr` and pass `sha2, undefined, epicRequest`. With none, you can close on the epic. With git, update both local branches and use a complete history. Fast-forward and regular merges work. Mixed Git and GitLab checks require matching epic tips. MR stages with MR integration only need the remote branches. Keep the epic until you have a receipt. Disable automatic source branch deletion.
+For commits followed by a final MR, choose `epicMerge: mr` and pass `sha2, undefined, epicRequest`. With none, you can close on the epic. With git, update both local branches and use a complete history. Fast-forward and regular merges work. Mixed Git and GitLab checks require matching epic tips. GitLab can verify stage and final MR merges using remote branches. Recording a v4 assignment also requires a local branch. Keep the epic until you have a receipt. Disable automatic source branch deletion.
 
 ## Resume and close
+
+The assignment and publication steps below apply to plans without `ownership`. For enterprise v4 with `ownership`, follow [single-owner](migration.md#single-owner) instead. Verify the GitLab owner and stage readiness, write with the current revision and stage, and proceed to acceptance without assignments or a published basis.
+
+Before `claim` or `assign`, set STAGE_TARGET to `strategy.epic` if present (e.g. `epic/team` for Search), otherwise to `strategy.target` (e.g. `main`). Check the local branch even if `next` returned READY.
+
+```sh
+git for-each-ref --format='%(refname)%09%(objectname)%09%(symref)' "refs/heads/$STAGE_TARGET"
+```
+
+Require the exact name `refs/heads/<STAGE_TARGET>` including case, the expected commit SHA and an empty symbolic target. Only if the branch is missing and you have fetched and verified its origin tip, create it and repeat the check. Preserve any existing local work.
+
+```sh
+git branch --no-track "$STAGE_TARGET" "refs/remotes/origin/$STAGE_TARGET"
+```
+
+If a previous claim returned `UNKNOWN` (including `WRITE_UNCERTAIN`), first check `planstage operations --json` and `planstage assignments "$ID" --json` in the same worktree. Resolve the outcome before writing again. For a confirmed pending request with no assignment, fix the branch and retry with the same inputs, `--actor` and `--operation-id`.
 
 Fill in the draft and publish the approved revision with `planstage publish-basis "$ID" --revision "$REV" --json`. After claiming, use [write](coordination.md#назначение-результат-и-передача) with the latest assignment version. Move through `In progress` and `Review`, record delivery with evidence for the resulting text, release the assignment, update CHECK and republish the new revision with fresh evidence.
 
@@ -126,7 +142,7 @@ planstage claim "$ID" --stage "$ST" --revision "$REV" --file proof.json --projec
 ```
 
 After all stages are complete, refresh REV from `planstage read "$ID" checks --json`.
-Regenerate proof.json for that revision.
+Regenerate proof.json for that revision. If the plan has `ownership`, skip `publish-basis` and start with `delivery`.
 
 ```sh
 planstage publish-basis "$ID" --revision "$REV" --file proof.json --project "$PROJECT" --json

@@ -102,8 +102,23 @@ if (view.status === 'READY' && view.digest && confirmedDigest === view.digest) {
 
 - `{type:'markdown',path:'docs/rules.md',anchors:{timer:'Timeout'}}` поддерживает добавление нового раздела второго уровня в существующий документ и MODIFIED по единственному непустому разделу. В base и proposed передают текст тела без заголовка. Покрытие сценариями остаётся неизвестным. Для обязательного подтверждения поведения одного такого документа недостаточно.
 - `{type:'openspec',path:'openspec',version:'2.4.1',names:{timer:'Session timeout'}}` использует проверенную интегратором версию и карту имён. Снимки содержат полный блок с `### Requirement:`. MODIFIED сохраняет все прежние имена сценариев даже при разрешении удаления в PlanStage. Экспорт создаёт активную дельту в `changes/<id>/specs/<area>/spec.md`. MOVED даёт согласованные REMOVED и ADDED. Пользовательский текст существующей отличающейся дельты защищён от перезаписи. Архивацию запускают отдельно. После неё `reconcile` повторно читает действующее правило.
-- `{type:'external',write:true}` требует доверенного объекта `clients[идентификатор]`. Метод `read` возвращает `{current,version}`, `apply` получает `{project,actor,operationId,fingerprint,delta,expectedVersion}`, `lookup` сверяет исход операции по тому же ключу. Успешный исход имеет `status:'applied'`. При потере ответа клиент проверяет журнал и читает правило повторно. При неизвестном исходе запись не повторяется. Для поиска предоставляют `search`.
+- `{type:'external',write:true}` требует доверенного клиента с тем же ID, что у источника. Метод `read` возвращает `{current,version}`, `apply` получает `{project,actor,operationId,fingerprint,delta,expectedVersion}`, `lookup` сверяет исход операции по тому же ключу. Успешный исход имеет `status:'applied'`. При потере ответа клиент проверяет журнал и читает правило повторно. При неизвестном исходе запись не повторяется. Для поиска предоставляют `search`.
 - Настройка `write:false` оставляет доступными просмотр и сверку. Экспорт не подтверждает синхронизацию.
+
+Для источника `main` передайте один и тот же клиент через `clients.main` при прямом вызове и через `requirementClients.main` в прикладном API. При путанице в именах поиск может показать источник как недоступный.
+
+```js
+import { corePlanning, createPlanStageCore } from 'planstage'
+
+export function connectRules(root, client) {
+  const sources = { main: { type: 'external', write: true } }
+  const direct = corePlanning.createRequirements({ root, sources, clients: { main: client } })
+  const api = createPlanStageCore({ root, sources, requirementClients: { main: client } })
+  return { direct, api }
+}
+```
+
+Для проверки подключения вызовите `await direct.search({source:'main',query:'timer'})` и `await api.read({action:'explore',query:'timer'})`. Сверьте `matches` первого ответа и `rules` второго, проверьте `unavailable`.
 
 ## Межпроектные зависимости
 
@@ -113,7 +128,7 @@ if (view.status === 'READY' && view.digest && confirmedDigest === view.digest) {
 
 Инструмент `api.tools({tool:'workspace',mode:'inspect'})` получает доверенный снимок из `options.workspace({project,actor})`. Вариант `manual` использует переданные данные, `observe` и `managed` могут опросить `options.workspaceClients[id]`. Только `managed` допускает `mode:'preview'` со списком `steps`, затем `mode:'apply'` и `mode:'recover'` с тем же списком, `operationId` и `digest`. Право `updateWorkspace`, ограничения проектов и неизменность привязок проверяются перед записью. Настройки и локальные корни выбирает интегратор.
 
-Для `published` приложите к предмету в `evidence` поля `{generation,revision,published:true,verified:true,source,proof}`. На связи можно закрепить поколение или редакцию, указать цель, контракт и проверенные входы. По умолчанию новое поколение черновика не отменяет прежний опубликованный результат. Для обязательного закрытия нужен снимок `closed:true` с `closure:{plan,receipt,checksum,proof}`. Проверка использует политику владельца и обязательную независимость обеих сторон. Один флаг независимости не заменяет проверку протокола.
+Для `published` приложите к предмету в `evidence` поля `{generation,revision,published:true,verified:true,source,proof}`. На связи можно закрепить поколение или редакцию, указать цель, контракт и проверенные входы. По умолчанию новое поколение черновика не отменяет прежний опубликованный результат. Для обязательного закрытия нужен снимок `closed:true` с `closure:{plan,receipt,checksum,proof}`. Проверка использует политику владельца и обязательную независимость обеих сторон. Для протокола с `basis` передайте [полное независимое подтверждение](core-decisions.ru.md#независимое-подтверждение-закрытия) в `closure.proof`, когда оно обязательно. Одного флага независимости недостаточно.
 
 На связи `current:true` требует действующую редакцию последнего поколения. На записи `evidence` необязательный признак `current:true` указывает, какую редакцию подтверждает доверенный источник. Для одной редакции признак можно опустить. При нескольких редакциях одного поколения без однозначного указателя ответ будет `UNKNOWN / DEPENDENCY_AMBIGUOUS`. Время наблюдения, имя редакции и порядок получения записей не определяют новизну. Противоречивые указатели или разные источники и ссылки на доказательства одной выбранной редакции дают `BLOCKED / DEPENDENCY_CONFLICT`. Повтор того же свидетельства допустим.
 

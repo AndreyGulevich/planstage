@@ -19,4 +19,6 @@ Treat unknown coverage as missing data. A file hint alone cannot prove conflict.
 
 Compare schemaVersion and strategy by full plan ID with the approved revision. Flag removed plans, changed targets and weaker integration requirements. Check each delivery reference against its stage branch.
 
+Check `ownership` for each enterprise v4 plan. When present, verify the authenticated GitLab authors of the plan and stage MRs against the approved owner for each revision. Verify any transfer separately. Flag published bases or active assignments for these plans. Plans without `ownership` retain their existing assignment rules.
+
 For enterprise check target for the plan MR and stageTarget for each delivery. Require approval and dependencies before each integration. Check mandatory reviews against the exact plan revision or stage result SHA. For independent review require a trusted reviewer and the full verified list of authors. Check manual and automated acceptance separately. The selected executor ID cannot prove identity or approval. Check each plan against its policy and flag format changes or archive exceptions that lack approval.

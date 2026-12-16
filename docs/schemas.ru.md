@@ -2,6 +2,8 @@
 
 [English](schemas.md) · [Установка](../README.ru.md#сборка-и-установка) · [Способы поставки](plan-delivery.ru.md)
 
+Справочник относится к планам v2–v4. В новом проекте обычные `init` и `create` используют [Core v5](../README.ru.md#первый-план). Для v4 передайте обеим командам `--schema-version 4`.
+
 Схема задаёт разделы плана, их заголовки и обязательность. Планы v2 используют схему проекта. Для [каждого управляемого плана v3 или v4](#два-плана-в-одном-проекте) можно выбрать свою схему.
 Если нужны другие разделы, создайте локальную схему. Если меняется только способ поставки
 этапов переносимой схемы, настройте `provider`, `workflow.delivery` и при необходимости `planDelivery` в конфигурации проекта.
@@ -11,7 +13,7 @@
 | Схема | Когда подходит | Обязательные разделы |
 | --- | --- | --- |
 | [lightweight](../schemas/lightweight/schema.yaml) | Небольшая задача | `goal`, `scope`, `stages`, `checks` |
-| [standard](../schemas/standard/schema.yaml) | Обычная разработка, выбор по умолчанию при `init` | Всё из `lightweight` плюс `architecture`, `risks`, `requirements` |
+| [standard](../schemas/standard/schema.yaml) | Обычная разработка, выбор по умолчанию при `init --schema-version 4` | Всё из `lightweight` плюс `architecture`, `risks`, `requirements` |
 | [strict](../schemas/strict/schema.yaml) | Нужно связать требования с проверками | Всё из `standard` плюс `traceability`, `evidence`, `limits` |
 | [enterprise](../schemas/enterprise/schema.yaml) | GitLab и обязательное согласование плана | 24 нумерованных раздела. Для `init` нужны русский язык и GitLab |
 

@@ -5,8 +5,10 @@ import {join} from "node:path";
 import {execFileSync} from "node:child_process";
 import {planningFixture} from "../helpers/planning.mjs";
 import {ready} from "../helpers/managed.mjs";
-import {legacyProject} from "../helpers/packed.mjs";
+import {legacyProject,temp} from "../helpers/packed.mjs";
+import {codeBlocks} from "../helpers/doc-examples.mjs";
 import {createPlanStage,initProject} from "../../dist/index.js";
+import {runManaged} from "../../dist/cli/managed.js";
 
 const project="https://git.example.test/team/owner";
 const input={slug:"focus",name:"Фокус",issue:"TEST-1",composition:{strategy:{delivery:"mr",target:"next"}}};
@@ -55,8 +57,11 @@ test("single-owner creation and edits require the GitLab user, never a caller's 
   assert.equal(edited.status,"READY",JSON.stringify(edited));
   assert.match(readFileSync(path,"utf8"),/Сводка/);
   assert.equal((await api(1).managed.available({plan:created.id})).status,"BLOCKED");
-  for (const op of ["claim","handoff","assign","release","publishBasis"])
-    assert.equal((await api(42).managed[op]({plan:created.id,stage:"ST-01"})).status,"BLOCKED");
+  for (const op of ["claim","handoff","assign","release","publishBasis"]) {
+    const denied=await api(42).managed[op]({plan:created.id,stage:"ST-01",revision:edited.localRevision});
+    assert.equal(denied.status,"BLOCKED");
+    assert.deepEqual(denied.reasons,["ASSIGNMENT_NOT_APPLICABLE"]);
+  }
   git("add","-A");
   git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Plan");
   const clone=root+"-other";
@@ -64,6 +69,24 @@ test("single-owner creation and edits require the GitLab user, never a caller's 
   execFileSync("git",["remote","set-url","origin",project+".git"],{cwd:clone});
   await connect(clone);
   assert.deepEqual(createPlanStage({root:clone}).status(created.id).ownership,{mode:"single",owner:42});
+});
+
+test("single-owner из навыка plan сохраняет подтверждённого владельца GitLab",async()=>{
+  const {root,api}=await fixture();
+  const skill=join(temp,"node_modules/planstage/skills/plan/SKILL.md");
+  const command=codeBlocks(skill,"sh").find(block=>block.startsWith("planstage create "));
+  assert.ok(command,"Пример создания плана enterprise с GitLab");
+  const args=command.split(/\s+/).slice(2).filter(arg=>arg!=="--json")
+    .map(arg=>arg==="HTTPS_URL"?project:arg.replaceAll("'",""));
+  assert.ok(args.includes("--project"));
+  const provider={type:"gitlab",project:args[args.indexOf("--project")+1],currentUser:async()=>({id:42})};
+  const preview=await runManaged(root,"create",[...args,"--dry-run"],provider);
+  assert.equal(preview.status,"READY",JSON.stringify(preview));
+  assert.equal(api(42).list().length,0);
+  const created=await runManaged(root,"create",args,provider);
+  assert.equal(created.status,"READY",JSON.stringify(created));
+  assert.deepEqual(api(42).status(created.id).ownership,{mode:"single",owner:42});
+  assert.deepEqual((await api(42).managed.assignments({plan:created.id})).assignments,[]);
 });
 
 test("single-owner account change during create leaves no plan",async()=>{

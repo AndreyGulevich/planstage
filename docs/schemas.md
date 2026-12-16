@@ -2,6 +2,8 @@
 
 [Русский](schemas.ru.md) · [Installation](../README.md#первый-план) · [Delivery options](plan-delivery.md)
 
+This reference covers plan formats v2–v4. In a new project, plain `init` and `create` use [Core v5](../README.md#первый-план). For v4, pass `--schema-version 4` to both commands.
+
 A schema defines section headings and which sections a plan must contain. Plans in v2 use the project schema. [Each managed v3 or v4 plan](#two-plans-in-one-project) can select its own schema. Create a local schema to customize sections. To change only how stages ship,
 for portable profiles configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.
 
@@ -10,7 +12,7 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 | Schema | Use case | Required sections |
 | --- | --- | --- |
 | [lightweight](../schemas/lightweight/schema.yaml) | Small task | `goal`, `scope`, `stages`, `checks` |
-| [standard](../schemas/standard/schema.yaml) | Everyday development, the `init` default | All of `lightweight` plus `architecture`, `risks`, `requirements` |
+| [standard](../schemas/standard/schema.yaml) | Everyday development, the default for `init --schema-version 4` | All of `lightweight` plus `architecture`, `risks`, `requirements` |
 | [strict](../schemas/strict/schema.yaml) | Linking requirements to checks | All of `standard` plus `traceability`, `evidence`, `limits` |
 | [enterprise](../schemas/enterprise/schema.yaml) | GitLab with mandatory plan approval | 24 numbered sections. Initialization requires Russian and GitLab |
 
