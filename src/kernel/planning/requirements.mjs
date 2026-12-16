@@ -6,7 +6,8 @@ import {recover,transact} from '../store.mjs';
 import {decision,filled,hash,own,same,failure} from './common.mjs';
 import {validateDelta,planningStatus} from './preparation.mjs';
 import {rootIdentity} from './workspace.mjs';
-import {check,inspect,searchRules,scenarios} from './sources.mjs';
+import {check,inspect,searchRules} from './sources.mjs';
+import {deltaCoverage} from './coverage.mjs';
 
 function unavailable(e) {
   const code=/^[A-Z_]+$/.test(e?.message)?e.message:'SOURCE_UNAVAILABLE';
@@ -18,23 +19,10 @@ function capabilities(source,client) {
   if(!source) return null;
   const external=source.type==='external';
   return {type:source.type,version:source.version??1,
-    operations:source.type==='markdown'?['MODIFIED']:['ADDED','MODIFIED','MOVED','RENAMED','REMOVED'],
-    write:source.write!==false && (!external || (source.write===true && !!client?.apply && !!client?.lookup)),
+    operations:source.type==='markdown'?['ADDED','MODIFIED']:['ADDED','MODIFIED','MOVED','RENAMED','REMOVED'],
+    write:source.access!==false && source.access?.write!==false && source.write!==false &&
+      (!external || (source.write===true && !!client?.apply && !!client?.lookup)),
     exportOnly:source.type==='openspec',scenarios:source.type!=='markdown'};
-}
-
-function implementation(delta,type,observation,revision) {
-  if(!observation || observation.revision!==revision || type==='markdown')
-    return failure('IMPLEMENTATION_UNKNOWN','Нет применимых наблюдений.',{unknown:true});
-  if(observation.revoked) return failure('IMPLEMENTATION_REVOKED','Подтверждение отозвано.');
-  const required=delta.operation==='REMOVED'?[delta.absenceCheck]:type==='openspec'?
-    scenarios(delta.proposed):delta.proposed.scenarios.map(s=>s.id);
-  const observed=observation.scenarios??[];
-  if(required.some(id=>observed.some(s=>s.id===id && s.verified===false)))
-    return failure('IMPLEMENTATION_FAILED','Проверка сценария не прошла.');
-  const missing=required.filter(id=>!observed.some(s=>s.id===id && s.verified===true && filled(s.proof)));
-  if(missing.length) return failure('IMPLEMENTATION_UNKNOWN','Есть непроверенные сценарии.',{unknown:true,missing});
-  return decision([],{scenarios:observed});
 }
 
 /**
@@ -46,6 +34,10 @@ export function createRequirements({root,sources={},clients={},authorize,project
   function guard() { check(rootIdentity(root)===identity,'ROOT_CHANGED'); }
   const clientFor=d=>own(clients,d.source);
   const sourceFor=d=>own(sources,d.source);
+  const markdownAnchors=source=>source?.type==='markdown'?Object.values(sources)
+    .filter(s=>s?.type==='markdown'&&s.path===source.path)
+    .flatMap(s=>Object.values(s.anchors??{})):undefined;
+  const markdownRevision=source=>source?.type==='markdown'?hash([source,markdownAnchors(source)]):undefined;
 
   async function snapshot(input) {
     guard();
@@ -62,14 +54,19 @@ export function createRequirements({root,sources={},clients={},authorize,project
     }
     const source=sourceFor(delta),client=clientFor(delta);
     const capability=capabilities(source,client);
-    const state=await inspect(root,source,client,delta,{actor,operationId});
+    const state=await inspect(root,source,client,delta,{actor,operationId,anchors:markdownAnchors(source)});
     guard();
     const {current,version,patches,coverage,references}=state;
     const {base,proposed}=delta;
     const synchronized=same(current,proposed)&&!state.moving;
     const result={base,current,proposed,capability,sourceRevision:version,patches:synchronized?[]:patches,
       references:references??[],synchronized,coverage,revision:sync?.revision??hash(delta)};
-    result.implementation=implementation(delta,capability.type,own(facts.implementations,delta.id),result.revision);
+    const mapping=source.names??source.anchors;
+    if(mapping) result.mapping={[delta.rule]:own(mapping,delta.rule)};
+    result.implementation=deltaCoverage(delta,plan,{policy,type:capability.type,implementation:own(facts.implementations,delta.id),
+      checks:facts.checks,now:new Date().toISOString()});
+    if(synchronized && delta.operation==='REMOVED' && result.implementation.status!=='READY')
+      return {...result,...result.implementation,synchronized:false};
     if(!synchronized && !same(current,base)) return {...failure('RULE_CONFLICT','Правило изменилось после подготовки.'),...result};
     return decision([],result);
   }
@@ -82,47 +79,13 @@ export function createRequirements({root,sources={},clients={},authorize,project
     } catch(e) { return unavailable(e); }
   }
 
-  async function perform(input,view,request) {
-    const {delta,actor,operationId}=input;
-    const client=clientFor(delta);
-    try {
-      guard();
-      if(view.capability.type==='external') {
-        const response=await client.apply({project:request.project,actor,operationId,delta,
-          expectedVersion:view.sourceRevision,fingerprint:hash(request)});
-        if(['conflict','denied','BLOCKED'].includes(response?.status)) return failure('SOURCE_CONFLICT','Источник отклонил изменение.');
-      } else {
-        const checkFiles=()=>{
-          guard();
-          for(const {path,before,after} of view.patches) {
-            const current=read(root,path);
-            check(current===before||current===after,'MANUAL_CONFLICT');
-          }
-        };
-        checkFiles();
-        for(const {path,before,after} of view.patches) {
-          if(before===after) continue;
-          mkdirSync(dirname(safe(root,path)),{recursive:true});
-          replace(root,path,before,after,checkFiles);
-        }
-        checkFiles();
-        check(view.patches.every(p=>read(root,p.path)===p.after),'OUTCOME_UNKNOWN');
-        if(view.capability.exportOnly) return decision([],{synchronized:false,exported:true});
-      }
-      const result=await reconcile(input);
-      if(!result.synchronized) return failure('OUTCOME_UNKNOWN','Нужна повторная сверка.',{unknown:true});
-      return decision([],{synchronized:true,sourceRevision:result.sourceRevision});
-    } catch {
-      return failure('OUTCOME_UNKNOWN','Ответ не получен. Нужна повторная сверка.',{unknown:true});
-    }
-  }
-
   async function execute(raw,preview) {
     const input=structuredClone(raw);
     const {delta,actor,operationId,plan,digest}=input;
     try {
       guard();
       const source=sourceFor(delta),client=clientFor(delta);
+      const markdown=markdownRevision(source);
       const request={project:project??plan?.project??identity,actor,operationId,action:'requirements',
         identity,source,delta,plan:plan?{id:plan.id,generation:plan.generation}:null,digest};
       if(preview && (!actor||!operationId)) return await snapshot(input);
@@ -137,32 +100,52 @@ export function createRequirements({root,sources={},clients={},authorize,project
         const {status,reasons,version,...result}=view;
         if(!preview && !view.synchronized) {
           check(view.capability.write,'SOURCE_READ_ONLY');
+          if(delta.operation==='REMOVED' && view.implementation.status!=='READY') return view.implementation;
           if(plan) {
             const state=planningStatus(input);
             check(state.status==='READY' && state.sync.find(s=>s.id===delta.id)?.state==='due','SYNC_PENDING');
           }
         }
-        return {result,snapshot:{identity,policy:input.policy,plan},
-          effect:view.synchronized?undefined:()=>perform(input,view,request)};
+        return {result,snapshot:{identity,policy:input.policy,plan,markdown},
+          effect:view.synchronized?undefined:async()=>{
+            if(await authorize?.(structuredClone(input))!==true) return failure('WRITE_DENIED','Нет права изменить правило.');
+            if(markdown) {
+              guard();
+              if(markdownRevision(sourceFor(delta))!==markdown ||
+                  view.patches.some(p=>read(root,p.path)!==p.before))
+                return failure('STALE_PREVIEW','Изменились документ или карта якорей.');
+            }
+            return applyStep({root,client,guard,reconcile},input,view,request);
+          }};
       };
-      let result=await transact(root,request,prepare,preview);
+      // В журнале остаётся прежний текст правила. Перед его выдачей сам
+      // источник должен подтвердить доступ, даже если локальная запись разрешена.
+      const readAccess=source?.type==='external'?async()=>{
+        await inspect(root,source,client,delta,{actor,operationId});
+        guard();
+        return decision();
+      }:undefined;
+      let result=await transact(root,request,prepare,preview,readAccess);
       // transact проверил совпадение исходного запроса. Для незавершённого
       // эффекта разрешена только проверка, без повторного вызова apply.
       if(!preview && result.reasons?.[0]?.code==='RECOVERY_REQUIRED') {
         const recovery={project:request.project,actor,operationId,original:request};
-        const pending=await recover(root,recovery);
-        if(!pending.digest || pending.phase!=='external') return result;
+        const pending=await recover(root,recovery,undefined,readAccess);
+        if(pending.status!=='READY') return pending;
+        // После подтверждения эффекта доступ мог исчезнуть на последней
+        // проверке. Для pending журналу достаточно завершить фиксацию.
+        if(!pending.digest || !['external','pending'].includes(pending.phase)) return result;
         result=await recover(root,{...recovery,digest:pending.digest},async()=>{
           if(source?.type==='external') {
             const outcome=await client?.lookup?.({project:request.project,actor,operationId,fingerprint:hash(request)});
-            if(outcome?.status!=='applied') return failure('OUTCOME_UNKNOWN','Нет подтверждения записи.',{unknown:true});
+            if(!confirmed(outcome,operationId,hash(request))) return failure('OUTCOME_UNKNOWN','Нет подтверждения записи.',{unknown:true});
           }
           const view=await snapshot(input);
-          if(view.synchronized) return decision([],{synchronized:true,sourceRevision:view.sourceRevision});
+          if(view.status==='READY'&&view.synchronized) return decision([],{synchronized:true,sourceRevision:view.sourceRevision});
           if(view.capability?.exportOnly && view.patches.length && view.patches.every(p=>p.before===p.after))
             return decision([],{synchronized:false,exported:true});
           return failure('OUTCOME_UNKNOWN','Нужна сверка результата.',{unknown:true});
-        });
+        },readAccess);
       }
       return result.outcome?{...result,synchronized:result.outcome.synchronized}:result;
     } catch(e) { return unavailable(e); }
@@ -190,4 +173,44 @@ export function createRequirements({root,sources={},clients={},authorize,project
 
   return {search,preview:input=>execute(input,true),apply:input=>execute(input,false),reconcile,
     read:readRule,resolve:readRule,capabilities:id=>capabilities(own(sources,id),own(clients,id))};
+}
+
+export function confirmed(response,operationId,fingerprint) {
+  return response?.status==='applied' && (response.operationId==null||response.operationId===operationId) &&
+    (response.fingerprint==null||response.fingerprint===fingerprint);
+}
+
+export async function applyStep({root,client,guard,reconcile},input,view,request) {
+  const {delta,actor,operationId}=input;
+  try {
+    guard();
+    if(view.capability.type==='external') {
+      const response=await client.apply({project:request.project,actor,operationId,delta,
+        expectedVersion:view.sourceRevision,fingerprint:hash(request)});
+      if(['conflict','denied','BLOCKED'].includes(response?.status)) return failure('SOURCE_CONFLICT','Источник отклонил изменение.');
+      if(!confirmed(response,operationId,hash(request))) return failure('OUTCOME_UNKNOWN','Нет подтверждения записи.',{unknown:true});
+    } else {
+      const checkFiles=()=>{
+        guard();
+        for(const {path,before,after} of view.patches) {
+          const current=read(root,path);
+          check(current===before||current===after,'MANUAL_CONFLICT');
+        }
+      };
+      checkFiles();
+      for(const {path,before,after} of view.patches) {
+        if(before===after) continue;
+        mkdirSync(dirname(safe(root,path)),{recursive:true});
+        replace(root,path,before,after,checkFiles);
+      }
+      checkFiles();
+      check(view.patches.every(p=>read(root,p.path)===p.after),'OUTCOME_UNKNOWN');
+      if(view.capability.exportOnly) return decision([],{synchronized:false,exported:true});
+    }
+    const result=await reconcile(input);
+    if(result.status!=='READY'||!result.synchronized) return failure('OUTCOME_UNKNOWN','Нужна повторная сверка.',{unknown:true});
+    return decision([],{synchronized:true,sourceRevision:result.sourceRevision});
+  } catch {
+    return failure('OUTCOME_UNKNOWN','Ответ не получен. Нужна повторная сверка.',{unknown:true});
+  }
 }

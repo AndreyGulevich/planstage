@@ -1,8 +1,9 @@
+import { digest, failure } from '../hash.mjs'
 import { current, fresh, own, outcome, text, validTime, hash } from './common.mjs'
 
 const modes = ['none', 'single-owner', 'self', 'planned', 'coordinator']
 const external = ['gitlab', 'github', 'external']
-const controlled = ['implement', 'resume', 'claim', 'write', 'deliver', 'complete', 'transfer']
+const controlled = ['implement', 'resume', 'claim', 'write', 'deliver', 'complete', 'transfer', 'sync', 'link']
 
 function identify(c, identity, { actor, plan, now }, out) {
   if (!actor || !text(actor.id)) {
@@ -25,7 +26,49 @@ function identify(c, identity, { actor, plan, now }, out) {
   return true
 }
 
-function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out) {
+// Символ доступен только на внутреннем пути расчёта эффекта. Поля запроса
+// и наблюдения не дают права отложить проверку до сборки манифеста.
+export const pendingOwner = Symbol('pendingOwner')
+
+export function prepareOwner(ctx, action) {
+  const { actor, plan, policy, unit, facts } = ctx
+  const c = resolveCoordination(policy)
+  if (c.mode !== 'single-owner' || !external.includes(c.identity) || !controlled.includes(action) ||
+      (action === 'write' && plan.status === 'draft' && unit == null) ||
+      actor.kind === 'human' || actor.kind === 'agent' || actor.id !== facts.owner?.id) return
+  const { ownerConfirmation, operationId, preview, ...independent } = facts
+  ctx.facts = independent
+  ctx[pendingOwner] = digest(facts.owner)
+  return { proof: ownerConfirmation, id: facts.owner.id }
+}
+
+// digest — итоговый SHA-256 просмотра, включая аргументы, снимок,
+// изменения файлов, внешние эффекты, реальный корень и срок просмотра.
+export function ownerChallenge({ operationId, digest: preview }) {
+  if (!text(operationId) || !hash(preview)) throw Error('OWNER_CONFIRMATION')
+  return Object.freeze({ operationId, preview })
+}
+
+export function ownerProof(proof, challenge, id, used = false) {
+  const fail = status => failure('OWNER_CONFIRMATION', status, 'Нужно одноразовое подтверждение владельца для этого просмотра')
+  if (proof === null || proof?.revoked || proof?.stale || proof?.replaced || proof?.authorized === false ||
+      proof?.expiresAt != null && !fresh(proof, new Date().toISOString())) return fail('BLOCKED')
+  if (!proof || proof.unavailable || !validTime(proof.expiresAt) || proof.revoked !== false ||
+      proof.authorized !== true) return fail('UNKNOWN')
+  if (proof.id !== id || proof.operationId !== challenge.operationId ||
+      proof.preview !== challenge.preview || proof.used !== used) return fail('BLOCKED')
+  return { version: 1, status: 'READY', reasons: [] }
+}
+
+// Разрешение уже погашено. Срок и известный отзыв по-прежнему
+// ограничивают незавершённые эффекты исходной операции.
+export function consumedOwner(consent, proof, id) {
+  if (!consent || consent.id !== id || !fresh(consent, new Date().toISOString())) return failure('OWNER_CONFIRMATION')
+  return proof === undefined ? { status: 'READY' } : ownerProof(proof, consent, id, proof?.used === true)
+}
+
+function ownerAccess(input, c, identity, out) {
+  const { plan, now, action, actor, unit, facts } = input
   const owner = facts.owner
   if (!current(owner, now, out, 'OWNER_REQUIRED')) return
   if (!text(owner.id)) out.unknown('OWNER_REQUIRED', 'Неизвестен владелец принятой редакции')
@@ -37,15 +80,13 @@ function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out
   if (external.includes(identity)) {
     out.need(owner.source && owner.server && owner.project ? owner.source === identity && owner.server === c.server && owner.project === plan.project : undefined,
       'OWNER_SCOPE', 'Не подтверждены проект и источник владельца')
-  } else if (owner.workspace != null && owner.workspace !== actor.workspace) out.block('OWNER_WORKSPACE', 'Требуется новая локальная привязка')
+  } else if (owner.bindingChanged || owner.workspace != null && owner.workspace !== actor.workspace) out.block('OWNER_WORKSPACE', 'Требуется новая локальная привязка')
   const same = actor.id === owner.id && (!actor.principal || actor.principal === owner.id)
   if (same && actor.kind !== 'agent') {
     if ((external.includes(identity) || c.humanOnly) && actor.kind !== 'human') {
-      const proof = facts.ownerConfirmation
-      if (!current(proof, now, out, 'OWNER_CONFIRMATION')) return
-      out.need(proof.authorized === true && proof.id === owner.id && proof.operationId === facts.operationId &&
-        text(proof.operationId) && hash(proof.preview) && proof.preview === facts.preview && proof.used === false,
-      'OWNER_CONFIRMATION', 'Нужно одноразовое подтверждение владельца для этого просмотра')
+      if (input[pendingOwner] !== digest(owner)) {
+        out.unknown('OWNER_CONFIRMATION', 'Нужно одноразовое подтверждение владельца для этого просмотра')
+      }
     }
     return
   }
@@ -64,14 +105,21 @@ function ownerAccess({ plan, now, action, actor, unit, facts }, c, identity, out
   if (!granted) out.block('DELEGATION_DENIED', 'Нет действующей делегации на этот предмет и действие')
 }
 
-export function authority(input, out) {
-  const { policy, action, plan, actor, facts, unit } = input
+export function resolveCoordination(policy) {
   const c = policy.coordination ?? {}
   const mode = c.mode === 'custom' ? c.assignment : c.mode ?? 'none'
   const assigned = ['self', 'planned', 'coordinator'].includes(mode)
   const identity = c.identity ?? (mode === 'none' ? 'none' : 'local')
   const registry = c.registry ?? 'none'
   const exclusivity = c.exclusivity ?? (assigned ? 'task' : 'none')
+  return { ...c, mode, assignment: mode, identity, registry, exclusivity, assigned,
+    delegation: c.delegation ?? 'none', claimRequired: assigned || !['none', 'advisory'].includes(exclusivity) }
+}
+
+export function authority(input, out) {
+  const { policy, action, plan, actor, facts, unit } = input
+  const c = resolveCoordination(policy)
+  const { mode, assigned, registry, identity, exclusivity } = c
   if (!modes.includes(mode) || !['none', 'local', ...external].includes(identity) ||
       !['none', 'agents', 'team', 'explicit'].includes(c.delegation ?? 'none') ||
       !['none', 'local', 'shared', 'external'].includes(registry) ||
@@ -94,11 +142,11 @@ export function authority(input, out) {
   const draftWrite = action === 'write' && plan.status === 'draft' && unit == null
   if (confirmed && mode === 'single-owner' && controlled.includes(action) && !draftWrite) ownerAccess(input, c, identity, out)
   if (action === 'assign' && mode !== 'coordinator') out.block('COORDINATOR_REQUIRED', 'Назначает только координатор')
-  return { ...c, mode, identity, registry, exclusivity, claimRequired: assigned || !['none', 'advisory'].includes(exclusivity) }
+  return c
 }
 
-export function transferOwnership({ plan, policy = {}, facts = {}, actor, successor, reason, now }) {
-  const input = { plan, policy, facts, actor, action: 'transfer', now }
+export function transferOwnership({ plan, policy = {}, facts = {}, actor, successor, reason, now, ...internal }) {
+  const input = { plan, policy, facts, actor, action: 'transfer', now, [pendingOwner]: internal[pendingOwner] }
   const out = outcome(input)
   const c = authority(input, out)
   const { owner, transfer } = facts
@@ -112,7 +160,7 @@ export function transferOwnership({ plan, policy = {}, facts = {}, actor, succes
   if (current(transfer, now, out, 'TRANSFER_REQUIRED')) {
     out.need(transfer.authorized, 'TRANSFER_AUTHORITY', 'Не подтверждены полномочия на передачу')
     if (transfer.from !== owner?.id || transfer.to !== successor?.id || transfer.decision !== 'approved' ||
-        transfer.revision !== out.revision || transfer.ownershipGeneration !== generation || transfer.policyDigest !== out.policyDigest) {
+        transfer.revision !== out.revision || transfer.ownershipGeneration !== generation || !out.matchesPolicy(transfer.policyDigest)) {
       out.block('TRANSFER_MISMATCH', 'Не подтверждена передача текущего владения')
     }
     if (c.transfer?.requireMerge || c.transfer?.enterprise) {

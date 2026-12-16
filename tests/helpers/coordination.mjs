@@ -54,5 +54,5 @@ export async function coordination({registry, external = false, ...options} = {}
   const store = adapter ?? localRegistry(root,"repo");
   const api = createPlanStage({root, registry:adapter, ...options});
   return {...f, root, registry:store, api, m:api.managed,
-    create:["create", "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"]};
+    create:["create", "--schema-version", "4", "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"]};
 }

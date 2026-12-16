@@ -140,3 +140,6 @@ dialog .actions { position: sticky; bottom: -22px; background: white; padding: 1
   input, select, textarea { font-size: 16px }
   dialog .actions { bottom: -15px }
 }
+.edge { border-left: 3px solid var(--violet); padding: 10px 12px; background: var(--paper); display: grid; gap: 8px }
+.predecessor { color: var(--violet); border-color: #b7acf8 }
+h3[tabindex="-1"]:focus { outline: 3px solid var(--violet); outline-offset: 3px; scroll-margin: 20px }

@@ -209,9 +209,10 @@ test("Обязательные подтверждения видны до зап
 });
 
 test("Прямой create возвращает поле стратегии v4 и подсказку вместо неопределённой записи", async () => {
-  const { m, api, run, create } = setup();
+  const { m, api, run } = setup();
   await connect(m);
   const data = { name:"Clock", slug:"clock", issue:"TEST-1" };
+  const create = ["create", "--schema-version", "4", "--name", data.name, "--slug", data.slug, "--issue", data.issue];
   for (const result of [await api.create({...data,delivery:"commit"}), run([...create,"--delivery","commit"],1)]) {
     assert.equal(result.status,"BLOCKED");
     assert.deepEqual(result.reasons,["INVALID_FIELD"]);

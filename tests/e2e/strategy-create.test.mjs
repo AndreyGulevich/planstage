@@ -50,7 +50,7 @@ test("Enterprise требует явную стратегию, сохраняе�
   assert.deepEqual(api.planDelivery,{allowed:["direct-mr"],epicMerge:[]});
   for(const patch of [{delivery:undefined},{target:undefined},{base:"main"},{delivery:"commit"},{epic:"feat",epicMerge:"mr"}])
     assert.throws(()=>api.create({...direct,...patch}));
-  run(create.slice(0,7),2);
+  run(create.slice(0,-4),2);
   assert.deepEqual(api.list(),[]);
   const path=join(root,".planstage/config.yaml");
   const before=readFileSync(path,"utf8");

@@ -4,7 +4,7 @@ import { linkSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const usage = "npm run release -- [--publish]";
+const usage = "npm run release -- [--publish [--tag TAG]]";
 
 function npm(...args) {
   const result = spawnSync(process.execPath, [process.env.npm_execpath, ...args], {
@@ -26,8 +26,12 @@ function release(args) {
     console.log(usage);
     return;
   }
-  const publish = args.length === 1 && args[0] === "--publish";
-  if (args.length && !publish) throw new Error(usage);
+  const publish = args[0] === "--publish";
+  const tag = args[2];
+  if (args.length && (!publish || (args.length !== 1 &&
+      !(args.length === 3 && args[1] === "--tag" && tag && !tag.startsWith("-"))))) {
+    throw new Error(usage);
+  }
   if (!process.env.npm_execpath) throw new Error(`Запустите ${usage}`);
 
   const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -59,7 +63,8 @@ function release(args) {
     console.log(`SHA-256 ${digest}  ${filename}`);
 
     if (publish) {
-      npm("publish", packed, "--ignore-scripts", "--registry=https://registry.npmjs.org/");
+      const distTag = tag ?? (version.includes("-") ? "next" : "latest");
+      npm("publish", packed, "--ignore-scripts", "--registry=https://registry.npmjs.org/", `--tag=${distTag}`);
     }
   } finally {
     rmSync(destination, { recursive: true, force: true });

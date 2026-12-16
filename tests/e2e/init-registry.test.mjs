@@ -9,7 +9,7 @@ import { gitIdentity, readBinding } from "../../dist/storage/git-registry.js";
 import { MemoryRegistry } from "../helpers/registry.mjs";
 import { emptyProject } from "../helpers/packed.mjs";
 
-const init = ["init","--non-interactive"];
+const init = ["init","--schema-version","4","--non-interactive"];
 const input = {name:"Clock",slug:"clock",issue:"TEST-1"};
 const config = ".planstage/config.yaml";
 const ready = ({registry}) => {
@@ -21,7 +21,7 @@ const commit = git => {
   git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Setup");
 };
 
-test("init без флагов подключает реестр один раз и create создаёт v4",async()=>{
+test("Явный выбор v4 подключает реестр один раз и создаёт план v4",async()=>{
   const {cwd,git,run}=emptyProject();
   const before = readdirSync(join(cwd,".git"));
   const preview=run([...init,"--dry-run"]);
@@ -36,7 +36,7 @@ test("init без флагов подключает реестр один раз
   updateProject(cwd);
   assert.equal(JSON.parse(readFileSync(join(cwd,".planstage/manifest.json"))).registryFormat,3);
   assert.equal((await localRegistry(cwd,project).read(project)).version,1);
-  const created=run(["create","--name","Clock","--slug","clock","--issue","TEST-1"]);
+  const created=run(["create","--schema-version","4","--name","Clock","--slug","clock","--issue","TEST-1"]);
   assert.equal(createPlanStage({root:cwd}).locate(created.id).schemaVersion,4);
   commit(git);
   const other=cwd+"-peer";

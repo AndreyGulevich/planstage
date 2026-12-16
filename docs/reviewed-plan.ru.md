@@ -19,8 +19,8 @@
 
 ```sh
 git fetch origin main
-planstage init --non-interactive --schema standard --provider gitlab --branch main --agents none --dry-run
-planstage init --non-interactive --schema standard --provider gitlab --branch main --agents none
+planstage init --schema-version 4 --non-interactive --schema standard --provider gitlab --branch main --agents none --dry-run
+planstage init --schema-version 4 --non-interactive --schema standard --provider gitlab --branch main --agents none
 ```
 
 Сохраните настройку в main до работы над планом. Для обычной команды подойдёт `standard`. Выберите `strict`, если обязательны трассировка требований, подтверждения и лимиты. В `lightweight` достаточно цели, границ, этапов и проверок. Во всех трёх схемах нужный фрагмент `.planstage/config.yaml` одинаков.
@@ -37,7 +37,7 @@ workflow:
   requireFinalAcceptance: true
 ```
 
-В переносимых схемах PlanStage 0.16.0-alpha.1 обычный `create` запишет в заголовок `schemaVersion: 4` и `strategy: { delivery: mr, target: main }`. Можно указать `--composition '{"strategy":{"delivery":"mr","target":"main"}}'` явно. Флаг `--base` выбирает исходную ссылку независимо от способа поставки.
+В переносимых схемах PlanStage 0.16.0-alpha.2 вызов `create --schema-version 4` запишет в заголовок `schemaVersion: 4` и `strategy: { delivery: mr, target: main }`. Можно указать `--composition '{"strategy":{"delivery":"mr","target":"main"}}'` явно. Флаг `--base` выбирает исходную ссылку независимо от способа поставки.
 
 **Четыре процесса в одном проекте.** Оставьте GitLab и MR базовым вариантом и добавьте [блок planDelivery](plan-delivery.ru.md#включите-выбор-в-проекте) для трёх дополнительных вариантов. Сохранённая стратегия каждого плана должна соответствовать правилам проекта и доверенным ограничениям. Для старого каталога сначала выполните [перенос](migration.md#catalog-migration).
 
@@ -46,7 +46,7 @@ workflow:
 ```sh
 git fetch origin main
 git switch -c plan/labels origin/main
-planstage create --name Подписи --slug labels --issue DEMO-4 --base origin/main --json
+planstage create --schema-version 4 --name Подписи --slug labels --issue DEMO-4 --base origin/main --json
 ```
 
 Сохраните из ответа `id` как `ID` и `path` как `PLAN_PATH`. Заполните разделы Markdown. Оба этапа начните с `Pending` и пустой поставкой. У ST-02 укажите зависимость от ST-01. Пример строк таблицы этапов выглядит так.

@@ -1,6 +1,15 @@
-import { digest, sha256 } from '../hash.mjs'
-import { current, descendants, done, fresh, hash, outcome, own, text } from './common.mjs'
-import { quorum } from './review.mjs'
+import { deltaRevision } from '../planning/preparation.mjs'
+import { reservation } from './reservation.mjs'
+import { resolveCoordination } from './authority.mjs'
+import { resultRevision } from './result.mjs'
+import { validBasis } from './basis.mjs'
+import { evidenceStatus } from './clients.mjs'
+import { digest } from '../hash.mjs'
+import { decisionPolicyDigest, acceptanceScope, sameScope, current, descendants, fresh, hash, outcome, own, publicEvidence, text } from './common.mjs'
+import { verifyImplementation } from '../checks.mjs'
+import { acceptanceContext, checkObligations, resultObligations } from './obligations.mjs'
+import { deliveryDecision } from './delivery.mjs'
+import { checkReviews, quorum } from './review.mjs'
 
 const modes = ['none', 'automatic', 'manual', 'independent', 'combined', 'agent', 'external']
 const controls = ['checks', 'verification', 'release', 'deployment', 'planning', 'sync']
@@ -9,55 +18,76 @@ function exception(input, out, condition) {
   const { facts, policy, unit, now } = input
   const allowed = own(policy.acceptance?.exceptions, condition)
   if (!Array.isArray(allowed) || !Array.isArray(facts.exceptions)) return false
-  const valid = facts.exceptions.find(e => e.condition === condition && e.subject === (unit ?? 'plan') &&
+  const scope = input.acceptanceScope ?? acceptanceScope(input.plan, unit ?? 'plan')
+  const valid = facts.exceptions.find(e => e.condition === condition &&
+    sameScope(acceptanceScope(input.plan, e.scope ?? e.subject), scope) &&
     allowed.includes(e.kind) && text(e.id) && text(e.reason) && e.authorized === true && !e.revoked &&
-    e.revision === out.revision && e.policyDigest === out.policyDigest && e.decision === 'approved' &&
+    e.revision === out.revision && out.matchesPolicy(e.policyDigest) && e.decision === 'approved' &&
     (e.expiresAt == null || fresh(e, now)) && (!['transfer', 'defer'].includes(e.kind) || text(e.followUp)) &&
     (!['transfer', 'exclude'].includes(e.kind) || e.revised === true))
+  if (valid) out.used.exceptions.push(valid)
   if (valid) out.warn('EXCEPTION', 'Разрешено исключение для условия', condition)
   return Boolean(valid)
 }
 
 function requirements(input, out, approval) {
-  const { plan, unit, facts, now } = input
-  const items = descendants(plan, unit)
-  const applies = check => !unit || !check.unit || items.some(u => u.id === check.unit)
-  if (!done(plan, unit)) out.block('IMPLEMENTATION_PENDING', 'Не завершены обязательные результаты')
+  const { plan, unit, facts } = input
+  const { acceptanceSubject: subject, relevant } = input
+  const items = relevant ? plan.units.filter(u => relevant.has(u.id)) : descendants(plan, unit)
+  if (subject?.kind === 'requirement') {
+    const row = input.planning?.sync?.find(row => row.id === subject.id)
+    const proof = row?.implementation
+    const revision = deltaRevision(plan.requirements.find(d => d.id === subject.id), plan, input.policy)
+    if (!proof || row.revision !== revision || proof.status === 'READY' && proof.revision !== revision)
+      out.unknown('IMPLEMENTATION_UNKNOWN', 'Нет подтверждения сценариев требования', subject.id)
+    else if (proof.status !== 'READY') out.merge({ reasons: proof.reasons.map(r => ({
+      ...r, status: r.unknown ? 'UNKNOWN' : r.status ?? proof.status
+    })) })
+  }
+  const obligations = resultObligations(input)
+  out.merge(obligations)
+  if (!obligations.results.length || obligations.results.some(r => !r.implemented)) out.block('IMPLEMENTATION_PENDING', 'Не завершены обязательные результаты')
   if (items.some(u => u.blocked)) out.block('UNIT_BLOCKED', 'Этап приостановлен')
   if (facts.pendingOperations?.length) out.block('PENDING_OPERATION', 'Есть незавершённые операции')
   const required = new Set(approval.require ?? [])
-  if (plan.checks?.some(check => applies(check) && check.required !== false)) required.add('checks')
+  const partial = relevant?.has(facts.partialChecks?.unit) ? facts.partialChecks : undefined
+  const coverage = partial?.coverage ?? facts.checks
+  const checks = checkObligations({ policy: input.policy, plan, unit, relevant, acceptanceSubject: subject,
+    // Фокус определяет доказательства запуска. Обязательства берём для всего предмета.
+    selection: facts.checkSelection, coverage, analysis: facts.analysis })
+  const deferred = checks.status === 'BLOCKED' && coverage?.status === 'BLOCKED' &&
+    !coverage.revoked && !coverage.unavailable && !coverage.stale && coverage.authorized !== false &&
+    (!coverage.source || coverage.authorized === true && coverage.complete === true) &&
+    checks.reasons.length && checks.reasons.every(r => r.status === 'BLOCKED' && r.code === 'CHECK_FAILED' &&
+      checks.required.includes(r.target) && exception(input, out, r.target))
+  if (checks.status !== 'READY' && !deferred) out.merge(checks)
+  if (checks.required.length) required.add('checks')
+  if (input.policy.checks?.verifyImplementation) {
+    const verification = verifyImplementation(facts.verification?.findings ?? [])
+    if (verification.status !== 'READY') out.merge({ reasons: verification.reasons.map(r => ({ ...r, status: verification.status })) })
+    required.add('verification')
+  }
   for (const condition of required) {
     if (['implementation', 'review', 'delivery'].includes(condition)) continue
     if (!controls.includes(condition)) {
       out.block('CONDITION_INVALID', 'Неизвестное условие приёмки', condition)
       continue
     }
-    const observation = own(facts, condition)
-    if (observation?.status !== 'READY' && exception(input, out, condition)) continue
-    if (current(observation, now, out, 'CONDITION_REQUIRED', condition)) {
-      if (observation.source != null) {
-        if (!['manual', 'git', 'gitlab', 'github', 'ci', 'test', 'artifact', 'agent', 'external'].includes(observation.source) ||
-            observation.project !== plan.project || observation.plan !== plan.id ||
-            observation.revision !== out.revision || observation.policyDigest !== out.policyDigest) {
-          out.block('EVIDENCE_MISMATCH', 'Свидетельство получено для другого предмета или политики', condition)
-        }
-        out.need(observation.authorized, 'EVIDENCE_AUTHORITY', 'Не подтверждены полномочия источника', condition)
-        if (observation.revoked == null || observation.complete !== true || !text(observation.id) ||
-            !text(observation.input) || !text(observation.output) || !text(observation.observedAt)) {
-          out.unknown('EVIDENCE_INCOMPLETE', 'Свидетельство неполно', condition)
-        }
-        if (observation.source === 'agent') out.need(observation.reportVerified, 'AGENT_REPORT', 'Нет проверенного отчёта агента', condition)
-      }
-      if (observation.checksum != null) {
-        const log = own(facts.logs, observation.id)
-        out.need(typeof log === 'string' ? sha256(log) === observation.checksum : undefined,
-          'EVIDENCE_CHECKSUM', 'Содержимое журнала не подтверждено', condition)
-      }
-      out.need(['READY', 'BLOCKED'].includes(observation.status) ? observation.status === 'READY' : undefined,
-        'CONDITION_REQUIRED', 'Не выполнено условие приёмки', condition)
-    }
+    const observation = condition === 'checks' ? coverage : own(facts, condition)
+    const result = evidenceStatus(input, condition, observation)
+    // Исключение допустимо для известного отрицательного результата.
+    // Оно не отменяет проверку самого свидетельства.
+    if (observation?.status === 'BLOCKED' && result.reasons.every(r => r.code === 'CONDITION_REQUIRED') &&
+        (condition === 'checks' ? deferred : exception(input, out, condition))) continue
+    out.merge(result)
   }
+}
+
+/** @param {{mode?:string,approvals?:object[]}} [rule] */
+export function acceptanceRules({ mode, approvals } = {}) {
+  const sources = { manual: ['user'], independent: ['user', 'gitlab', 'github', 'external'], agent: ['agent'], external: ['external', 'gitlab', 'github'] }
+  if (mode === 'combined') return approvals ?? []
+  return sources[mode] ? [{ sources: sources[mode], independent: mode === 'independent' }] : []
 }
 
 export function assessment(input, out) {
@@ -77,10 +107,63 @@ export function assessment(input, out) {
     'INDEPENDENCE', 'Не доказана независимость принимающего')
     return
   }
-  const sources = { manual: ['user'], independent: ['user', 'gitlab', 'github', 'external'], agent: ['agent'], external: ['external', 'gitlab', 'github'] }
-  const groups = mode === 'combined' ? acceptance.approvals : [{ sources: sources[mode], independent: mode === 'independent' }]
+  const groups = acceptanceRules(acceptance)
   if (!Array.isArray(groups) || !groups.length) return out.block('ACCEPTANCE_POLICY', 'Не заданы группы приёмки')
-  for (const rule of groups) quorum(input, out, { subject: unit ?? 'plan', ...rule, acceptance: true }, approvals)
+  const subject = input.acceptanceScope ?? acceptanceScope(input.plan, unit ?? 'plan')
+  for (const rule of groups) {
+    if (rule.subject && !sameScope(acceptanceScope(input.plan, rule.subject), subject)) {
+      out.block('ACCEPTANCE_SUBJECT', 'Группа голосует по другому предмету')
+      continue
+    }
+    quorum(input, out, { ...rule, subject, acceptance: true }, approvals)
+  }
+}
+
+// Фиксация автоматического решения хранится в частном состоянии вместе
+// с исходом операции. Запись истории в Markdown не даёт разрешения на sync.
+export function automaticAcceptance(ctx, scope, revision) {
+  return { scope, generation: ctx.plan.generation, revision, policyDigest: decisionPolicyDigest(ctx.policy),
+    result: resultRevision(ctx, scope) }
+}
+
+export function acceptanceOutcome(ctx, subject) {
+  let input
+  try {
+    const scope = acceptanceScope(ctx.plan, subject)
+    if (!scope) throw Error('INVALID_SUBJECT')
+    input = acceptanceContext({ ...ctx, action: 'complete' }, { subject: scope })
+  } catch {
+    const invalid = outcome(ctx)
+    invalid.block('ACCEPTANCE_SUBJECT', 'Неизвестный предмет приёмки')
+    return invalid.finish({ used: publicEvidence(invalid.used) })
+  }
+  const out = outcome(input)
+  reservation(input, out, resolveCoordination(input.policy), [])
+  checkReviews(input, out)
+  assessment(input, out)
+  if (input.policy.acceptance?.mode === 'automatic') {
+    const expected = automaticAcceptance(input, input.acceptanceScope, out.revision)
+    const recorded = ctx.state?.automaticAcceptances?.findLast(r =>
+      r.generation === expected.generation && sameScope(r.scope, expected.scope))
+    if (expected.result === undefined || !recorded || recorded.revision !== expected.revision || !out.matchesPolicy(recorded.policyDigest) ||
+        recorded.result !== expected.result) out.block('ACCEPTANCE_REQUIRED', 'Нет автоматического решения по этой области')
+  }
+  out.merge(deliveryDecision(input))
+  return out.finish({ used: publicEvidence(out.used) })
+}
+
+// Голос в истории и действующее решение кворума могут различаться.
+export function partialDecisions(ctx, records) {
+  const subjects = new Map()
+  for (const row of [...records, ...(ctx.state?.automaticAcceptances ?? [])]) {
+    if (row.generation != null && row.generation !== ctx.plan.generation) continue
+    const scope = acceptanceScope(ctx.plan, row.scope ?? row.subject)
+    if (scope && scope.kind !== 'plan') subjects.set(JSON.stringify([scope.kind, scope.id]), scope)
+  }
+  return [...subjects.values()].map(scope => {
+    const { status, reasons, used } = acceptanceOutcome(ctx, scope)
+    return { scope, status, reasons, used }
+  })
 }
 
 export function verifyClosure({ plan, receipt, checksum, policy = {}, now, proof, requireIndependent = false }) {
@@ -90,9 +173,11 @@ export function verifyClosure({ plan, receipt, checksum, policy = {}, now, proof
     return out.finish()
   }
   const files = receipt.files
-  if (receipt.version !== 1 || digest(receipt) !== checksum || receipt.project !== plan.project ||
+  if (plan.history?.some(r => r.action === 'revert' && r.generation === plan.generation))
+    out.block('DELIVERY_REVERTED', 'Результат отменён')
+  if (receipt.version !== 1 || !validBasis(receipt.basis) || digest(receipt) !== checksum || receipt.project !== plan.project ||
       receipt.plan !== plan.id || receipt.generation !== plan.generation || receipt.revision !== out.revision ||
-      receipt.policyDigest !== out.policyDigest || receipt.decision !== 'accepted' || !hash(receipt.preview) ||
+      !out.matchesPolicy(receipt.policyDigest) || receipt.decision !== 'accepted' || !hash(receipt.preview) ||
       !text(receipt.strategy) || !text(receipt.from) || !text(receipt.to) || !Array.isArray(files) || !files.length ||
       files.some(file => !text(file.path) || (file.before !== null && !hash(file.before)) || (file.after !== null && !hash(file.after)) ||
         file.before === null && file.after === null) || new Set(files.map(f => f.path)).size !== files.length) {

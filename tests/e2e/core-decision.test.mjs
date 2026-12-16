@@ -280,7 +280,7 @@ test('Условия решения о приёмке не зависят от �
   expect(api.decide({ ...closing({}), plan: withChecks }), 'UNKNOWN')
   expect(api.decide({ ...closing({}, { checks: { status: 'READY' } }), plan: withChecks }), 'READY')
   const policy = { acceptance: { mode: 'manual', require: ['implementation', 'checks', 'verification', 'release', 'deployment'] } }
-  const facts = Object.fromEntries(['checks', 'verification', 'release', 'deployment'].map(key => [key, { status: 'READY' }]))
+  const facts = { checks: { status: 'READY' }, verification: { status: 'READY' }, ...publication(policy) }
   const request = closing(policy, facts)
   expect(api.decide({ ...request, action: 'accept' }), 'READY')
   expect(api.decide(request), 'UNKNOWN')
@@ -540,4 +540,227 @@ test('Условия на действие, срок и предмет нель�
   const advisory = api.decide(change(planned, { mode: 'none', registry: 'local', exclusivity: 'advisory' }))
   expect(advisory, 'READY')
   assert.equal(advisory.coordination.registryVersion, 0)
+})
+
+test('R06. Альтернативные группы требуют заданное число согласований и не подменяют тип', () => {
+  const rules = ['architecture', 'requirements'].map(type => ({ source: 'user', type }))
+  const evaluate = (minimum, types) => {
+    const policy = { review: { groups: [{ minimum, rules }] }, acceptance: { require: ['review'] } }
+    return api.decide(closing(policy, { reviews: types.map(type => signed(policy, { type })) }))
+  }
+  expect(evaluate(1, ['architecture']), 'READY')
+  expect(evaluate(2, ['architecture']), 'BLOCKED')
+  expect(evaluate(1, ['code']), 'BLOCKED')
+  expect(evaluate(2, ['architecture', 'requirements']), 'READY')
+})
+
+test('R04. Решение ядра сохраняет неизвестный охват и конфликт без предварительного снимка', () => {
+  for (const policy of ['adaptive', 'strict']) expect(api.decide(closing({ checks: { policy } })), 'UNKNOWN', 'COVERAGE_UNKNOWN')
+  const conflict = { checks: { rules: [{ id: 'C', required: true, type: 'unit' }] } }
+  expect(api.decide({ ...closing(conflict, { checks: { status: 'READY' } }),
+    plan: { ...finished, checks: [{ id: 'C', required: false, type: 'lint' }] } }), 'BLOCKED', 'CHECK_CONFLICT')
+})
+
+test('R05. Все семь областей сверки обязательны по политике', () => {
+  const policy = { checks: { verifyImplementation: true } }
+  const findings = ['completeness', 'correctness', 'architecture', 'scenarios', 'regressions', 'scope', 'documentation']
+    .map(area => ({ area, reason: 'checked', source: 'review', status: 'VERIFIED' }))
+  const evaluate = () => api.decide(closing(policy, { verification: { status: 'READY', findings } }))
+  expect(evaluate(), 'READY')
+  findings.pop()
+  expect(evaluate(), 'UNKNOWN')
+  findings[0].status = 'FAILED'
+  expect(evaluate(), 'BLOCKED')
+})
+
+test('R02, R15. Для дополнительной цели используется свой результат на исходной политике', () => {
+  const policy = { delivery: { strategy: 'plan', provider: 'git', target: 'main', targets: [{ id: 'release', required: true }] } }
+  const main = shipment(policy)
+  const release = shipment(policy, { id: 'second', target: 'release' })
+  const evaluate = (records, target) => api.deliveryDecision({ ...dispatch(policy, records), target })
+  expect(evaluate([main], 'release'), 'BLOCKED')
+  expect(evaluate([main]), 'BLOCKED')
+  expect(evaluate([main, release], 'unknown'), 'BLOCKED')
+  expect(evaluate([main, release]), 'READY')
+  assert.deepEqual(evaluate([main, release], 'release').chosen, ['second'])
+  expect(evaluate([main, { ...release, revoked: true }]), 'BLOCKED')
+})
+
+test('R02, R06. Правило по плану не заменяет приёмку отдельной задачи', async () => {
+  const { acceptanceOutcome } = await import('../../dist/kernel/decision/acceptance.mjs')
+  const policy = { acceptance: { mode: 'combined', approvals: [{ source: 'user', subject: 'plan' }] } }
+  const event = closing(policy, { acceptances: [signed(policy)] })
+  expect(acceptanceOutcome(event, 'A'), 'BLOCKED')
+  expect(acceptanceOutcome(event, 'plan'), 'READY')
+})
+
+test('R07. Размер измеряется для каждого предка один раз, с сохранением снимков и исключений', () => {
+  const policy = { execution: { size: { stage: { mode: 'warn', limit: 3 } } } }
+  const sizes = { S: { added: 5, deleted: 1, from: 'v1', to: 'v2', excluded: ['generated.ts'] } }
+  const input = closing(policy, { sizes })
+  const units = [task('S', { kind: 'stage' }), task('A', { parent: 'S', progress: 'done' }), task('B', { parent: 'S', progress: 'done' })]
+  const decision = api.decide({ ...input, plan: { ...input.plan, units } })
+  expect(decision, 'READY')
+  assert.equal(decision.warnings.filter(row => row.code === 'SIZE_LIMIT').length, 1)
+  assert.deepEqual(decision.measurements, [{ unit: 'S', ...sizes.S }])
+})
+
+test('R04, R16. Неизвестный охват нельзя заменить исключением, разрешённая отсрочка относится к одному CHECK', () => {
+  const policy = { acceptance: { exceptions: { C: ['defer'], checks: ['defer'] } } }
+  const input = { ...closing(policy), plan: { ...finished, checks: [{ id: 'C', type: 'lint' }] } }
+  const exception = signed(policy, { condition: 'C', revision: api.decisionRevision(input.plan),
+    kind: 'defer', reason: 'Delayed', expiresAt: until, followUp: 'P2' })
+  const failed = { status: 'BLOCKED', reasons: [{ code: 'CHECK_FAILED', target: 'C', message: 'C' }] }
+  const evaluate = (condition, checks = failed) => api.decide({ ...input,
+    facts: { checks, exceptions: [{ ...exception, condition }] } })
+  expect(evaluate('C'), 'READY')
+  expect(evaluate('checks'), 'BLOCKED')
+  expect(evaluate('C', { status: 'UNKNOWN' }), 'UNKNOWN')
+  expect(evaluate('C', { ...failed, revoked: true }), 'BLOCKED')
+  expect(evaluate('C', { ...failed, reasons: [...failed.reasons, { code: 'CHECK_CONFLICT' }] }), 'BLOCKED')
+})
+
+test('R06. Порядок ревью требует действительной даты и согласования того же предмета', () => {
+  const policy = { review: { rules: [{ subject: 'plan', source: 'user', after: 'bob' }] } }
+  const prior = signed(policy, { at: '2026-03-10T01:00:00Z', id: 'bob', subject: 'A' })
+  const current = signed(policy, { at: '2026-03-10T02:00:00Z' })
+  expect(api.decide(closing(policy, { reviews: [prior, current] })), 'UNKNOWN')
+  expect(api.decide(closing(policy, { reviews: [{ ...prior, subject: 'plan' }, current] })), 'READY')
+  expect(api.decide(closing(policy, { reviews: [{ ...prior, subject: 'plan', at: null }, current] })), 'UNKNOWN')
+})
+
+test('Отсрочка не покрывает пропущенную при focused обязательную проверку', () => {
+  const policy = { acceptance: { exceptions: { C: ['defer'] } } }
+  const checks = ['C', 'D'].map(id => ({ id, type: 'lint', required: true }))
+  const input = { ...closing(policy), plan: { ...finished, checks } }
+  const exception = signed(policy, { condition: 'C', revision: api.decisionRevision(input.plan),
+    kind: 'defer', reason: 'Delayed', expiresAt: until, followUp: 'P2' })
+  const failed = { status: 'BLOCKED', passed: [], reasons: [{ code: 'CHECK_FAILED', target: 'C', message: 'C' }] }
+  expect(api.decide({ ...input, facts: { checks: failed, exceptions: [exception] } }), 'BLOCKED', 'CHECK_REQUIRED')
+})
+
+const abc = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+for (const mode of ['прямой ввод', 'клиент', 'страница']) test('C04. Сумма выбранного объекта, ' + mode, async () => {
+  const policy = { delivery: { strategy: 'plan', provider: 'artifact', target: 'main', server: 'local' } }
+  const record = shipment(policy, { checksum: abc, generation: 1, server: 'local' })
+  const check = async (log, patch = {}, clock = {}) => {
+    const records = [{ ...record, ...patch }]
+    const request = { ...dispatch(policy, records), ...clock }
+    const page = mode === 'страница' ? { complete: true, records } : records
+    const facts = mode === 'прямой ввод' ? request.facts : (await api.registerDecisionClients({
+      artifact: { project: 'demo', server: 'local', deliveries: () => page }
+    }).observe(request)).facts
+    return api.decide({ ...request, facts: { ...facts, logs: { m1: log } } })
+  }
+  const statuses = await Promise.all(['abc', undefined, 'abc\n'].map(async log => (await check(log)).status))
+  assert.deepEqual(statuses, ['READY', 'UNKNOWN', 'BLOCKED'])
+  expect(await check('abc', { checksum: 'a'.repeat(64) }), 'BLOCKED', 'EVIDENCE_CHECKSUM')
+  expect(await check('abc', { checksum: undefined }), 'UNKNOWN')
+  expect(await check('abc', { server: undefined }), 'UNKNOWN')
+  const observedAt = '2099-01-01T00:00:00Z'
+  for (const clock of [{ now: undefined }, { now: 'bad' }, { now }]) {
+    expect(await check('abc', { observedAt }, clock), 'UNKNOWN')
+    expect(await check('abc', { observedAt, revoked: true }, clock), 'BLOCKED')
+  }
+  expect(await check('abc', { observedAt }, { now: observedAt }), 'READY')
+  for (const patch of [{ revoked: true }, { expiresAt: now }, { project: 'other' }, { generation: 2 },
+    { authorized: false }, { source: 'git' }, { server: 'other' }, { status: 'BLOCKED' }])
+    expect(await check('abc', patch), 'BLOCKED')
+})
+
+test('C04. Поставка проверяет журнал только выбранных объектов каждой цели', () => {
+  const policy = { delivery: { strategy: 'plan', provider: 'artifact', target: 'main', targets: [{ id: 'stable', required: true }] } }
+  const selected = shipment(policy, { checksum: abc, generation: 1 })
+  const other = { ...selected, id: 'other', checksum: 'a'.repeat(64) }
+  const stable = { ...selected, target: 'stable' }
+  const check = patch => api.decide(dispatch(policy, [other, selected, { ...stable, ...patch }],
+    { links: { plan: selected.id }, logs: { other: 'abc', m1: 'abc' } }))
+  expect(check({}), 'READY')
+  expect(check({ checksum: other.checksum }), 'BLOCKED', 'EVIDENCE_CHECKSUM')
+  expect(check({ revoked: true }), 'BLOCKED')
+})
+
+function publication(policy) {
+  const proof = { project: finished.project, plan: finished.id, generation: finished.generation,
+    revision: api.decisionRevision(finished), policyDigest: api.decisionPolicyDigest(policy), source: 'ci',
+    input: 'build', output: 'package', complete: true, observedAt: now, authorized: true, revoked: false,
+    version: '1.2.0', status: 'READY' }
+  return { release: { ...proof, id: 'release' }, deployment: { ...proof, id: 'deployment', environment: 'staging' } }
+}
+
+test('C04. Версия и среда обязательны для подтверждённых выпуска и развёртывания', () => {
+  const policy = { acceptance: { require: ['release', 'deployment'] } }
+  const check = facts => api.decide(closing(policy, facts))
+  const bare = check({ release: { status: 'READY' }, deployment: { status: 'READY' } })
+  assert.notEqual(bare.status, 'READY')
+  const facts = publication(policy)
+  expect(check(facts), 'READY')
+  for (const key of ['release', 'deployment']) {
+    const changed = patch => check({ ...facts, [key]: { ...facts[key], ...patch } })
+    for (const patch of [{ generation: 2 }, { plan: 'foreign' }, { project: 'foreign' }, { revision: 'old' },
+      { policyDigest: 'old' }, { revoked: true }, { replaced: true }, { superseded: true }, { expiresAt: now },
+      { authorized: false }, { source: 'other' }, { version: '1.0' }]) expect(changed(patch), 'BLOCKED')
+    for (const patch of [{ version: '' }, { source: undefined }, { observedAt: until }, { complete: false },
+      { revoked: undefined }, { generation: undefined }, { checksum: abc }]) expect(changed(patch), 'UNKNOWN')
+    const withLog = log => check({ ...facts, [key]: { ...facts[key], checksum: abc }, logs: { [key]: log } })
+    expect(withLog('abc'), 'READY')
+    expect(withLog('def'), 'BLOCKED')
+  }
+  expect(check({ ...facts, deployment: { ...facts.deployment, environment: '  ' } }), 'UNKNOWN')
+})
+
+test('C04. Один ID на одной цели не может скрыть отзыв или подменить запись в протоколе', () => {
+  const policy = { delivery: { strategy: 'plan', provider: 'artifact', target: 'main' } }
+  const record = shipment(policy, { checksum: abc, generation: 1 })
+  const check = deliveries => api.decide(dispatch(policy, deliveries, { logs: { m1: 'abc' } }))
+  const other = { ...record, units: ['A'], checksum: 'a'.repeat(64) }
+  expect(check([other, record]), 'UNKNOWN')
+  expect(check([{ ...other, revoked: true }, record]), 'BLOCKED')
+  expect(check([{ ...record, unavailable: true, revoked: true }]), 'BLOCKED')
+})
+
+for (const condition of ['release', 'deployment']) test('C04. Нужен известный момент решения для ' + condition, () => {
+  const policy = { acceptance: { require: [condition] } }
+  const observedAt = '2099-01-01T00:00:00Z'
+  const proof = { ...publication(policy)[condition], observedAt }
+  const evaluate = (now, status = 'READY') => api.decide({
+    ...closing(policy, { [condition]: { ...proof, status } }), now
+  })
+  for (const clock of [undefined, 'bad', now]) {
+    expect(evaluate(clock), 'UNKNOWN')
+    expect(evaluate(clock, 'BLOCKED'), 'BLOCKED')
+  }
+  expect(evaluate(observedAt), 'READY')
+})
+
+test('C04. Недоступность не отменяет известное истечение срока', () => {
+  const policy = { delivery: { strategy: 'plan', provider: 'artifact', target: 'main' } }
+  const delivery = expiresAt => dispatch(policy, [shipment(policy, {
+    generation: 1, checksum: abc, unavailable: true, expiresAt
+  })], { logs: { m1: 'abc' } })
+  const requests = ['release', 'deployment'].map(condition => {
+    const policy = { acceptance: { require: [condition] } }
+    return expiresAt => closing(policy, {
+      [condition]: { ...publication(policy)[condition], unavailable: true, expiresAt }
+    })
+  })
+  for (const request of [delivery, ...requests]) {
+    expect(api.decide(request(until)), 'UNKNOWN')
+    const expired = api.decide(request(now))
+    expect(expired, 'BLOCKED')
+    assert.ok(expired.reasons.some(r => r.status === 'UNKNOWN'))
+    assert.ok(expired.reasons.some(r => r.status === 'BLOCKED'))
+  }
+})
+
+test('C05. Наблюдатель не может сам выбрать ID и отпечаток подтверждаемой операции', () => {
+  const identity = { source: 'github', server: 'demo.example', project: plan.project }
+  const policy = { coordination: { ...coordination, identity: identity.source, server: identity.server, humanOnly: true } }
+  const proof = { id: actor.id, operationId: 'old', preview: 'a'.repeat(64), authorized: true, used: false,
+    expiresAt: until, revoked: false }
+  const request = { ...base, policy, actor: { ...actor, ...identity, authorized: true }, operationId: 'new',
+    facts: { owner: { ...owner(), ...identity }, operationId: proof.operationId, preview: proof.preview, ownerConfirmation: proof } }
+  expect(api.decide(request), 'UNKNOWN', 'OWNER_CONFIRMATION')
+  expect(api.decide({ ...request, actor: { ...request.actor, kind: 'human' } }), 'READY')
+  expect(api.decide({ ...request, actor: { ...request.actor, kind: 'agent' } }), 'BLOCKED', 'NOT_OWNER')
 })

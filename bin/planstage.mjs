@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
+import { createUsage, runCreate } from "../dist/cli/core.mjs";
 import { planCommand, planHelp, runPlan, formatVerification } from "../dist/cli/plans.mjs";
 import { managedCommand, managedHelp, runManaged } from "../dist/cli/managed.js";
 import { setupCommand } from "../dist/cli/setup.js";
@@ -18,21 +19,23 @@ const [command = "--help"] = args;
 const help = [
   "PlanStage " + version,
   "planstage [--help | --version] [--json]",
-  "planstage core list|status|explore|next|context|receipt [--json] < input.json",
+  "planstage core list|status|explore|next|context|receipt|catalog|doctor|compare|evaluate|candidates [--json] < input.json",
   "planstage core ACTION [--preview | --apply] [--json] < input.json",
   "planstage core migrate inspect|preview|apply|verify|rollback [--isolated-copy] [--json] < input.json",
   "planstage core clients list|preview|apply [--json] < input.json",
+  createUsage,
   "planstage create --interactive",
   "planstage catalog | migration-report | builder preview|create|previewPreset|savePreset < input.json",
   "planstage ui",
-  "planstage ui --core",
+  "planstage ui --core [--codex]",
   "planstage ui --codex",
   "planstage codex check REQUEST_ID --json",
   "planstage planning capabilities --json",
   "planstage planning preview|create|status|reconcile|cancel REQUEST_ID --json",
   ...planHelp,
   ...managedHelp,
-  "planstage init [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
+  "planstage init [--schema-version 5] [--schema ID] [--language ru|en]",
+  "planstage init --schema-version 4 [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
   "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
   "planstage init --import-drafts (--dry-run | --revision SHA256 | --interactive) [--json]",
   "planstage init --independent (--dry-run | --revision SHA256 | --interactive) [--json]",
@@ -77,11 +80,11 @@ const move = ["block", "resume", "verify", "cancel"].includes(command);
 const coordinate = command === "coordinate";
 const proof = command === "acceptance" || command === "delivery" || command === "graph";
 const audit = command === "doctor" || command === "check";
-const managed = managedCommand(process.cwd(), command, args.slice(1));
+const managed = command!=="create" && managedCommand(process.cwd(), command, args.slice(1));
 const wizard = ["catalog","builder","migration-report"].includes(command) || command==="create" && args.includes("--interactive");
-if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core","--codex"].includes(args[1])))) {
+if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core","--codex"].includes(args[1]) || args.length===3 && args[1]==="--core" && args[2]==="--codex"))) {
   const root = process.cwd();
-  const desktop = args[1]==="--codex" ? (await import("../dist/providers/codex-desktop.mjs")).desktop(root) : undefined;
+  const desktop = args.includes("--codex") ? (await import("../dist/providers/codex-desktop.mjs")).desktop(root) : undefined;
   const ui = await (await import("../dist/cli/ui.mjs")).startUI(root, { desktop,core:args[1]==="--core"?(options.core??{}):undefined });
   process.once("SIGINT", ui.close);
   process.once("SIGTERM", ui.close);
@@ -91,6 +94,7 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core"
     const result = command==="planning" ? await (await import("../dist/cli/planning.mjs")).runPlanning(process.cwd(),args.slice(1),json,options) :
       command==="codex" ? await (await import("../dist/cli/codex.mjs")).checkCodex(process.cwd(),args.slice(1),json) :
       wizard ? await (await import("../dist/cli/builder.mjs")).runBuilder(process.cwd(),args,json) :
+      command==="create" ? await runCreate(process.cwd(),args.slice(1),options) :
       managed ? await runManaged(process.cwd(), command, args.slice(1), trustedProvider) :
       await runPlan(process.cwd(), command, args.slice(1), command === "verify-change" ? trustedProvider : undefined);
     if (command === "verify-change" && !json && !result.help) console.log(formatVerification(result));
@@ -113,7 +117,7 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core"
       agents:string, "client-version":string, revision:string, "dry-run":flag
     } : setup ? {
       interactive: flag, "non-interactive": flag, "dry-run": flag, revision: string,
-      ...(command === "init" && { type:string, schema:string, language:string, provider:string, agents:string, branch:string, independent:flag, "import-drafts":flag })
+      ...(command === "init" && { "schema-version":string, type:string, schema:string, language:string, provider:string, agents:string, branch:string, independent:flag, "import-drafts":flag })
     } : history ? {
       ref: { ...string, multiple: true }, ...(command === "contracts" && {from:string,to:string,stage:string})
     } : remote ? Object.fromEntries(

@@ -2,7 +2,7 @@
 
 [English](plan-delivery.md) · [Примеры с двумя этапами](../examples/delivery/README.md) · [Приёмка и восстановление](acceptance.md)
 
-В новом Git-проекте PlanStage 0.16.0-alpha.1 команда [init](coordination.md) подключает реестр формата 3. Все примеры ниже создают v4. Для прежней локальной установки v2 сохранён [отдельный порядок](migration.md#catalog-migration).
+В новом Git-проекте PlanStage 0.16.0-alpha.2 команда [init --schema-version 4](coordination.md) подключает реестр формата 3. Все примеры ниже создают v4. Для прежней локальной установки v2 сохранён [отдельный порядок](migration.md#catalog-migration).
 
 После сборки запустите из корня репозитория один из двух примеров. Каждый создаёт временный Git-проект и имитирует ответы GitLab.
 
@@ -30,11 +30,11 @@
 
 ## Включите выбор в проекте
 
-Для [плана и этапов отдельными MR в main](reviewed-plan.ru.md) начните с `--provider gitlab`. Добавьте блок ниже, сохранив `git.base: origin/main`. Обычный `create` запишет ту же стратегию, что и `composition.strategy: {delivery: mr, target: main}`.
+Для [плана и этапов отдельными MR в main](reviewed-plan.ru.md) начните с `init --schema-version 4 --provider gitlab`. Добавьте блок ниже, сохранив `git.base: origin/main`. Команда `create --schema-version 4` запишет ту же стратегию, что и `composition.strategy: {delivery: mr, target: main}`.
 
 Для локальных коммитов по умолчанию используйте следующую настройку.
 
-В [инициализированном проекте](../README.ru.md) с `--schema standard --provider local --branch main` добавьте на верхнем уровне `.planstage/config.yaml` следующий блок. Базовые настройки примера — `git.base: main` и `git.target: refs/heads/main`.
+В [инициализированном проекте](../README.ru.md) с `--schema-version 4 --schema standard --provider local --branch main` добавьте на верхнем уровне `.planstage/config.yaml` следующий блок. Базовые настройки примера — `git.base: main` и `git.target: refs/heads/main`.
 
 ```yaml
 planDelivery:
@@ -44,7 +44,7 @@ planDelivery:
 
 Оба списка обязательны. Для всех эпиков с обязательным слиянием уберите `none`. Оставьте `[mr]`, если нужно обязательное ревью в GitLab. Без `epicMerge` выбирается `none`, когда он разрешён, иначе единственный допустимый способ. При `[git, mr]` назовите один явно. Параметры без `delivery` и условие слияния без эпика отклоняются.
 
-По умолчанию `create` записывает прямой способ из `workflow.delivery` и короткое имя ветки из `git.target`. Например, для `mr` и `refs/heads/main` получится `strategy: { delivery: mr, target: main }`. Этот же способ можно выбрать явно. Без `planDelivery` доступен только способ по умолчанию. Явный список `planDelivery.allowed` ограничивает все варианты. Включите в него и способ по умолчанию, чтобы сохранить доступ к нему. При создании и чтении действуют унаследованные и доверенные ограничения. Перед их ужесточением проверьте все сохранённые стратегии.
+По умолчанию `create --schema-version 4` записывает прямой способ из `workflow.delivery` и короткое имя ветки из `git.target`. Например, для `mr` и `refs/heads/main` получится `strategy: { delivery: mr, target: main }`. Этот же способ можно выбрать явно. Без `planDelivery` доступен только способ по умолчанию. Явный список `planDelivery.allowed` ограничивает все варианты. Включите в него и способ по умолчанию, чтобы сохранить доступ к нему. При создании и чтении действуют унаследованные и доверенные ограничения. Перед их ужесточением проверьте все сохранённые стратегии.
 
 | Провайдер по умолчанию | Прямая поставка | Разрешение для прямой поставки | Разрешение для эпика |
 | --- | --- | --- | --- |
@@ -54,9 +54,9 @@ planDelivery:
 | manual | manual | direct-manual | — |
 
 ```sh
-planstage create --name Copy --slug copy --issue DEMO-1 --composition '{"strategy":{"delivery":"commit","target":"main"}}'
-planstage create --name Search --slug search --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","epic":"epic/team","epicMerge":"mr"}}'
-planstage create --name Timer --slug timer --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","epic":"epic/solo","epicMerge":"git"}}'
+planstage create --schema-version 4 --name Copy --slug copy --issue DEMO-1 --composition '{"strategy":{"delivery":"commit","target":"main"}}'
+planstage create --schema-version 4 --name Search --slug search --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","epic":"epic/team","epicMerge":"mr"}}'
+planstage create --schema-version 4 --name Timer --slug timer --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","epic":"epic/solo","epicMerge":"git"}}'
 ```
 
 Для просмотра добавьте `--dry-run`. `--base` разрешает исходную ссылку при создании. `target` задаёт конечную ветку, она должна совпадать с `git.target`. `epic` выбирает промежуточную цель этапов. Передавайте короткие имена. PlanStage не создаёт ветки и MR. Сохраните планы коммитом, создайте от него ветки эпиков и организуйте поставку средствами Git и GitLab.
@@ -153,7 +153,7 @@ BLOCKED означает подтверждённое препятствие и�
 
 ## enterprise
 
-В новом Git-проекте выполните `planstage init --non-interactive --schema enterprise --agents none`.
+В новом Git-проекте выполните `planstage init --schema-version 4 --non-interactive --schema enterprise --agents none`.
 Получите ветку цели для разрешения `origin/next`. Для существующего проекта сначала проведите [перенос каталога](migration.md#enterprise).
 
 По умолчанию доступна только первая команда ниже. Всегда указывайте короткое имя цели и способ поставки. Для эпика задайте ветку и способ интеграции явно. MR плана в этом примере всегда идёт в next. Цель этапа указана в `deliveryPolicy.stageTarget`. В `status` сверяйте выбор автора `strategy` и действующие разрешения `planDelivery` по отдельности.
@@ -171,10 +171,10 @@ planDelivery:
 ```
 
 ```sh
-planstage create --name Search --slug search --issue DEMO-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}'
-planstage create --name Cards --slug cards --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","target":"next","epic":"epic/cards","epicMerge":"mr"}}'
-planstage create --name Labels --slug labels --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","target":"next"}}'
-planstage create --name Index --slug index --issue DEMO-4 --composition '{"strategy":{"delivery":"commit","target":"next","epic":"epic/index","epicMerge":"git"}}'
+planstage create --schema-version 4 --name Search --slug search --issue DEMO-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}'
+planstage create --schema-version 4 --name Cards --slug cards --issue DEMO-2 --composition '{"strategy":{"delivery":"mr","target":"next","epic":"epic/cards","epicMerge":"mr"}}'
+planstage create --schema-version 4 --name Labels --slug labels --issue DEMO-3 --composition '{"strategy":{"delivery":"commit","target":"next"}}'
+planstage create --schema-version 4 --name Index --slug index --issue DEMO-4 --composition '{"strategy":{"delivery":"commit","target":"next","epic":"epic/index","epicMerge":"git"}}'
 ```
 
 Каждый этап наследует стратегию. Для Merged укажите номер MR и SHA слияния, для Committed — полный SHA обычного коммита. Проверьте согласование и порядок зависимостей до начала этапа. Каталог читается локально. Начинайте только после READY от доверенной проверки readiness. UNKNOWN останавливает работу. Сохраните эпик до подтверждения его текущей вершины по истории Git или слитому итоговому MR. При squash используйте MR. Значение `none` запрещено.

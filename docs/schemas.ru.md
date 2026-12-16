@@ -79,15 +79,15 @@ planstage config --schema team --language ru --json
 Для примера нужна ветка `main` хотя бы с одним коммитом. Сначала просмотрите изменения.
 
 ```sh
-planstage init --non-interactive --schema team --language ru --provider local --branch main --agents none --dry-run --json
+planstage init --schema-version 4 --non-interactive --schema team --language ru --provider local --branch main --agents none --dry-run --json
 ```
 
 Проверьте `files`, `dirs` и пустой список `conflicts`. Замените `REV` значением `revision` из просмотра.
 
 ```sh
-planstage init --non-interactive --schema team --language ru --provider local --branch main --agents none --revision REV
+planstage init --schema-version 4 --non-interactive --schema team --language ru --provider local --branch main --agents none --revision REV
 planstage config --json
-planstage create --name "Пауза таймера" --slug timer --issue DEMO-1 --base main
+planstage create --schema-version 4 --name "Пауза таймера" --slug timer --issue DEMO-1 --base main
 ```
 
 Проверьте `schema: team` в `.planstage/config.yaml` и в начале созданного плана.
@@ -178,7 +178,7 @@ planstage check --all
 Для примера нужен новый Git-проект с первым коммитом в `main` и установленным CLI. Создание черновиков не обращается к GitLab. Для подтверждения MR позже понадобится провайдер GitLab.
 
 ```sh
-planstage init --non-interactive --schema standard --provider local --branch main --agents none
+planstage init --schema-version 4 --non-interactive --schema standard --provider local --branch main --agents none
 ```
 
 Добавьте оба блока на верхний уровень `.planstage/config.yaml`. Проект разрешает два способа поставки. Набор `team` выбирает один из них.
@@ -206,9 +206,9 @@ composition:
 Убедитесь, что `planstage catalog --json` показывает протокол 3.
 
 ```sh
-planstage create --name Search --slug search --issue SHOP-1 --base main \
+planstage create --schema-version 4 --name Search --slug search --issue SHOP-1 --base main \
   --preset team --json
-planstage create --name Total --slug total --issue SHOP-2 --base main \
+planstage create --schema-version 4 --name Total --slug total --issue SHOP-2 --base main \
   --schema standard --type bugfix \
   --composition '{"actors":{"count":"single"},"strategy":{"delivery":"commit","target":"main"}}' --json
 planstage list --json

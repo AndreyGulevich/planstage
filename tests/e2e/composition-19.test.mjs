@@ -25,7 +25,7 @@ test("Команды и диагностика — локальный цикл C
     assert.throws(()=>createPlanStage({root,authority}),/authority/);
   assert.throws(()=>createPlanStage({root,mode:"declared"}),/mode/);
   const data = sections(1);
-  const created = run(["create","--slug","clock","--issue","TEST-1","--name","Clock","--base","main",
+  const created = run(["create","--schema-version","4","--slug","clock","--issue","TEST-1","--name","Clock","--base","main",
     "--preset","batch","--type","feature","--schema","strict",
     "--sections",JSON.stringify(data),"--stage-files",'{"ST-01":["a.ts"]}']);
   const {id:plan,localRevision:revision} = created;

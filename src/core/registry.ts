@@ -109,6 +109,9 @@ function protectOpen(current: Snapshot, op: Operation, state: Snapshot["state"],
 
 // Входной хеш описывает команду. Результат перехода содержит только метаданные,
 // собранные библиотекой после проверки допуска на expectedVersion.
+export const cancelledTransfer = (project: string, scope: string, id: string) =>
+  "transfer:" + hash([project, scope, id, "cancelled"]);
+
 export function reduce(current: Snapshot, op: Operation): Snapshot {
   checkSnapshot(current, op.project);
   if (current.protocol !== 3) throw new Conflict("LEGACY_REGISTRY");
@@ -131,6 +134,11 @@ export function reduce(current: Snapshot, op: Operation): Snapshot {
       state.draftsOnly && (state.draftsOnly !== true || state.phase !== "active" ||
         state.assignments?.length !== 0 || !record(state.bases) || Object.keys(state.bases).length))
     throw new Conflict("INCOMPATIBLE_REGISTRY");
+  // Предыдущий клиент может не знать о журнале возврата. Проверка при
+  // условной записи защищает даже от его запоздалого drain.
+  if (state.phase === "drain" && state.transfer?.id &&
+      current.operations[cancelledTransfer(project,scope,state.transfer.id)])
+    throw new Conflict("TRANSFER_CANCELLED");
   const {phase,open,assignments} = current.state;
   if (phase === "freeze" ||
       phase === "import" && (op.kind !== "transfer:activate" || state.phase !== "active" ||

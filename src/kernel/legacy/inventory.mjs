@@ -11,6 +11,9 @@ import { readBinding, localRegistry } from "../../storage/git-registry.js";
 import { links, isPending } from "../../storage/codex-links.mjs";
 import { planningJournal } from "../../storage/planning-journal.mjs";
 import { operations } from "../../application/operations.mjs";
+import { managedBlock } from "../../application/update.js";
+import { instructions } from "../../application/init.js";
+import { settings } from "../project.mjs";
 import { readManifest, installation } from "../../application/installation.js";
 import { hash, classifyPlan, activeDraft } from "../../application/enroll.mjs";
 import { resolveDocument } from "../../application/document.js";
@@ -158,8 +161,12 @@ export async function collect(options,preview) {
     const code = error instanceof Refusal?error.message:error.code??"INVALID_LEGACY_DOCUMENT";
     problems.push({...reason(code),path,status:error.status??"BLOCKED"});
   }
-  for (const [path,checksum] of Object.entries(manifest.hashes))
-    if (files.find(file=>file.path===path)?.sha256!==checksum) report(new Refusal("INSTALLATION_CHANGED"),path);
+  for (const [path,checksum] of Object.entries(manifest.hashes)) {
+    const file=files.find(file=>file.path===path);
+    const block=path===instructions && file && managedBlock(Buffer.from(file.bytes,"base64").toString("utf8"));
+    const actual=path===instructions?(block && sha256(block.bytes)):file?.sha256;
+    if(actual!==checksum) report(new Refusal("INSTALLATION_CHANGED"),path);
+  }
   for (const file of files.filter(f=>f.path.startsWith(directory+"/schemas/"))) {
     if (!file.path.endsWith("/schema.yaml")) continue;
     const value = yaml(read(root,file.path),file.path);
@@ -177,11 +184,19 @@ export async function collect(options,preview) {
   }
   const {snapshot,binding} = connectionInfo??{};
   const corePath = ".planstage/core.yaml";
-  const coreText = read(root,corePath);
-  const core = coreText===null ? undefined : yaml(coreText,corePath);
+  if(directory!==".planstage" && read(root,corePath)!==null) report(new Refusal("PROJECT_CHANGED"),corePath);
+  let core;
+  try {
+    core=settings(root,{...options.coreOptions,project:binding?.project??options.project??config.composition?.projectId});
+    inventory.core={version:3,policyDigest:digest(core.policy),authority:core.authority};
+  } catch(error) {
+    const code=error.message==="WRONG_PROJECT"?"PROJECT_CHANGED":
+      error.message==="TRUSTED_POLICY_REQUIRED"?error.message:"CONFIG_INVALID";
+    report(new Refusal(code,code==="TRUSTED_POLICY_REQUIRED"?"UNKNOWN":"BLOCKED"),corePath);
+  }
   const project = binding?.project??core?.project??options.project??config.composition?.projectId??
     "local-"+digest(root).slice(0,20);
-  if (core && (core.version!==3 || core.project!==project) || options.project && options.project!==project ||
+  if (core && core.project!==project || options.project && options.project!==project ||
       config.composition?.projectId && config.composition.projectId!==project)
     report(new Refusal("PROJECT_CHANGED"));
   const plans = [], outputs = {}, issues = [], ids = new Set();
@@ -231,5 +246,5 @@ export async function collect(options,preview) {
   for (const file of files)
     if ([...storage.owners.values()].some(owner=>file.path.startsWith(owner.dir+"/receipts/")) &&
       !inventory.receipts.some(r=>r.path===file.path)) report(new Refusal("ORPHAN_RECEIPT"),file.path);
-  return {inventory,files,project,plans,outputs,snapshot,binding};
+  return {inventory,files,project,plans,outputs,snapshot,binding,corePolicy:core?.policy};
 }

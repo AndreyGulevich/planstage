@@ -1,40 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="477" viewBox="0 0 900 477" role="img" aria-labelledby="title desc" xml:lang="ru">
-<title id="title">Кто назначает исполнителя?</title>
-<desc id="desc">В режиме self исполнитель берёт этап через claim. В coordinator координатор вызывает assign. В planned только заранее указанный владелец может выполнить claim.</desc>
-<defs>
-  <radialGradient id="sky" cx="47%" cy="0%" r="98%">
-    <stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/>
-  </radialGradient>
-  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
-    <circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/>
-  </pattern>
-</defs>
-<rect width="900" height="477" rx="24" fill="url(#sky)"/>
-<rect width="900" height="477" rx="24" fill="url(#grid)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="503" viewBox="0 0 960 503" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Кто отвечает за работу</title>
+<desc id="desc">Базовые способы координации различают работу без назначений, одного владельца, свободный выбор, назначение координатором и заранее назначенного исполнителя.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="503" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="503" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
 <g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
-<g transform="translate(49 47) scale(0.8)">
-<path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" fill="none" stroke="#c3aaff" stroke-width="3.2"/>
-</g>
-<text x="84" y="58" text-anchor="start" font-size="33" font-weight="700" fill="#f5f7ff">Кто назначает исполнителя?</text>
-<text x="858" y="55" text-anchor="end" font-size="23" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">v4</text>
-<rect x="31" y="91" width="838" height="91" rx="16" fill="#16223e" stroke="#344466" stroke-width="1.5"/>
-<text x="52" y="144" text-anchor="start" font-size="23" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">self</text>
-<text x="244" y="126" text-anchor="start" font-size="25" font-weight="700" fill="#f5f7ff">Свободный выбор</text>
-<text x="244" y="160" text-anchor="start" font-size="21" font-weight="500" fill="#becae1">Исполнитель берёт доступный этап</text>
-<rect x="737" y="115" width="113" height="44" rx="11" fill="#0c152b" stroke="#79c7ff" stroke-width="1.5"/>
-<text x="793" y="144" text-anchor="middle" font-size="21" font-weight="600" fill="#79c7ff" font-family="Menlo,Consolas,monospace">claim</text>
-<rect x="31" y="196" width="838" height="91" rx="16" fill="#16223e" stroke="#344466" stroke-width="1.5"/>
-<text x="52" y="249" text-anchor="start" font-size="23" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">coordinator</text>
-<text x="244" y="231" text-anchor="start" font-size="25" font-weight="700" fill="#f5f7ff">Назначает координатор</text>
-<text x="244" y="265" text-anchor="start" font-size="21" font-weight="500" fill="#becae1">Координатор выбирает исполнителя</text>
-<rect x="737" y="220" width="113" height="44" rx="11" fill="#0c152b" stroke="#c3aaff" stroke-width="1.5"/>
-<text x="793" y="249" text-anchor="middle" font-size="21" font-weight="600" fill="#c3aaff" font-family="Menlo,Consolas,monospace">assign</text>
-<rect x="31" y="301" width="838" height="91" rx="16" fill="#16223e" stroke="#344466" stroke-width="1.5"/>
-<text x="52" y="354" text-anchor="start" font-size="23" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">planned</text>
-<text x="244" y="336" text-anchor="start" font-size="25" font-weight="700" fill="#f5f7ff">Владелец задан заранее</text>
-<text x="244" y="370" text-anchor="start" font-size="21" font-weight="500" fill="#becae1">Этап может взять только его владелец</text>
-<rect x="737" y="325" width="113" height="44" rx="11" fill="#0c152b" stroke="#62efd2" stroke-width="1.5"/>
-<text x="793" y="354" text-anchor="middle" font-size="21" font-weight="600" fill="#62efd2" font-family="Menlo,Consolas,monospace">claim</text>
-<text x="450" y="439" text-anchor="middle" font-size="24" font-weight="600" fill="#c3aaff">Число исполнителей и лимит этапов задаются отдельно.</text>
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">Кто отвечает за работу</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">24 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<rect x="30" y="105" width="900" height="65" rx="16" fill="#1c2b49" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="115" width="5" height="45" rx="2" fill="#c1a8ff" stroke="none" stroke-width="1.6"/>
+<circle cx="68" cy="137" r="6" fill="#c1a8ff" stroke="none" stroke-width="2.4"/>
+<text x="100" y="146" font-size="25" fill="#c1a8ff" font-weight="600" text-anchor="start">none</text>
+<text x="287" y="146" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Работа без обязательного назначения</text>
+<rect x="30" y="179" width="900" height="65" rx="16" fill="#14213b" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="189" width="5" height="45" rx="2" fill="#79ccff" stroke="none" stroke-width="1.6"/>
+<circle cx="68" cy="211" r="6" fill="#79ccff" stroke="none" stroke-width="2.4"/>
+<text x="100" y="220" font-size="25" fill="#79ccff" font-weight="600" text-anchor="start">single-owner</text>
+<text x="287" y="220" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Один владелец плана</text>
+<rect x="30" y="253" width="900" height="65" rx="16" fill="#1c2b49" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="263" width="5" height="45" rx="2" fill="#62efd2" stroke="none" stroke-width="1.6"/>
+<circle cx="68" cy="285" r="6" fill="#62efd2" stroke="none" stroke-width="2.4"/>
+<text x="100" y="294" font-size="25" fill="#62efd2" font-weight="600" text-anchor="start">self</text>
+<text x="287" y="294" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Исполнитель берёт доступную задачу</text>
+<rect x="30" y="327" width="900" height="65" rx="16" fill="#14213b" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="337" width="5" height="45" rx="2" fill="#ffca79" stroke="none" stroke-width="1.6"/>
+<circle cx="68" cy="359" r="6" fill="#ffca79" stroke="none" stroke-width="2.4"/>
+<text x="100" y="368" font-size="25" fill="#ffca79" font-weight="600" text-anchor="start">coordinator</text>
+<text x="287" y="368" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Задачу назначает координатор</text>
+<rect x="30" y="401" width="900" height="65" rx="16" fill="#1c2b49" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="411" width="5" height="45" rx="2" fill="#ff93aa" stroke="none" stroke-width="1.6"/>
+<circle cx="68" cy="433" r="6" fill="#ff93aa" stroke="none" stroke-width="2.4"/>
+<text x="100" y="442" font-size="25" fill="#ff93aa" font-weight="600" text-anchor="start">planned</text>
+<text x="287" y="442" font-size="24" fill="#f6f7ff" font-weight="400" text-anchor="start">Исполнитель определён в плане</text>
 </g>
 </svg>

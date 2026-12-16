@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="503" viewBox="0 0 960 503" role="img" aria-labelledby="title desc" xml:lang="ru">
+<title id="title">Что проверять перед приёмкой</title>
+<desc id="desc">Проверка связывает поведение, реализацию и тест. Если отсутствует проверка повторного клика, этот сценарий остаётся открытым.</desc>
+<defs><linearGradient id="sky" x2="0.8" y2="1"><stop stop-color="#23224b"/><stop offset="1" stop-color="#0a1124"/></linearGradient><radialGradient id="glow"><stop stop-color="#8250ff" stop-opacity=".29"/><stop offset="1" stop-color="#6640cd" stop-opacity="0"/></radialGradient><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#cad6ff" opacity=".14"/></pattern><linearGradient id="g0" x2="1" y2=".6"><stop stop-color="#5936cc"/><stop offset="1" stop-color="#9e68ff"/></linearGradient><linearGradient id="g1" x2="1" y2=".6"><stop stop-color="#1745aa"/><stop offset="1" stop-color="#358ded"/></linearGradient><linearGradient id="g2" x2="1" y2=".6"><stop stop-color="#00665e"/><stop offset="1" stop-color="#0aa48c"/></linearGradient><linearGradient id="g3" x2="1" y2=".6"><stop stop-color="#af5116"/><stop offset="1" stop-color="#e79030"/></linearGradient><linearGradient id="g4" x2="1" y2=".6"><stop stop-color="#93274d"/><stop offset="1" stop-color="#f55880"/></linearGradient></defs>
+<rect x="0" y="0" width="960" height="503" rx="25" fill="url(#sky)" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="960" height="503" rx="25" fill="url(#grid)" stroke="none" stroke-width="1.6"/>
+<g font-family="Arial, Helvetica, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(54 48) scale(0.84)"><path d="M-20 -9 0 -19 20 -9 0 1ZM-20 0 0 10 20 0M-20 9 0 19 20 9" stroke="#c1a8ff" stroke-width="3.2" fill="none"/></g>
+<text x="92" y="59" font-size="34" fill="#f6f7ff" font-weight="700" text-anchor="start">Что проверять перед приёмкой</text>
+<text x="917" y="56" font-size="20" fill="#c1a8ff" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">35 / 50</text>
+<path d="M32 87H928" stroke="#374969" stroke-width="1.5" fill="none"/>
+<text x="51" y="139" font-size="24" fill="#c1a8ff" font-weight="600" text-anchor="start">Предмет</text>
+<text x="441" y="139" font-size="22" fill="#79ccff" font-weight="600" text-anchor="middle">Правило</text>
+<text x="577" y="139" font-size="22" fill="#79ccff" font-weight="600" text-anchor="middle">Код</text>
+<text x="713" y="139" font-size="22" fill="#79ccff" font-weight="600" text-anchor="middle">Тест</text>
+<text x="849" y="139" font-size="22" fill="#79ccff" font-weight="600" text-anchor="middle">Итог</text>
+<rect x="30" y="155" width="900" height="56" rx="16" fill="#172441" stroke="none" stroke-width="1.6"/>
+<text x="53" y="192" font-size="24" fill="#f6f7ff" font-weight="600" text-anchor="start">Товары найдены</text>
+<circle cx="441" cy="183" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(441 183) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="577" cy="183" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(577 183) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="713" cy="183" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(713 183) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="849" cy="183" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(849 183) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<rect x="30" y="217" width="900" height="56" rx="16" fill="#172441" stroke="none" stroke-width="1.6"/>
+<text x="53" y="254" font-size="24" fill="#f6f7ff" font-weight="600" text-anchor="start">Нет совпадений</text>
+<circle cx="441" cy="245" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(441 245) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="577" cy="245" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(577 245) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="713" cy="245" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(713 245) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="849" cy="245" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(849 245) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<rect x="30" y="279" width="900" height="56" rx="16" fill="#172441" stroke="none" stroke-width="1.6"/>
+<text x="53" y="316" font-size="24" fill="#f6f7ff" font-weight="600" text-anchor="start">Повтор запроса</text>
+<circle cx="441" cy="307" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(441 307) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="577" cy="307" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(577 307) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="713" cy="307" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(713 307) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="849" cy="307" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(849 307) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<rect x="30" y="341" width="900" height="56" rx="16" fill="#172441" stroke="none" stroke-width="1.6"/>
+<text x="53" y="378" font-size="24" fill="#f6f7ff" font-weight="600" text-anchor="start">Двойной клик</text>
+<circle cx="441" cy="369" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(441 369) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="577" cy="369" r="17" fill="#0c152b" stroke="#62efd2" stroke-width="2.4"/>
+<g transform="translate(577 369) scale(0.55)"><path d="M-15 0l11 11 20 -22" stroke="#62efd2" stroke-width="3.2" fill="none"/></g>
+<circle cx="713" cy="369" r="17" fill="#0c152b" stroke="#ffca79" stroke-width="2.4"/>
+<g transform="translate(713 369) scale(0.55)"><path d="M-11 -7a11 10 0 1 1 16 9q-5 2 -5 7M0 16v1" stroke="#ffca79" stroke-width="3.2" fill="none"/></g>
+<circle cx="849" cy="369" r="17" fill="#0c152b" stroke="#ffca79" stroke-width="2.4"/>
+<g transform="translate(849 369) scale(0.55)"><path d="M-11 -7a11 10 0 1 1 16 9q-5 2 -5 7M0 16v1" stroke="#ffca79" stroke-width="3.2" fill="none"/></g>
+<rect x="30" y="419" width="900" height="59" rx="16" fill="#142d3d" stroke="#28515d" stroke-width="1.6"/>
+<text x="480" y="457" font-size="24" fill="#62efd2" font-weight="600" text-anchor="middle">Каждый знак вопроса требует объяснения или новой проверки.</text>
+</g>
+</svg>

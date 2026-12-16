@@ -15,6 +15,17 @@ export function ownership(raw: string | null, file: string, agent?: string): Rec
   return raw === null ? {} : readManifest(raw, file, agent).hashes;
 }
 
+export function managedBlock(text: string) {
+  const markers = [...text.matchAll(/<!-- (?:planflow|planstage):(start|end) -->/g)];
+  const [left, right] = markers;
+  if (!markers.length) return null;
+  const old = left?.[0] === "<!-- planflow:start -->" && right?.[0] === "<!-- planflow:end -->";
+  if (markers.length !== 2 || !left || !right || (!old && (left[0] !== start || right[0] !== end))) return false;
+  const from = left.index!, close = right.index! + right[0].length;
+  const to = close + (/^\r?\n/.exec(text.slice(close))?.[0].length ?? 0);
+  return {from, to, bytes:text.slice(from, to)};
+}
+
 function difference(before: string, after: string) {
   const a = before.split("\n"),
     b = after.split("\n");
@@ -110,19 +121,14 @@ function prepareSetup(root: string, command: "init" | "update", options: InitOpt
     const before = load(instructions),
       body = before ?? "",
       desired = plan.block ? lines(body, plan.block + "\n") : "";
-    const markers = [...body.matchAll(/<!-- (?:planflow|planstage):(start|end) -->/g)];
-    const [left, right] = markers;
-    const old = left?.[0] === "<!-- planflow:start -->" && right?.[0] === "<!-- planflow:end -->";
-    if (!markers.length && !hashes[instructions]) {
+    const previous = managedBlock(body);
+    if (previous === null && !hashes[instructions]) {
       const prefix = body && !body.endsWith("\n") ? lines(body, "\n") : "";
       change(instructions, before, body + prefix + desired);
-    } else if (markers.length !== 2 || (!old && (left?.[0] !== start || right?.[0] !== end)) || !hashes[instructions]) {
+    } else if (!previous || !hashes[instructions]) {
       conflict(instructions, "Проверьте владение и границы блока " + start + " … " + end);
     } else {
-      const from = left!.index!,
-        close = right!.index! + right![0].length;
-      const to = close + (/^\r?\n/.exec(body.slice(close))?.[0].length ?? 0);
-      const block = body.slice(from, to);
+      const {from, to, bytes:block} = previous;
       if (revision(block) !== hashes[instructions] && block !== desired)
         conflict(instructions, difference(block, desired));
       else change(instructions, before, body.slice(0, from) + desired + body.slice(to));

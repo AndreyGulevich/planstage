@@ -1,12 +1,81 @@
 import { digest, intentOf } from '../hash.mjs'
 
-export { digest as decisionPolicyDigest, intentOf as decisionRevision }
+export { intentOf as decisionRevision }
+
+// Язык и раскладка новых планов не влияют на допуск к существующему плану.
+// Полная конфигурация по-прежнему участвует в просмотре и контроле записи.
+function decisionPolicy(policy) {
+  const result = { ...policy }
+  if (['ru', 'en'].includes(result.language)) delete result.language
+  if (result.storage && typeof result.storage === 'object' && !Array.isArray(result.storage) &&
+      (['file', 'directory'].includes(result.storage.layout) || !Object.keys(result.storage).length)) {
+    const { layout, ...constraints } = result.storage
+    if (Object.keys(constraints).length) result.storage = constraints
+    else delete result.storage
+  }
+  return result
+}
+
+export const decisionPolicyDigest = policy => digest(decisionPolicy(policy))
+
+// В прежних записях решений сохранён SHA-256 всей политики. Сверяем
+// только варианты двух известных параметров, сохраняя каждое другое поле.
+function priorDigests(policy) {
+  const rules = decisionPolicy(policy)
+  const values = new Set()
+  const languages = Object.hasOwn(rules, 'language') ? [undefined] : [undefined, 'ru', 'en']
+  for (const language of languages) {
+    const variant = { ...rules, ...(language && { language }) }
+    values.add(digest(variant))
+    if (rules.storage === undefined) values.add(digest({ ...variant, storage: {} }))
+    if (rules.storage !== undefined && (!rules.storage || typeof rules.storage !== 'object' ||
+        Array.isArray(rules.storage) || Object.hasOwn(rules.storage, 'layout'))) continue
+    for (const layout of ['file', 'directory']) values.add(digest({ ...variant, storage: { ...rules.storage, layout } }))
+  }
+  return values
+}
+
+export function policyIdentity(policy) {
+  const policyDigest = decisionPolicyDigest(policy)
+  let prior
+  const matchesPolicy = value => value === policyDigest || hash(value) && (prior ??= priorDigests(policy)).has(value)
+  return { policyDigest, matchesPolicy }
+}
 
 export const text = value => typeof value === 'string' && value.trim().length > 0
 export const own = (map, key) => map && Object.hasOwn(map, key) ? map[key] : undefined
 export const validTime = time => text(time) && Number.isFinite(Date.parse(time))
 export const fresh = (record, now) => validTime(now) && validTime(record?.expiresAt) && Date.parse(record.expiresAt) > Date.parse(now)
 export const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+const decisionFields = ['id', 'source', 'type', 'principal', 'revision', 'originalRevision', 'operationId',
+  'result', 'scopeResult', 'policyDigest', 'decision', 'at', 'authorized', 'independent', 'expiresAt', 'supersedes',
+  'superseded', 'revoked', 'generation']
+const pick = (record, keys) => Object.fromEntries(keys.filter(k =>
+  ['string', 'number', 'boolean'].includes(typeof own(record, k))).map(k => [k, record[k]]))
+
+export function validApprovalFields(record) {
+  return (record.principal === undefined || text(record.principal)) &&
+    (record.remarks === undefined || Array.isArray(record.remarks) && record.remarks.every(r =>
+      text(r?.id) && ['required', 'resolved'].every(k => r[k] === undefined || typeof r[k] === 'boolean') &&
+      ['text', 'response', 'author'].every(k => r[k] === undefined || typeof r[k] === 'string')))
+}
+
+export function publicApproval(record) {
+  const subject = typeof record.subject === 'string' ? record.subject : pick(record.subject, ['kind', 'id'])
+  const scope = record.scope ? pick(record.scope, ['kind', 'id']) : undefined
+  const remarks = Array.isArray(record.remarks) ? record.remarks.map(r =>
+    pick(r, ['id', 'text', 'required', 'resolved', 'response', 'author'])) : undefined
+  return { ...pick(record, decisionFields), subject, scope, remarks }
+}
+
+export function publicEvidence(used) {
+  return {
+    approvals: [...new Set(used.approvals)].map(publicApproval),
+    exceptions: used.exceptions.map(e => pick(e, [...decisionFields, 'subject', 'kind', 'condition', 'reason',
+      'responsible', 'followUp', 'revised']))
+  }
+}
 
 // Время последнего опроса проверяется при каждом решении. Только его сдвиг
 // при том же доказательстве не требует повторного согласования.
@@ -23,10 +92,13 @@ export function evidenceInputs(facts) {
 export function outcome(input) {
   const { plan, action, actor, unit, facts = {}, policy = {} } = input
   const revision = intentOf(plan)
-  const policyDigest = digest(policy)
+  const { policyDigest, matchesPolicy } = policyIdentity(policy)
+  const used = { approvals: [], exceptions: [] }
   const reasons = []
   const warnings = []
-  const subject = { project: plan.project, plan: plan.id, generation: plan.generation, unit: unit ?? null }
+  const measurements = []
+  const subject = { project: plan.project, plan: plan.id, generation: plan.generation, unit: unit ?? null,
+    ...input.acceptanceScope }
   const block = (code, message, target = unit) => reasons.push({ status: 'BLOCKED', code, message, target })
   const unknown = (code, message, target = unit) => reasons.push({ status: 'UNKNOWN', code, message, target })
   const warn = (code, message, target = unit) => warnings.push({ code, message, target })
@@ -36,13 +108,14 @@ export function outcome(input) {
   const merge = result => {
     reasons.push(...result.reasons)
     warnings.push(...(result.warnings ?? []))
+    measurements.push(...(result.measurements ?? []))
   }
   function finish(extra = {}) {
     const status = reasons.some(r => r.status === 'BLOCKED') ? 'BLOCKED' : reasons.length ? 'UNKNOWN' : 'READY'
     const fingerprint = digest({ subject, action, actor, policyDigest, plan, facts: evidenceInputs(facts), status, reasons })
-    return { version: 1, subject, action, unit, revision, policyDigest, status, reasons, warnings, fingerprint, ...extra }
+    return { version: 1, subject, action, unit, revision, policyDigest, status, reasons, warnings, fingerprint, ...(measurements.length && { measurements }), ...extra }
   }
-  return { revision, policyDigest, reasons, block, unknown, warn, need, merge, finish }
+  return { revision, policyDigest, matchesPolicy, reasons, block, unknown, warn, need, merge, finish, used, measurements }
 }
 
 // null означает подтверждённое отсутствие, undefined — отсутствие наблюдения.
@@ -69,6 +142,17 @@ export function descendants(plan, unit) {
   return plan.units.filter(item => ids.has(item.id))
 }
 
+export function scopeIds(plan, unit) {
+  if (!plan) return new Set(unit ? [unit] : [])
+  const ids = new Set(descendants(plan, unit).map(u => u.id))
+  for (let id = unit; id;) {
+    id = plan.units.find(u => u.id === id)?.parent
+    if (!id || ids.has(id)) break
+    ids.add(id)
+  }
+  return ids
+}
+
 export function leaves(plan, unit) {
   const parents = new Set(plan.units.map(u => u.parent))
   return descendants(plan, unit).filter(u => !parents.has(u.id))
@@ -77,4 +161,29 @@ export function leaves(plan, unit) {
 export function done(plan, unit) {
   const required = leaves(plan, unit).filter(item => item.required !== false)
   return required.length > 0 && required.every(item => item.kind !== 'group' && item.progress === 'done')
+}
+
+// Строки старого протокола обозначают только план или единицу работы.
+// Требование всегда указывается явно, даже когда его ID уникален.
+export function acceptanceScope(plan, value) {
+  const id = typeof value === 'string' ? value : value?.id
+  if (!text(id)) return
+  const kind = typeof value === 'string' ? (id === 'plan' ? 'plan' : plan.units?.find(u => u.id === id)?.kind) : value.kind
+  if (kind === 'plan') return id === 'plan' || id === plan.id ? { kind, id: plan.id } : undefined
+  if (id === 'plan') return
+  if (kind === 'requirement') {
+    if (plan.requirements?.some(d => d.id === id)) return { kind, id }
+  } else if (['task', 'stage', 'group'].includes(kind) &&
+      plan.units?.some(u => u.id === id && u.kind === kind && !u.retired)) return { kind, id }
+}
+
+export const sameScope = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id
+export const acceptanceUnit = scope => ['task', 'stage', 'group'].includes(scope?.kind) ? scope.id : undefined
+
+export function requestScope(plan, { unit, subject }) {
+  const work = typeof unit === 'string' ? acceptanceScope(plan, unit) : undefined
+  const scope = subject === undefined ? work ?? acceptanceScope(plan, 'plan') :
+    typeof subject === 'object' && acceptanceScope(plan, subject)
+  if (!scope || unit !== undefined && (!acceptanceUnit(work) || !sameScope(work, scope))) throw Error('INVALID_SUBJECT')
+  return scope
 }

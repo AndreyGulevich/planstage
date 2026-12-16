@@ -61,22 +61,22 @@ export function emptyProject() {
 
 export function project(schema = "standard", provider) {
   const { cwd, git, run } = emptyProject();
-  const init = ["init", "--agents", "none", "--non-interactive", "--schema", schema];
+  const init = ["init", "--schema-version", "4", "--agents", "none", "--non-interactive", "--schema", schema];
   if (provider) init.push("--provider", provider);
   const preview = run([...init, "--dry-run"]);
   assert.ok(!existsSync(join(cwd, ".planstage")));
   run([...init, "--revision", preview.revision]);
-  return commands({cwd,git,run},schema);
+  return commands({cwd,git,run},schema,"4");
 }
 
 export function legacyProject(schema = "standard", provider) {
   const f = emptyProject();
   installLegacy(f.cwd,{schema,provider});
-  return commands(f,schema);
+  return commands(f,schema,"2");
 }
 
-function commands({cwd,git,run},schema) {
-  const create = ["create", "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"];
+function commands({cwd,git,run},schema,version) {
+  const create = ["create", "--schema-version", version, "--slug", "timer", "--name", "Таймер", "--issue", "TEST-1", "--base", "main"];
   if (schema === "enterprise") {
     git("update-ref","refs/remotes/origin/next","HEAD");
     create.splice(-2,2,"--delivery","mr","--target","next");

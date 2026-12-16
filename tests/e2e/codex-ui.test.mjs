@@ -496,7 +496,7 @@ test("Терминал, Моя работа, конструктор и Codex и�
   assert.equal(draftPreview.actor, actor);
   assert.equal(preview.target.actor, actor);
   assert.equal(run(["builder","preview"],0,JSON.stringify(input)).actor,actor);
-  assert.equal(run(["create","--name","New","--slug","new","--issue","TASK-1","--dry-run"]).actor,actor);
+  assert.equal(run(["create","--schema-version","4","--name","New","--slug","new","--issue","TASK-1","--dry-run"]).actor,actor);
   await tab.call("selectActor",{actor:"bob"});
   assert.deepEqual((await call("create",{...input,digest:draftPreview.digest})).reasons,["STALE_PREVIEW"]);
   assert.deepEqual((await call("codexSend",confirm(preview))).reasons,["ACTOR_CHANGED"]);
@@ -506,7 +506,7 @@ test("Терминал, Моя работа, конструктор и Codex и�
   ready(await call("codexSend",confirm(second)));
   const history = ready(await call("codexHistory",{plan})).value;
   assert.equal(history.length,1);
-  assert.equal(run(["create","--name","New","--slug","new","--issue","TASK-1","--dry-run","--actor","alice"]).actor,"alice");
+  assert.equal(run(["create","--schema-version","4","--name","New","--slug","new","--issue","TASK-1","--dry-run","--actor","alice"]).actor,"alice");
   assert.deepEqual(ready(await call("codexHistory",{plan})).value,history);
   assert.deepEqual(ready(await call("codexHistory",{plan,actor:"alice"})).value,[]);
 });

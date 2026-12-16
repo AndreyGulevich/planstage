@@ -16,6 +16,8 @@ export function list() {
   }));
   return {...ready(),clients};
 }
+const migration={plan:["propose","continue"],planning:["planstage-planning"],implement:["next","context","begin","finish"],
+  review:["review"],revise:["revise"],complete:["complete","receipt"],"verify-change":["checks","verify"]};
 function binding(path) {
   const info=stat(path);
   return info?[info.dev,info.ino]:null;
@@ -49,7 +51,14 @@ function exportSkill(directory,input,write) {
     });
     if(files.some(file=>file.action==="conflict"))
       return {...failure("CLIENT_CONFLICT","BLOCKED","Сохраните отличающийся файл и сверьте его с пакетом."),clients,files};
-    const view=digest({bindings,clients,dirs,files});
+    const mappings=Object.entries(migration).map(([from,actions])=>({from,actions,separate:from==="planning"}));
+    const conflicts=[];
+    for(const target of paths) for(const {from} of mappings) {
+      const path=target.replace(/planstage\/SKILL.md$/,"planstage-"+from+"/SKILL.md");
+      const prior=read(root,path);
+      if(prior!==null && prior!==bundledSkill(from)) conflicts.push({path,action:"preserve",before:sha256(prior)});
+    }
+    const view=digest({bindings,clients,dirs,files,mappings,conflicts});
     if(write) {
       if(input.digest!==view) return failure("STALE_PREVIEW");
       const changes=files.filter(f=>f.action==="create").map(({path})=>({path,before:null,after:text}));
@@ -61,7 +70,7 @@ function exportSkill(directory,input,write) {
         }
       });
     }
-    return {...ready(),clients,dirs,files,digest:view,applied:write};
+    return {...ready(),clients,dirs,files,mappings,conflicts,digest:view,applied:write};
   } catch {
     return failure("CLIENT_PATH","BLOCKED","Проверьте пути и доступ к файлам, затем повторите просмотр.");
   }
