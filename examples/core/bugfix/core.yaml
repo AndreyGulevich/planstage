@@ -1,0 +1,5 @@
+version: 3
+project: demo-bugfix
+schema: standard
+type: bugfix
+workflow: quick

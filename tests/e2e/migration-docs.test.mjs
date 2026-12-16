@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { codeBlocks } from "../helpers/doc-examples.mjs";
-import { emptyProject, legacyProject, project } from "../helpers/packed.mjs";
+import { emptyProject, legacyProject, project, temp } from "../helpers/packed.mjs";
+import { installed } from "../helpers/scenario.mjs";
 
 const guide = "docs/migration.md";
 function command(prefix, path = guide) {
@@ -13,6 +14,94 @@ function command(prefix, path = guide) {
   // run добавляет --json и передаёт пустой stdin. Команды не исполняются оболочкой.
   return line.replace(/ < \/dev\/null$/, "").split(/\s+/).slice(1).filter(word => word !== "--json");
 }
+
+for (const path of ["docs/schemas.md", "docs/schemas.ru.md"]) {
+  test(path + " показывает standard до init и фактическую схему после него", () => {
+    const { cwd, run } = emptyProject();
+    assert.equal(run(command("config ", path)).schema, "standard");
+    assert.equal(existsSync(join(cwd, ".planstage")), false);
+    run(["init", "--schema-version", "4", "--schema", "strict", "--agents", "none"]);
+    assert.equal(run(command("config --json", path)).schema, "strict");
+  });
+}
+
+test("Обычный init создаёт Core в новом проекте и подключает реестр в клоне v4", () => {
+  const init = command("init --json", "docs/coordination.md");
+  const fresh = emptyProject();
+  assert.equal(fresh.run(init).schemaVersion, 5);
+  const source = project(), clone = emptyProject();
+  for (const dir of [".planstage", "docs"])
+    cpSync(join(source.cwd, dir), join(clone.cwd, dir), { recursive: true });
+  const { registry } = clone.run(init);
+  assert.equal(registry.status, "READY");
+  assert.equal(registry.protocol, 3);
+  assert.equal(existsSync(join(clone.cwd, ".planstage/core.yaml")), false);
+});
+
+test("Привязка v4 запрещает даже просмотр карты migrate-delivery", () => {
+  const { run } = project();
+  const file = join(temp, "map.json");
+  writeFileSync(file, JSON.stringify({ config: run(["config"]), plans: [] }));
+  const preview = command('migrate-delivery --map "$MAP" --dry-run');
+  const result = run(preview.map(arg => arg === '"$MAP"' ? file : arg), 2);
+  assert.match(result.errors[0].message, /подключён к реестру/);
+});
+
+for (const path of [guide, "guide/legacy.md"]) {
+  test(path + " обновляет проект и навыки v4 только со своими редакциями", () => {
+    const { cwd, run, create } = project();
+    const plan = join(cwd, run(create).path);
+    const original = readFileSync(plan);
+    run(["agent", "install", "--agents", "codex"]);
+    // Изменяем только отступы, чтобы оба просмотра предложили запись без подмены версий и хешей.
+    for (const file of [".planstage/manifest.json", ".agents/skills/.planstage.json"]) {
+      const location = join(cwd, file);
+      writeFileSync(location, JSON.stringify(JSON.parse(readFileSync(location))));
+    }
+    const update = (operation, own, other) => {
+      const preview = command(operation + " --dry-run", path);
+      const apply = command(operation + " --revision", path);
+      const { revision, files } = run(preview);
+      assert.ok(files.length);
+      const args = value => apply.map(word => word === own ? value : word);
+      assert.match(run(args(other), 2).errors[0].message, /--dry-run/);
+      assert.deepEqual(run(args(revision)).files, files);
+      assert.deepEqual(run(preview).files, []);
+      return revision;
+    };
+    const agent = "agent update --agents codex";
+    const old = run(command(agent + " --dry-run", path));
+    const projectRevision = update("update", '"$PROJECT_REV"', old.revision);
+    update(agent, '"$SKILLS_REV"', projectRevision);
+    assert.deepEqual(readFileSync(plan), original);
+    assert.equal(existsSync(join(cwd, ".planstage/core.yaml")), false);
+  });
+}
+
+test("Повторная итоговая проверка v5 через доверенный клиент открывает приёмку", async () => {
+  const [request] = codeBlocks("docs/core-migration.ru.md", "json");
+  assert.ok(request, "Запрос повторной проверки CHECK");
+  const { createPlanStageCore } = await installed();
+  const { cwd: root } = emptyProject();
+  const runner = { version: "1", noFilesReason: "Проверка таймера в памяти",
+    run: () => ({ passed: true, observed: "60 секунд", selected: 1, executed: 1, failed: 0, skipped: 0 }) };
+  const api = createPlanStageCore({ root, runners: { C: runner } });
+  const apply = async input => {
+    const view = await api.preview(input);
+    assert.equal(view.status, "READY", JSON.stringify(view.reasons));
+    const result = await api.apply({ ...input, operationId: view.operationId, digest: view.digest });
+    assert.equal(result.status, "READY", JSON.stringify(result.reasons));
+    return result;
+  };
+  const id = "timer";
+  await apply({ id, action: "create", title: "Таймер", tasks: ["Запустить"], checks: [{ id: "C", type: "unit" }] });
+  await apply({ id, action: "finish", unit: "T-01" });
+  const complete = { id, action: "complete" };
+  assert.notEqual((await api.preview(complete)).status, "READY");
+  const result = await apply(JSON.parse(request));
+  assert.deepEqual(result.outcome.results.map(check => check.id), ["C"]);
+  assert.equal((await api.preview(complete)).status, "READY");
+});
 
 test("При переходе с 0.6.1 пример с registryFormat 3 явно выбирает прежний установщик", () => {
   const section = readFileSync(guide, "utf8").split("## From 0.6.1")[1].split("###")[0];

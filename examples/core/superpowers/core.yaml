@@ -1,0 +1,5 @@
+version: 3
+project: demo-superpowers
+schema: standard
+workflow: superpowers
+type: feature

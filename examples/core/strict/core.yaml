@@ -1,0 +1,21 @@
+version: 3
+project: demo-strict
+schema: strict
+type: feature
+workflow: quick
+allowedSchemas: [strict]
+allowedTypes: [feature]
+allowedWorkflows: [quick]
+review:
+  plan:
+    required: true
+    type: architecture
+    sources: [user]
+checks:
+  policy: strict
+  rules:
+    - id: C-01
+      type: unit
+      files: [copy.json]
+acceptance:
+  mode: automatic

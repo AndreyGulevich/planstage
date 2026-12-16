@@ -4,6 +4,8 @@
 
 ## Подготовка
 
+[Состав документов по схемам и типам](core-configuration.ru.md#как-собрать-состав-плана) · [Готовый процесс команды](core-configuration.ru.md#как-добавить-правила-команды) · [Примеры планов](../examples/core/README.md)
+
 Прикладной API `createPlanStageCore({root, sources, ...})` позволяет начать до создания плана. Вызов `api.read({action:'explore', query:'таймер'})` ищет разрешённые планы и правила в зарегистрированных источниках. Результат содержит `plans`, `rules`, `decisions`, `alternatives` и `questions`. Для уже принятых решений поиск учитывает и завершённые планы. У правила есть ID источника, у текстов из плана есть ID плана и раздел. Поле `partial` отмечает неполноту ответа, `unavailable` перечисляет недоступные для поиска источники. Поиск ничего не записывает.
 
 В просмотре `propose` и `revise` поле `proposal` собирает цель, границы, варианты, вопросы, риски и дельты. После сохранения черновика запрос `api.read({action:'continue',id})` возвращает в `nextNodes` только незавершённые узлы с готовыми предшественниками. В просмотре `revise` поле `impact` перечисляет затронутые документы, зависимости, проверки и решения вместе с областью повторного ревью. При изменении цели `impact.suggestion` предлагает связанный план через `follow-up`.
@@ -17,6 +19,8 @@
 | spec-driven | proposal, затем параллельно requirements и design, после обоих tasks |
 | superpowers | research, options, design с согласованием, implementation, tasks |
 | Именованный процесс | Узлы из `policy.workflows[имя].nodes` |
+
+Для `superpowers` используйте [практикум по согласованию решения](core-superpowers.ru.md) и [пример standard + feature](../examples/core/superpowers/core.yaml). Редакцию узла берут из `planning.nodes` ответа `status` или `continue`. В прикладном API доверенный `observe` передаёт решение в `planning.approvals.design`. При прямом вызове `corePlanning.planningStatus` та же запись находится в `facts.approvals.design`. Успешное `review` документа не снимает `PLANNING_APPROVAL`. После изменения входов узла запросите согласие с новой редакцией.
 
 `plan.documents` содержит по ID строку либо объект с `text` и именованными `sections`. У задач используется `plan.units`. Узел задают поля `id`, `role`, `dependsOn`, `sections`, `approval`, `skipIf`. Неизвестная ссылка, повтор и цикл считаются ошибками структуры. Для пропуска требуется одновременно `facts.conditions[skipIf] === true` и `facts.skips[id] = {revision, reason}`. Согласование задаётся через `facts.approvals[id] = {revision, approved:true}`. Отзыв и изменение входов делают согласование неприменимым. Эти факты поставляет доверенный интегратор.
 

@@ -1,0 +1,12 @@
+version: 3
+project: demo-parallel
+schema: lightweight
+type: feature
+workflow: quick
+coordination:
+  mode: self
+  registry: local
+  identity: local
+  exclusivity: files
+execution:
+  order: parallel

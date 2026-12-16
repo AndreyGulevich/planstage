@@ -19,7 +19,7 @@ for portable profiles configure `provider`, `workflow.delivery` and, if needed, 
 The first three schemas are portable. In `strict`, add links such as `FR-01 → ST-01 → CHECK-01`
 to `traceability` using real IDs from the plan.
 
-Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion` 2, 3 or 4. All three store `strategy`. Managed plans (v3 and v4) also expose `composition` in the API. Writing v4 requires [registry format 3](migration.md#registry-format-3). [Migrate older configurations and plans](migration.md#catalog-migration) before changing schemas.
+Project settings use `version: 2` and schema definitions use `version: 1`. The plan header uses `schemaVersion` 2, 3 or 4. All three store `strategy`. Managed plans (v3 and v4) also expose `composition` in the API. Writing v4 requires [registry format 3](migration.md#registry-format-3). If project settings or plans still use v1, [check the migration procedure](migration.md#catalog-migration) before changing schemas.
 
 For [enterprise and its descendants](plan-delivery.md#enterprise), inherit the fixed sections with `sections: {}`. A child can add required workflow flags and narrow `planDelivery`. Project, inherited and trusted permissions intersect. Omit `workflow.delivery` and the configuration key `schemaVersion`.
 
@@ -29,11 +29,13 @@ with `./node_modules/.bin/planstage`.
 ```sh
 planstage schema list
 planstage schema validate standard --json
-planstage config --json
+planstage config --schema standard --json
 ```
 
 The first command lists available names. The second shows sections and rules after inheritance.
-The third shows the effective project settings.
+Before initialization the third command previews the defaults for `standard` without creating files.
+In an empty directory, plain `config` may report `planDelivery.version`. There is no catalog to migrate.
+After `init --schema-version 4`, use `planstage config --json` without an override to see the project's actual settings.
 
 ## Add team sections
 

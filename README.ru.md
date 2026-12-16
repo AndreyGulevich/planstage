@@ -14,6 +14,8 @@
 | [4. Проверка и приёмка](guide/verification.md) | Доказательства, согласования и протокол | 35–42 |
 | [5. Продолжение разработки](guide/continuation.md) | Изменение требований, история и перенос | 43–50 |
 
+Уже знаете, как работает ваша команда? Возьмите [готовую пару конфигурации и плана](https://github.com/Krivega/planstage/blob/main/examples/core/README.md). Для работы с агентами есть примеры резервирования задач, назначения координатором и [согласования решения с Superpowers](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md). Для действующего проекта сначала выберите [вариант обновления](guide/legacy.md#обновление-и-возврат).
+
 ## Сборка и установка
 
 Здесь описана локальная предварительная сборка **0.16.0-alpha.4**. Для запуска нужны Node.js 22.12 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
@@ -167,6 +169,7 @@ echo '{"id":"search","generation":1}' | "$PF" core receipt --json
 
 ### Где искать подробности
 
+- [Приоритеты настроек и обязательные документы](https://github.com/Krivega/planstage/blob/main/docs/core-configuration.ru.md) · [Пример с запуском проверки и приёмкой](https://github.com/Krivega/planstage/blob/main/examples/core/README.md#строгий-процесс-с-реальной-проверкой)
 - [Справочник Core](https://github.com/Krivega/planstage/blob/main/docs/core.ru.md) · [Планирование](https://github.com/Krivega/planstage/blob/main/docs/core-planning.ru.md) · [Правила принятия решений](https://github.com/Krivega/planstage/blob/main/docs/core-decisions.ru.md)
 - [Экспорт навыка](https://github.com/Krivega/planstage/blob/main/docs/core-clients.ru.md) · [Переход с прежних форматов](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md) · [Проверка сборки](https://github.com/Krivega/planstage/blob/main/docs/core-qualification.ru.md)
 - [Подготовка выпуска для сопровождающих](https://github.com/Krivega/planstage/blob/main/skills/planstage-release/SKILL.md)

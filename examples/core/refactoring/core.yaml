@@ -1,0 +1,11 @@
+version: 3
+project: demo-refactoring
+schema: lightweight
+type: refactoring
+workflow: quick
+coordination:
+  mode: planned
+  registry: local
+  identity: local
+  planned:
+    T-01: alice

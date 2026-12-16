@@ -4,6 +4,18 @@
 
 Для эксперимента из введения подходят настройки по умолчанию. Для командной разработки отделите состав документа от правил, по которым принимают решения.
 
+## Выберите отправную точку
+
+| Если вы хотите | С чего начать |
+|---|---|
+| Исправить дефект или изучить проблему | [Воспроизведение ошибки](https://github.com/Krivega/planstage/blob/main/examples/core/bugfix/plan.json) или [исследование](https://github.com/Krivega/planstage/blob/main/examples/core/research/plan.json) |
+| Согласовать изменения API и интерфейса | [Функция по ТЗ](https://github.com/Krivega/planstage/blob/main/examples/core/feature/plan.json) или [Superpowers с согласованием проекта решения](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md) |
+| Разделить задачи между агентами | [Свободный выбор задач](https://github.com/Krivega/planstage/blob/main/examples/core/parallel/core.yaml) или [назначение координатором](https://github.com/Krivega/planstage/blob/main/examples/core/coordinator/core.yaml) |
+| Принимать работу по результату теста | [Ревью и запуск проверки на реальном файле](https://github.com/Krivega/planstage/blob/main/examples/core/README.md#строгий-процесс-с-реальной-проверкой) |
+| Ввести собственные правила | [Набор команды с шаблоном, схемой и обязательной проверкой](https://github.com/Krivega/planstage/blob/main/examples/core/custom/core.yaml) |
+
+В [каталоге примеров](https://github.com/Krivega/planstage/blob/main/examples/core/README.md) для каждого подхода есть `core.yaml` и `plan.json`. Выберите пару из той же копии исходников, что и пакет. Попробуйте её в отдельном Git-проекте, затем перенесите в свой проект только нужные правила.
+
 ![Схема задаёт состав, тип задачи добавляет требования, процесс задаёт порядок подготовки, политики определяют разрешённые действия.](../assets/planstage-policy.ru.svg)
 
 ## Глубина документации
@@ -12,7 +24,9 @@
 
 ![У lightweight минимальные требования. Standard расширяет описание, strict добавляет связи и доказательства. Enterprise задаёт свой состав документов.](../assets/planstage-schemas.ru.svg)
 
-Схема `enterprise` задаёт собственный набор документов. Ей нужен структурированный список проверок, даже если в тексте уже есть раздел о тестировании. Старые правила enterprise v4 описаны в [справочнике](legacy.md).
+Схема `standard` требует `scope`, `architecture`, `risks` и `requirements`. Схема `strict` добавляет `traceability`, `evidence` и `limits`. Эти поля требуют заполненного текста. Для ограничения размера изменений задайте `execution.size`, для обязательного теста — [правила проверок и обработчик](verification.md#какие-проверки-повторить).
+
+У `enterprise` свой [набор из 21 документа](https://github.com/Krivega/planstage/blob/main/docs/core-configuration.ru.md#как-собрать-состав-плана) и обязательный структурированный список `checks`. Раздела о тестировании в тексте недостаточно. Старые правила enterprise v4 описаны в [справочнике](legacy.md).
 
 ## Тип задачи
 
@@ -22,7 +36,7 @@
 
 ## Конфигурация и файлы
 
-В новом каталоге можно сначала вызвать `npx --offline planstage init --schema lightweight --language ru`. Если файл настроек уже создан, сохраните его `project`. Следующий пример предназначен для отдельного проекта с ручной приёмкой.
+В новом каталоге с установленным пакетом можно сначала вызвать `npx --offline planstage init --schema lightweight --language ru`. Файл настроек v5 называется `.planstage/core.yaml`. Если он уже создан, сохраните его `project`. Следующий пример предназначен для отдельного проекта с ручной приёмкой.
 
 ```yaml
 version: 3
@@ -38,11 +52,15 @@ acceptance:
 
 ![В примере конфигурации версии 3 выбраны лёгкая схема, быстрый процесс, один владелец и ручная приёмка.](../assets/planstage-config.ru.svg)
 
-Здесь `version: 3` относится к файлу настроек, `v5` — к плану. Для работы по схеме из первой главы задайте `workflow: spec-driven` до создания нового плана. Подготовьте документы предложения, требований и проектирования до активации. Если политика задаётся кодом интегратора, подключайте тот же доверенный набор во всех клиентах.
+Здесь `version: 3` относится к файлу настроек, `v5` — к плану. Для работы по ТЗ из первой главы задайте `workflow: spec-driven` до создания нового плана. После `proposal` можно параллельно готовить `requirements` и `design`, затем задачи. Требования схемы и типа тоже сохраняются.
+
+Значения `schema`, `type` и `workflow` можно переопределить в новом плане. Чтобы исключить более слабую схему, укажите, например, `schema: strict` и `allowedSchemas: [strict]`. Для типов и процессов есть `allowedTypes` и `allowedWorkflows`. Клиент с `policy` заменяет одноимённые разделы целиком. В [справочнике](https://github.com/Krivega/planstage/blob/main/docs/core-configuration.ru.md#как-объединяются-настройки-api-и-yaml) разобрано, как случайно не отключить ручную приёмку.
 
 ![План хранится в файле или каталоге. Журнал локальных операций отделён от плана, а протоколы сохраняются по поколениям.](../assets/planstage-storage.ru.svg)
 
-Один файл удобен для маленькой задачи. При `layout: directory` основной документ находится в `docs/plans/search/plan.md`, отдельные документы можно разнести по частям. Изменение раскладки выполняйте операцией `layout`. Не публикуйте локальный журнал. В проекте без Git он находится в `.planstage/local-v5/`, с Git — в общем каталоге Git под `planstage-v5`.
+По умолчанию план хранится в одном файле. Для каталога добавьте в `core.yaml` строку `storage: { layout: directory }`. На верхнем уровне YAML поле `layout` вызовет `CONFIG_INVALID`. В [примере с владельцем](https://github.com/Krivega/planstage/blob/main/examples/core/owner/core.yaml) основной документ имеет путь `docs/plans/<id>/plan.md`. Посмотрите язык и раскладку новых планов через `npx --offline planstage core settings inspect --json`. Раскладку существующего плана меняйте операцией `layout`.
+
+Не публикуйте локальный журнал. В проекте без Git он находится в `.planstage/local-v5/`, с Git — в общем каталоге Git под `planstage-v5`.
 
 ## Исполнители и резервы
 
@@ -62,6 +80,6 @@ acceptance:
 
 ![При лимите в 100 строк 65 добавленных и 40 удалённых дают 105 строк изменений. В жёстком режиме возникает блокировка.](../assets/planstage-limits.ru.svg)
 
-Политика `execution.size.task` может предупредить о превышении в режиме `warn` или заблокировать действие в режиме `hard`. Для жёсткой проверки нужен точный разбор изменений. Если работу приходится разделить, сохраните связи с требованиями и проверками.
+Политика `execution.size.task` может предупредить о превышении в режиме `warn` или заблокировать действие в режиме `hard`. В [примере миграции](https://github.com/Krivega/planstage/blob/main/examples/core/migration/core.yaml) без измерений клиента начало работы вернёт `UNKNOWN / SIZE_UNKNOWN`, а при 105 строках — `BLOCKED / SIZE_LIMIT`. Если работу приходится разделить, сохраните связи с требованиями и проверками.
 
 [Политики и полномочия](https://github.com/Krivega/planstage/blob/main/docs/core-decisions.ru.md) · [Дальше — поручение агенту](agents.md)

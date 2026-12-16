@@ -36,7 +36,7 @@
 
 **Автономность задаёте вы.** Можно работать одному, поручить этапы нескольким агентам или оставить обязательное ревью за человеком. Запуск агентов и подключение внешних проверок требуют настройки выбранного клиента.
 
-[Настройка процесса](guide/configuration.md) · [Поручение агенту](guide/agents.md)
+[Настройка процесса](guide/configuration.md) · [Готовые конфигурации и планы](https://github.com/Krivega/planstage/blob/main/examples/core/README.md) · [Поручение агенту](guide/agents.md)
 
 ## Первый план
 
@@ -55,6 +55,8 @@ npx --offline planstage ui --core
 
 [Пройти пример от черновика до протокола →](README.ru.md#первый-план)
 
+Если ТЗ и задачи уже подготовлены, `core create` позволяет сразу создать активный план. Сначала запросите `--preview` и сверьте результат. Для обязательного ревью до активации начните с черновика. [Когда использовать каждый вариант](https://github.com/Krivega/planstage/blob/main/docs/core-configuration.ru.md).
+
 Для существующего проекта v2–v4 начните с [диагностики и переноса на копии](guide/continuation.md#переход-на-v5). При прежней конфигурации обычный `create` может вернуть `MIGRATION_REQUIRED`. Для прежнего конструктора предусмотрен `planstage ui` без `--core`.
 
 ## Как объективно принять результат
@@ -72,6 +74,7 @@ npx --offline planstage ui --core
 ## Документация
 
 - **[Иллюстрированное руководство](README.ru.md)** — пять глав и сквозной пример с поиском.
+- [Конфигурации Core v5](https://github.com/Krivega/planstage/blob/main/examples/core/README.md) · [Работа с Superpowers](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md) · [Обновление пакета и перенос планов](guide/legacy.md#обновление-и-возврат)
 - [Core и JavaScript API](https://github.com/Krivega/planstage/blob/main/docs/core.ru.md) · [Границы проверки интеграций](https://github.com/Krivega/planstage/blob/main/docs/core-external-qualification.ru.md)
 - [Справочник по прежним форматам](guide/legacy.md) · [История версий](https://github.com/Krivega/planstage/blob/main/CHANGELOG.md) · [Лицензия MIT](LICENSE)
 

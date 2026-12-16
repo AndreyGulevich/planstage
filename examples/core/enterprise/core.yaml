@@ -1,0 +1,14 @@
+version: 3
+project: demo-enterprise
+schema: enterprise
+type: feature
+workflow: quick
+delivery:
+  strategy: plan
+  provider: gitlab
+  server: git.example.invalid
+  target: main
+  exactHead: true
+  jobs: [test]
+acceptance:
+  mode: manual

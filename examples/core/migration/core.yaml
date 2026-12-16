@@ -1,0 +1,11 @@
+version: 3
+project: demo-migration
+schema: standard
+type: migration
+workflow: quick
+execution:
+  order: sequential
+  size:
+    task:
+      mode: hard
+      limit: 100

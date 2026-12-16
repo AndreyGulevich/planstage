@@ -2,7 +2,16 @@
 
 ## Default plan format
 
-Plain `planstage create` now writes a v5 draft using Core. In a new directory, `planstage init` creates `.planstage/core.yaml`. For an existing installation, start with `planstage core migrate inspect --json` and follow the [migration guide](core-migration.ru.md). Until migration completes, plain creation returns `MIGRATION_REQUIRED`.
+Plain `planstage create` writes a v5 draft using Core. In a new directory, `planstage init` creates `.planstage/core.yaml`. With a previous project configuration, plain creation returns `MIGRATION_REQUIRED` until migration completes. Installing the package preserves the existing plan format.
+
+| Goal | Procedure |
+| --- | --- |
+| Keep v2–v4 with configuration version 2 | For a supported local v2 installation or a connected format 3 registry, [update managed files and installed skills](#managed-installations) using separate previews. Check [registry compatibility](#registry-format-3) first. |
+| Convert v1 settings or plans to v2 | Follow [catalog migration](#catalog-migration) before managed updates. With a registry binding, only inventory is available. |
+| Switch v2–v4 to Core v5 | Start with `planstage core migrate inspect --json` on an isolated copy. Follow the [migration guide](core-migration.ru.md#просмотр) and supply a trusted `legacyAdmission` adapter for work on converted plans. |
+| Upgrade an existing v5 project | Test the new package on a copy, run `core doctor` and [repeat final CHECK verification](core-migration.ru.md#обновление-проекта-v5). Use [`core clients`](core-clients.ru.md#установка-в-проект) for the v5 skill. No catalog conversion is needed. |
+
+In alpha.4 the CHECK reuse key includes the project, plan, generation and actor. Before accepting open work, obtain fresh reports through a trusted Core client with the project's `runners`. Preview and apply `verify` with `mode: "final"`, review the results and preview `complete` separately. The CLI alone cannot execute project handlers.
 
 For scripts that use the format 3 registry, pass `--schema-version 4` to `init` and `create`. Local v2 scripts can use `create --schema-version 2`. The library entry points for those workflows are `initProject` and `createPlanStage`.
 
@@ -114,7 +123,7 @@ skill directory and its manifest together. No plan migration is required for thi
 
 ## Installation checks
 
-Complete [catalog migration](#catalog-migration) first if the project still uses v1.
+These checks apply to v2–v4. Complete [catalog migration](#catalog-migration) first if the project still uses v1.
 Stop older writers and run `planstage doctor --json`. Compare IDs, paths, scopes and document
 headers against your backup. Run `planstage list --status STATE --json` for each of
 `active`, `blocked`, `verifying`, `completed` and `cancelled`. Stop on errors or discrepancies. Preserve the registry
@@ -126,10 +135,15 @@ does not copy local registry data. Never use a fresh clone to bypass recovery.
 
 ## Catalog migration
 
-For local v2 projects, PlanStage 0.16.0-alpha.4 requires `version: 2` in project settings and `schemaVersion: 2` with
-`strategy` on each plan, including plans in derived profiles. If either the configuration
-or plans use the old format, use `migrate-delivery` before normal commands or managed
-updates. Never bump a version by hand. Keep old and new tools separate. Finish pending
+Use `migrate-delivery` for the local v1 to v2 transition when the configuration or plans still use v1.
+The result has `version: 2` in project settings and `schemaVersion: 2` with `strategy` on each
+feature plan, including plans in derived profiles. Skip this procedure for an existing v2–v4 catalog.
+
+With a registry binding, only `--inventory` is available. The tool rejects even a map preview,
+as well as apply, resume and restore. Preserve the binding and consult the original registry
+and client before any changes. A new clone without the binding cannot establish that the project was local.
+
+Never bump a version by hand. Keep old and new tools separate. Finish pending
 writes and approve the transition plan with the old client. Freeze writers and use a
 clean, complete Git checkout at the agreed commit. Preserve all plans, archives, assets,
 receipts, dependencies, checks and manifests.
@@ -228,7 +242,8 @@ required CI jobs and both scopes separately before enabling a consumer.
 
 For manifests written by 0.6.1, follow [the manual migration](#from-061) instead of the in-place steps below.
 
-Complete [catalog migration](#catalog-migration) before updating older managed installations.
+Only v1 settings or plans need [catalog migration](#catalog-migration) before managed updates.
+For v4, check the [format 3 registry](#registry-format-3) and the project manifest first.
 Installation and skill manifests from 0.3.2 and 0.6.0 remain readable.
 For an offline upgrade test in the package checkout, point `PLANSTAGE_021_ARCHIVE`,
 `PLANSTAGE_032_ARCHIVE`, `PLANSTAGE_060_ARCHIVE`, `PLANSTAGE_0100_ARCHIVE`,
@@ -241,23 +256,38 @@ The published 0.16.0-alpha.3 archive from npm has SHA-256 `fe249458e653a84167974
 The original 0.3.2 SHA-256 is `3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b`.
 
 
-1. If a project manifest exists, run `"$PF" update --dry-run --json`.
-   Review `dirs`, `files` and `conflicts`. The preview lists paths. Only project
-   conflicts include a `diff` field, which may contain instructions. Save local
-   edits separately, resolve conflicts and preview again. Apply with
-   `"$PF" update --revision SHA256` using the latest preview revision.
-2. Run `"$PF" agent list --json` to find client IDs and directories.
-   Check for `.planstage.json` in each skill directory. The `selected` flag reflects
-   configuration. Running `init` alone does not install skills. Skip skill updates
-   if there are no installed skills. If a previously managed manifest is missing,
-   recover it from the backup before updating.
-3. For each installed client, use its ID in both commands below. This example
-   assumes `.agents/skills/.planstage.json` exists for Codex. Use the revision
-   from that client's own preview and resolve any conflicts before applying.
+If a project manifest exists, preview the managed template, instructions and manifest.
+
+```sh
+"$PF" update --dry-run --json
+```
+
+Review `dirs`, `files` and `conflicts`. Only project conflicts include a `diff` field,
+which may contain instructions. Save local edits separately, resolve conflicts and preview again.
+Set `PROJECT_REV` to the latest reviewed project `revision` in this checkout.
+
+```sh
+"$PF" update --revision "$PROJECT_REV" --json
+```
+
+Run `"$PF" agent list --json` to find client IDs and directories.
+Check for `.planstage.json` in each skill directory. The `selected` flag reflects
+configuration. Running `init` alone does not install skills. Skip skill updates
+if there are no installed skills. If a previously managed manifest is missing,
+recover it from the backup before updating.
+
+For each installed client, use its ID in both commands below. This example
+assumes `.agents/skills/.planstage.json` exists for Codex.
 
 ```sh
 "$PF" agent update --agents codex --dry-run --json
-"$PF" agent update --agents codex --revision SHA256
+```
+
+Resolve any conflicts and repeat the preview. Set `SKILLS_REV` to the latest reviewed
+`revision` for this client's skills in this checkout. The project revision cannot authorize this update.
+
+```sh
+"$PF" agent update --agents codex --revision "$SKILLS_REV" --json
 ```
 
 Compare the resulting files with the saved snapshot in the disposable checkout.
@@ -543,7 +573,7 @@ bindings and worktree journals together. Use a single compatible writer generati
 | Existing local v2 without a registry | Keep configuration 2, local edits, `complete --preview-digest` and ordinary managed file updates. No automatic migration or registry is added. |
 | Older registry, declared or verified | Document reads and diagnostics only. Use the original client with its original registry for writes. No registry history migration or downgrade is provided. Older clients must reject the new binding. |
 | Incomplete or damaged installation | Stop writes. Inspect the manifest, binding, snapshot and journals. Recover with the original source. After an interrupted initialization repeat the same init, preserving all files. Never remove state to force a new registry. |
-| New clone of a format 3 installation | Run init if empty. With plans, connect to the shared source through the API or explicitly approve a separate start below. |
+| New clone of a format 3 installation | With the existing `config.yaml`, manifest and no plans, plain `init` selects the previous installer and sets up the local registry. In a clean project it selects v5. With plans, connect to the shared source through the API or explicitly approve a separate start below. |
 
 The tracked installation manifest remains format 1 with `registryFormat: 3` on new
 installations. Configuration version is 2. New plans are v4. The registry snapshot

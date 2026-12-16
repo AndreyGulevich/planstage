@@ -1,0 +1,5 @@
+version: 3
+project: demo-quick
+schema: lightweight
+type: feature
+workflow: quick

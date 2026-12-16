@@ -1,0 +1,5 @@
+version: 3
+project: demo-research
+schema: lightweight
+type: research
+workflow: guided
