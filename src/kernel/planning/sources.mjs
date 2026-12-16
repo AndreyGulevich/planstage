@@ -208,15 +208,19 @@ function ruleNames(root,source,id) {
   const {checksum,...history}=raw===null?{version:1,binding,entries:[]}:JSON.parse(raw);
   check(history.version===1&&same(history.binding,binding)&&Array.isArray(history.entries)&&
     (raw===null||checksum===hash(history)),'OPENSPEC_HISTORY');
+  return {key,raw,history,names:resolvedNames(source,history.entries)};
+}
+
+function resolvedNames(source,entries) {
   const names=new Map();
   for(const [rule,name] of Object.entries(source.names??{})) {
     check(filled(name)&&!/[\r\n]/.test(name),'OPENSPEC_KEY');
-    const address=resolveRuleName(source,rule,history.entries);
+    const address=resolveRuleName(source,rule,entries);
     check(!names.has(address.name),'RULE_AMBIGUOUS');
     names.set(address.name,{...address,id:rule});
   }
   check(unique(Object.values(source.names??{})),'RULE_AMBIGUOUS');
-  return {key,raw,history,names};
+  return names;
 }
 
 function resolveRuleName(source,rule,history) {
@@ -229,14 +233,16 @@ function resolveRuleName(source,rule,history) {
 }
 
 // Несколько сверок в одном complete могут пополнять одну карту.
-export function stageRuleName({files,expected},{key,raw,after}) {
+export function stageRuleName({files,expected},{key,raw,after},source) {
   if(Object.hasOwn(files,key)) {
     check(expected[key]===raw,'STALE_PREVIEW');
     const {checksum,...updated}=JSON.parse(files[key]);
     const entry=JSON.parse(after).entries.at(-1);
     check(!updated.entries.slice(raw?JSON.parse(raw).entries.length:0)
-      .some(previous=>previous.rule===entry.rule||same(previous.to,entry.to)),'RULE_AMBIGUOUS');
+      .some(previous=>previous.rule===entry.rule),'RULE_AMBIGUOUS');
     updated.entries.push(entry);
+    // Проверяем всю новую карту так же, как при последующем чтении.
+    resolvedNames(source,updated.entries);
     after=JSON.stringify({...updated,checksum:hash(updated)});
   }
   expected[key]=raw;

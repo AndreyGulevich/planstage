@@ -111,7 +111,7 @@ export async function prepareSync(ctx,input,options,root) {
       if(state.version!==view.sourceRevision) return failure('STALE_PREVIEW');
       record=state.record;
       specification=state.specification;
-      if(record) stageRuleName(mapping,record);
+      if(record) stageRuleName(mapping,record,source);
     }
     if(input.action==='complete'&&view.synchronized&&!record) continue;
     const allowed=syncEligibility(ctx,delta,input.action);

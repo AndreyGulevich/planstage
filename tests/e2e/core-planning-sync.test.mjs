@@ -966,3 +966,57 @@ test('OpenSpec complete объединяет две сверки одного и
   const catalog=corePlanning.createRequirements({root,sources});
   for(const rule of requirements) assert.equal(ready(await catalog.read(rule)).current.name,rule.toName);
 });
+
+test('OpenSpec complete отказывает двум переименованиям в Timer в разных областях одного источника',async t=>{
+  const sources={main:{type:'openspec',path:'openspec',version:'2.4.1',names:{R:'Timeout',S:'Signal'}}};
+  const {root,api,connect}=fixture(t,{sources});
+  const {mkdirSync,readdirSync}=await import('node:fs');
+  const block=name=>'### Requirement: '+name+'\nThe system SHALL wait.\n\n#### Scenario: open\n- **WHEN** open\n- **THEN** wait';
+  const requirements=['session','device'].map((area,i)=>{
+    const rule=i?'S':'R';
+    mkdirSync(join(root,'openspec/specs',area),{recursive:true});
+    return {...delta,id:'D'+i,area,rule,operation:'RENAMED',base:block(sources.main.names[rule]),
+      proposed:block('Timer'),toName:'Timer',sync:'complete'};
+  });
+  const write=key=>requirements.forEach(row=>writeFileSync(join(root,'openspec/specs',row.area,'spec.md'),
+    '## Requirements\n\n'+row[key]+'\n'));
+  write('base');
+  await execute(api,{...create,requirements});
+  await execute(api,{action:'finish',unit:'T'});
+  write('proposed');
+  const before=ready(await api.read({id:'A',action:'status'})).plan;
+  const snapshot=()=>Object.fromEntries(readdirSync(root,{recursive:true,withFileTypes:true})
+    .filter(row=>row.isFile()).map(row=>[join(row.parentPath,row.name),readFileSync(join(row.parentPath,row.name))]));
+  const files=snapshot();
+  const preview=await api.preview(complete);
+  assert.equal(preview.status,'BLOCKED');
+  assert.equal(preview.reasons[0].code,'RULE_AMBIGUOUS');
+  assert.deepEqual(snapshot(),files);
+  assert.equal(existsSync(join(root,'.planstage/receipts/A/1.json')),false);
+  assert.deepEqual(ready(await connect().read({id:'A',action:'status'})).plan,before);
+  write('base');
+  const catalog=corePlanning.createRequirements({root,sources});
+  for(const row of requirements) assert.equal(ready(await catalog.read(row)).current.name,sources.main.names[row.rule]);
+});
+
+test('замкнутая синхронизация через приёмку и итоговые условия запрещена до записи',async t=>{
+  const policy={acceptance:{mode:'manual',require:['sync']},requirements:{sync:'complete',manual:true}};
+  const {api,path,before}=fixture(t,{policy});
+  const cycle=['complete','acceptance','sync','complete'];
+  function blocked(result,expected) {
+    const issue=result.reasons.find(r=>r.code==='SYNC_UNREACHABLE');
+    assert.ok(issue,JSON.stringify(result.reasons));
+    assert.equal(result.status,'BLOCKED');
+    assert.equal(issue.id,'D');
+    assert.deepEqual(issue.path,expected);
+  }
+  blocked(await api.preview({...create,requirements:[delta]}),cycle);
+  assert.deepEqual(ready(await api.read({action:'list'})).plans,[]);
+  await execute(api,{...create,action:'propose',requirements:[{...delta,sync:'manual'}]});
+  blocked(await api.preview({action:'revise',id:'A',reason:'Change event',change:{requirements:[delta]}}),cycle);
+  ready(await api.preview({action:'activate',id:'A'}));
+  const other=createPlanStageCore({root:join(path,'..'),policy:{requirements:{manual:true,events:{
+    manual:{require:['complete']}}},complete:{require:['sync']}}});
+  blocked(await other.preview({action:'activate',id:'A'}),['manual','complete','sync','manual']);
+  assert.equal(readFileSync(path,'utf8'),before);
+});
