@@ -240,7 +240,7 @@ async function checkConnectedUpgrade(old,root,project) {
 
 for (const row of archives.filter(row=>row.kind==="upgrade")) {
   const {version:source,key,sha256:digest}=row;
-  test(upgradeTitle(row,"0.16.0-alpha.3"),{skip:!process.env[key]},async()=>{
+  test(upgradeTitle(row,"0.16.0-alpha.4"),{skip:!process.env[key]},async()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
     assert.equal(hash(readFileSync(archive)),digest);
@@ -252,10 +252,10 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
-    assert.equal(version(bin),"0.16.0-alpha.3");
+    assert.equal(version(bin),"0.16.0-alpha.4");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8",input:""});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
-    const alpha=source==="0.16.0-alpha.2";
+    const alpha=source.startsWith("0.16.0-alpha.");
     const connected=alpha || ["0.13.0","0.13.1","0.14.0","0.15.0"].includes(source);
     const init=JSON.parse(previous("init","--non-interactive","--schema",connected?"strict":"standard","--agents","codex",
       ...(alpha?["--schema-version","4"]:[])));
@@ -355,7 +355,7 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
         const entries=Object.entries(data.hashes);
         assert.ok(entries.length);
         assert.equal(data.registryFormat,connected && !data.id ? 3 : undefined);
-        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.2","0.16.0-alpha.3"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
+        if(data.id) assert.equal(entries.length,alpha || ["0.15.0","0.16.0-alpha.4"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
         for (const [name,digest] of entries) {
           const content=read(path(name));
           const input=name==="AGENTS.md" ? managedBlock.exec(content.toString())?.[0] : content;
@@ -373,8 +373,8 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.3");
-      checkManifest("0.16.0-alpha.3");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.4");
+      checkManifest("0.16.0-alpha.4");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -426,7 +426,7 @@ test(upgradeTitle(rollback),
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.16.0-alpha.3");
+    assert.equal(candidate.version, "0.16.0-alpha.4");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));

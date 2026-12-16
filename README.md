@@ -43,7 +43,7 @@
 Для этой предварительной сборки нужны Node.js от 22.12 и npm. В новом проекте с `package.json` положите [проверенный архив](README.ru.md#установка-из-архива) в `vendor/` и выполните команды из корня проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.3.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.4.tgz
 npx --offline planstage create --name "Поиск по каталогу" --slug search --issue CAT-1 --json
 echo '{"id":"search"}' | npx --offline planstage core status --json
 npx --offline planstage ui --core

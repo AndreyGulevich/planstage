@@ -52,7 +52,7 @@ for (const [size,count,shape] of [[1,2,"chain"],[50,5,"fan"],[200,50,"chain"]]) 
   try {
     run("git","init","-qb","main");
     run("git","-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","init","--allow-empty");
-    if (["0.13.0","0.13.1","0.14.0","0.15.0","0.16.0-alpha.3"].includes(version)) {
+    if (["0.13.0","0.13.1","0.14.0","0.15.0","0.16.0-alpha.4"].includes(version)) {
       const {installLegacy} = await import("../helpers/legacy-setup.mjs");
       installLegacy(root,{schema:"strict"});
     } else await initProject(root,{schema:"strict",agents:[]});

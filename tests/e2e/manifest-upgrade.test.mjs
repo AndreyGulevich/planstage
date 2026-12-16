@@ -205,7 +205,7 @@ test("пять и шесть навыков обновляются до семи
     return {directory,file,current};
   });
   for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],
-    ["0.15.0",7],["0.16.0-alpha.2",7],[manifest.version,7]]) {
+    ["0.15.0",7],["0.16.0-alpha.2",7],["0.16.0-alpha.3",7],[manifest.version,7]]) {
     for(const {file,current,directory} of files) {
       const hashes=Object.fromEntries(names.slice(0,count).map(key=>[key,current.hashes[key]]));
       const raw=JSON.stringify({...current,version,hashes});

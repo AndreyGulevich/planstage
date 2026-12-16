@@ -8,7 +8,7 @@ import { bin, emptyProject, legacyProject } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
 import { sections } from "../helpers/sections.mjs";
 
-test("Кандидат 0.16.0-alpha.3 создаёт v4 без ручных ID и возвращает точный протокол",async()=>{
+test("Кандидат 0.16.0-alpha.4 создаёт v4 без ручных ID и возвращает точный протокол",async()=>{
   const { run,cwd,git } = emptyProject();
   const init = run(["init", "--schema-version", "4", "--agents", "none", "--non-interactive"]);
   assert.equal(init.registry.protocol, 3);
@@ -18,7 +18,7 @@ test("Кандидат 0.16.0-alpha.3 создаёт v4 без ручных ID �
   assert.ok(created.operationId);
   assert.equal(run(["operations"]).operations.some(op => op.operationId === created.operationId), true);
   const pkg=await installed();
-  assert.equal(pkg.version,"0.16.0-alpha.3");
+  assert.equal(pkg.version,"0.16.0-alpha.4");
   const {id,actor,operationId}=created,api=pkg.createPlanStage({root:cwd});
   assert.equal(api.locate(id).schemaVersion,4);
   const retry=[...create,"--operation-id",operationId];

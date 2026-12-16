@@ -2,7 +2,7 @@
 
 [English](plan-delivery.md) · [Примеры с двумя этапами](../examples/delivery/README.md) · [Приёмка и восстановление](acceptance.md)
 
-В новом Git-проекте PlanStage 0.16.0-alpha.3 команда [init --schema-version 4](coordination.md) подключает реестр формата 3. Все примеры ниже создают v4. Для прежней локальной установки v2 сохранён [отдельный порядок](migration.md#catalog-migration).
+В новом Git-проекте PlanStage 0.16.0-alpha.4 команда [init --schema-version 4](coordination.md) подключает реестр формата 3. Все примеры ниже создают v4. Для прежней локальной установки v2 сохранён [отдельный порядок](migration.md#catalog-migration).
 
 После сборки запустите из корня репозитория один из двух примеров. Каждый создаёт временный Git-проект и имитирует ответы GitLab.
 

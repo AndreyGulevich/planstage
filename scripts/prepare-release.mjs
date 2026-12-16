@@ -14,6 +14,7 @@ const pins = [
   "docs/codex-desktop.ru.md",
   "docs/compatibility.md",
   "docs/core.ru.md",
+  "docs/enterprise-transition.ru.md",
   "docs/migration.md",
   "docs/plan-delivery.md",
   "docs/plan-delivery.ru.md",
