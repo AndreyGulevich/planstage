@@ -1,4 +1,4 @@
-import { changeApproval, matchesChange, validApprovalFields, decisionPolicyDigest, acceptanceScope, sameScope, requestScope, current, scopeIds, outcome, own, publicApproval, publicEvidence, text, validTime } from './common.mjs'
+import { approvalTime, compareDecisionTimes, changeApproval, matchesChange, validApprovalFields, decisionPolicyDigest, acceptanceScope, sameScope, requestScope, current, scopeIds, outcome, own, publicApproval, publicEvidence, text } from './common.mjs'
 import { digest, failure, intentOf } from '../hash.mjs'
 import { resultRevision } from './result.mjs'
 import { deliveryDecision } from './delivery.mjs'
@@ -53,10 +53,13 @@ export function approvalRevision(rule, subjectRevisions, planRevision) {
   return rule.acceptance ? planRevision : own(subjectRevisions, subjectId(rule.subject)) ?? planRevision
 }
 
+// false исключает запись из числа кандидатов. При неподтверждённом голосе
+// оставляем исходную причину и не добавляем к ней нехватку кворума.
 function verifyRecord(record, rule, input, out, subject) {
   const { facts, now } = input
+  const before = out.reasons.length
   const revision = approvalRevision(rule, facts.subjectRevisions, out.revision)
-  if (!current(record, now, out, 'APPROVAL_INVALID', subject)) return false
+  if (!current(record, now, out, 'APPROVAL_INVALID', subject)) return
   if (!validApprovalFields(record)) {
     out.unknown('APPROVAL_INVALID', 'Неверный формат полномочий или замечаний', subject)
     return false
@@ -84,7 +87,8 @@ function verifyRecord(record, rule, input, out, subject) {
   }
   out.need(record.authorized, 'APPROVAL_AUTHORITY', 'Не подтверждены полномочия проверяющего', subject)
   out.need(record.decision === 'approved', 'APPROVAL_REJECTED', 'Предмет не согласован', subject)
-  if (record.decision === 'rejected') (out.used.rejectionTimes ??= []).push(record.at)
+  const timely = approvalTime(record.at, now)
+  if (record.decision === 'rejected' && timely) (out.used.rejectionTimes ??= []).push(record.at)
   if (!text(record.id)) out.unknown('APPROVER', 'Не установлен проверяющий', subject)
   if (record.remarks?.some(item => item.required && !item.resolved)) out.block('OPEN_REMARK', 'Не снято обязательное замечание', subject)
   if (rule.independent) {
@@ -100,7 +104,8 @@ function verifyRecord(record, rule, input, out, subject) {
     out.need(record[field], 'MERGE_REQUIRED', 'Нужно подтверждение слияния точной редакции в выбранную базу', subject)
   }
   if (record.source === 'agent') out.need(record.reportVerified, 'AGENT_REPORT', 'Нет проверенного отчёта агента', subject)
-  return true
+  if (!timely) out.unknown('APPROVAL_TIME', 'Не подтверждено время решения проверяющего', subject)
+  if (out.reasons.length === before) return true
 }
 
 // Предшествующее решение подтверждает порядок, но не входит в кворум.
@@ -108,12 +113,11 @@ function predecessor(input, rule, record, out, subject) {
   const priorRule = { subject: rule.subject }
   const eligible = (input.facts.reviews ?? []).filter(r => {
     if (r.id !== rule.after || r.superseded || !sources.includes(r.source) ||
-        !sameSubject(r, rule, input.plan) || !validTime(r.at) || !validTime(record.at) ||
-        Date.parse(r.at) >= Date.parse(record.at)) return false
+        !sameSubject(r, rule, input.plan) || !(compareDecisionTimes(r.at, record.at) < 0)) return false
     const probe = outcome(input)
     return verifyRecord(r, priorRule, input, probe, subject) && !probe.reasons.length
   })
-  const prior = eligible.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) ||
+  const prior = eligible.sort((a, b) => compareDecisionTimes(b.at, a.at) ||
     digest(publicApproval(a)).localeCompare(digest(publicApproval(b))))[0]
   if (!prior) out.unknown('REVIEW_ORDER', 'Не подтверждён порядок согласования', subject)
   return prior
@@ -144,9 +148,13 @@ export function quorum(input, out, rule, records) {
     if (rule.after && record.id === rule.after) continue
     if (!sameSubject(record, rule, input.plan) || !allowed.includes(record.source) ||
         record.superseded || (rule.type && record.type !== rule.type)) continue
-    if (record.unavailable) unavailable = true
-    if (!verifyRecord(record, rule, input, out, target)) continue
-    const prior = rule.after && predecessor(input, rule, record, out, target)
+    const verified = verifyRecord(record, rule, input, out, target)
+    if (verified === false) continue
+    const prior = verified && rule.after && predecessor(input, rule, record, out, target)
+    if (!verified || rule.after && !prior) {
+      unavailable = true
+      continue
+    }
     // Порядок ответа источника не должен выбирать ни псевдоним, ни состав кворума.
     const person = record.principal ?? record.id
     const key = JSON.stringify([person, record.id, record.source, record.operationId, digest(publicApproval(record))])

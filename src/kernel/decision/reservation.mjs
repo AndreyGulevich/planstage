@@ -1,6 +1,10 @@
 import { activeTree, current, descendants, own, requiredWork, text } from './common.mjs'
 
 const intersects = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
+const overlaps = (reserved, area) => reserved.some(a => area.some(b => intersects(a, b)))
+// Сначала упорядочиваем диакритику, затем раскрываем сочетания (например, ß → SS).
+// Буква ı без точки не входит в пару i/I при стандартном сравнении Unicode.
+const fold = path => path.normalize('NFD').split('ı').map(s => s.toLowerCase().toUpperCase()).join('ı').normalize('NFC')
 
 function normalized(paths, out) {
   if (!Array.isArray(paths) || !paths.length) {
@@ -70,6 +74,9 @@ export function reservation(input, out, c, lineage) {
   const conflict = advisory ? out.warn : out.block
   const tree = c.exclusivity === 'files' ? activeTree(plan) : undefined
   const area = tree ? paths(plan, item.id, out, tree) : []
+  // В реестре сохраняем написание путей. Старые снимки без правила сравнения
+  // позволяют принять решение, только когда оно не зависит от регистра.
+  const folded = registry.caseSensitive === true ? undefined : area.map(fold)
   const stale = e => e.revision !== out.revision || !out.matchesPolicy(e.policyDigest)
   const replacing = action === 'assign' && exact && stale(exact)
   let covered = false
@@ -86,8 +93,10 @@ export function reservation(input, out, c, lineage) {
       const reserved = normalized(e.paths, out)
       // Прежняя запись могла содержать только собственные пути этапа.
       if (belongs(e) && tree.get(e.unit)?.length) reserved.push(...paths(plan, e.unit, out, tree))
-      if (reserved.some(a => area.some(b => intersects(a, b)))) {
-        conflict('PATH_BUSY', 'Файлы пересекаются с действующим резервом')
+      const exactPath = overlaps(reserved, area)
+      if (exactPath || folded && overlaps(reserved.map(fold), folded)) {
+        if (exactPath || registry.caseSensitive === false) conflict('PATH_BUSY', 'Файлы пересекаются с действующим резервом')
+        else out.unknown('PATH_CASE_UNKNOWN', 'Неизвестно, различает ли хранилище регистр путей')
       }
     }
   }

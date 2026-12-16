@@ -6,7 +6,7 @@ import { resultRevision } from './result.mjs'
 import { basisMatches, exceptionMatches, validBasis } from './basis.mjs'
 import { evidenceStatus } from './clients.mjs'
 import { digest } from '../hash.mjs'
-import { decisionPolicyDigest, acceptanceScope, sameScope, current, descendants, fresh, hash, outcome, own, publicEvidence, text } from './common.mjs'
+import { approvalTime, decisionPolicyDigest, acceptanceScope, sameScope, current, descendants, fresh, hash, outcome, own, publicEvidence, text } from './common.mjs'
 import { verifyImplementation } from '../checks.mjs'
 import { acceptanceContext, checkObligations, resultObligations } from './obligations.mjs'
 import { deliveryDecision } from './delivery.mjs'
@@ -207,9 +207,14 @@ export function verifyClosure({ plan, receipt, checksum, policy = {}, now, proof
         file.before === null && file.after === null) || new Set(files.map(f => f.path)).size !== files.length) {
     out.block('RECEIPT_MISMATCH', 'Не совпадает состав протокола, предмет или редакция')
   } else if (receipt.basis) {
+    // Для локального протокола без явного now сверяем даты с моментом чтения.
+    // Как и прежде, для проверки срока действия нужен явный момент наблюдения.
+    const observedAt = now === undefined ? new Date().toISOString() : now
     for (const key of ['exceptions', 'approvals', 'reviewOrder', 'deliveries', 'conditions']) {
       for (const row of receipt.basis[key] ?? []) {
         current(row, now, out, 'CLOSURE_EVIDENCE', row.condition ?? row.id)
+        if (key === 'approvals' || key === 'reviewOrder')
+          out.need(approvalTime(row.at, observedAt), 'CLOSURE_EVIDENCE', 'Не подтверждено время решения проверяющего', row.id)
         if (row.superseded) out.block('CLOSURE_EVIDENCE', 'Основание закрытия заменено', row.id)
       }
     }

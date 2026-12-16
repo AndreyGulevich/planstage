@@ -1,6 +1,7 @@
 import {effectivePolicy,inheritedRestriction,verifyConstraints} from "./legacy/parity.mjs";
 import {parse,parseDocument,stringify} from "yaml";
-import {safe} from "../config/roots.mjs";
+import {join} from "node:path";
+import {safe,stat} from "../config/roots.mjs";
 import {read,fingerprint} from "../storage/transactions.mjs";
 import {digest,intentOf,failure} from "./hash.mjs";
 import {privateKey,localArea,recover,completedAt,verificationIds} from "./store.mjs";
@@ -262,6 +263,29 @@ export function privateRecord(area,path,empty) {
 
 export const seal=value=>JSON.stringify({value,checksum:digest(value)});
 export const receiptPath=(plan,generation=plan.generation)=>".planstage/receipts/"+plan.id+"/"+generation+".json";
+
+// Проверяем имена в рабочей копии. Общий каталог Git может быть на другом томе.
+// lstat не переходит по ссылкам, а для чтения не нужен пробный файл.
+function caseSensitiveRoot(root) {
+  for(const name of [".planstage","docs",".git"]) {
+    const entry=stat(join(root,name));
+    if(!entry) continue;
+    const other=stat(join(root,name.toUpperCase()));
+    return !other || entry.dev!==other.dev || entry.ino!==other.ino;
+  }
+}
+
+function fileRegistry(root,registry,local) {
+  const volume=caseSensitiveRoot(root);
+  // Связанные рабочие копии могут разделять реестр на разных томах.
+  // Пока есть резервы, сохраняем более строгое из подтверждённых условий.
+  let caseSensitive;
+  if(local && !registry.entries?.length) caseSensitive=volume;
+  else if(volume===false || registry.caseSensitive===false) caseSensitive=false;
+  else if(volume===true && registry.caseSensitive===true) caseSensitive=true;
+  return {...registry,caseSensitive};
+}
+
 export function isLocalOwner(policy) {
   const c=resolveCoordination(policy);
   return c.mode==="single-owner" && c.identity==="local";
@@ -353,7 +377,8 @@ export function resultInputs(checks,view) {
       files.push({unit:unit.id,path,key});
     }
   }
-  const input={...checks,inputs:values,mode:"final",focus:undefined};
+  // Рецензент и исполнитель сверяют один результат, хотя их отчёты CHECK невзаимозаменяемы.
+  const input={...checks,actor:undefined,inputs:values,mode:"final",focus:undefined};
   const selected=(view.selected??[]).filter(row=>row.required).map(row=>({
     id:row.id,unit:row.unit,key:checkInputs(input,row).digest??null
   }));
@@ -469,6 +494,8 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
     if(snapshot.status!=="READY") return snapshot;
     facts.registry=snapshot.registry;
   }
+  if(policy.coordination?.exclusivity==="files" && facts.registry && !creates(input.action))
+    facts.registry=fileRegistry(root,facts.registry,policy.coordination.registry==="local");
   if(isLocalOwner(policy) && state.owner) facts.owner=state.owner;
   // Для сохранённых результатов берём одобренный граф, даже если этот экземпляр
   // ещё использует старый модуль. Журнал самой операции остаётся неизменным.

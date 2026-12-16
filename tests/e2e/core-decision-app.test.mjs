@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPlanStageCore, coreDecision, createExtensions } from '../../dist/index.js'
@@ -1292,6 +1292,116 @@ for (const action of ['create', 'activate', 'revise']) {
     else assert.throws(() => readFileSync(path), { code: 'ENOENT' })
   })
 }
+
+const filesPolicy = { coordination: { mode: 'self', identity: 'local', registry: 'local', exclusivity: 'files' } }
+const fileTasks = ['File.ts', 'file.ts', 'file.tsx', 'Src', 'src/New.ts', 'Straße.ts', 'STRAẞE.ts',
+  '\u1fb3\u0308.ts', '\u03b1\u0308\u03b9.ts', 'i.ts', 'ı.ts']
+  .map((path, i) => ({ id: 'T' + i, title: path, paths: [path] }))
+const filePlan = { project: 'demo', id: 'P', generation: 1, status: 'active', units: fileTasks }
+
+test('D02. При резервировании регистр зависит от реестра, исходные пути сохраняются', () => {
+  for (const [caseSensitive, expected] of [[false, 'BLOCKED'], [true, 'READY'], [undefined, 'UNKNOWN'], ['false', 'UNKNOWN']]) {
+    const input = { action: 'claim', policy: filesPolicy, plan: filePlan }
+    for (const [unit, other, status = expected] of [['T0', 'T1'], ['T5', 'T6'], ['T7', 'T8'], ['T9', 'T10', 'READY']]) {
+      const original = fileTasks.find(t => t.id === unit).paths[0].normalize('NFC')
+      const first = ready(coreDecision.registerAssignment({ ...input, unit, actor: { id: 'alice' }, operationId: 'first',
+        expectedVersion: 0, facts: { registry: { version: 0, entries: [], caseSensitive } } }))
+      assert.deepEqual(first.registry.entries[0].paths, [original])
+      const claim = unit => coreDecision.registerAssignment({ ...input, unit, actor: { id: 'bob' },
+        operationId: 'second', expectedVersion: 1, facts: { registry: first.registry } })
+      const second = claim(other)
+      assert.equal(second.status, status, original)
+      if (status !== 'READY') assert.ok(second.reasons.some(r => r.code === (status === 'BLOCKED' ? 'PATH_BUSY' : 'PATH_CASE_UNKNOWN')))
+      ready(claim('T2'))
+    }
+  }
+})
+
+test('D02. Общий реестр передаёт правило сравнения и применяет его к ещё не созданным потомкам', async () => {
+  let registry = { version: 0, entries: [], caseSensitive: false }
+  const policy = { coordination: { ...filesPolicy.coordination, registry: 'shared' } }
+  const client = id => coreDecision.createSharedRegistryClient({ scope: 'demo', address: 'local', transport({ request }) {
+    const result = coreDecision.registryRequest({ registry, request: { ...request, caseSensitive: true }, scope: 'demo',
+      context: { plan: filePlan, policy, actor: { id } } })
+    if (result.registry) registry = result.registry
+    return result.response
+  } })
+  const input = { action: 'claim', project: 'demo', plan: 'P', generation: 1 }
+  ready(await client('alice').apply({ ...input, expectedVersion: 0, operationId: 'one', unit: 'T3' }))
+  const bob = client('bob')
+  assert.equal(ready(await bob.read()).registry.caseSensitive, false)
+  const second = await bob.apply({ ...input, expectedVersion: 1, operationId: 'two', unit: 'T4' })
+  assert.equal(second.status, 'BLOCKED')
+  assert.ok(second.reasons.some(r => r.code === 'PATH_BUSY'))
+  assert.equal(registry.version, 1)
+})
+
+function aliasesFile(root) {
+  writeFileSync(join(root, 'File.ts'), '')
+  return statSync(join(root, 'file.ts'), { throwIfNoEntry: false })?.ino === statSync(join(root, 'File.ts')).ino
+}
+
+test('D02. Захват и начало работ в Git-проекте учитывают реальный регистр тома', async t => {
+  const { root, run } = project(t, { policy: filesPolicy, actor: { id: 'alice' } })
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  const sameFile = aliasesFile(root)
+  await run('create', { ...create, tasks: fileTasks })
+  await run('claim', { unit: 'T0' })
+  await run('begin', { unit: 'T0' })
+  const bob = createPlanStageCore({ root, policy: filesPolicy, actor: { id: 'bob' } })
+  for (const action of ['claim', 'begin']) {
+    const input = request(action, { unit: 'T1' })
+    const view = await bob.preview(input)
+    if (sameFile) {
+      assert.equal(view.status, 'BLOCKED')
+      assert.ok(view.reasons.some(r => r.code === 'PATH_BUSY'))
+    } else {
+      const { operationId, digest } = ready(view)
+      ready(await bob.apply({ ...input, operationId, digest }))
+    }
+  }
+  ready(await bob.preview(request('claim', { unit: 'T2' })))
+})
+
+test('D02. Старый локальный резерв мог прийти из рабочей копии без различения регистра', async t => {
+  const { localArea, privateKey } = await import('../../dist/kernel/store.mjs')
+  const { seal } = await import('../../dist/kernel/project.mjs')
+  const { root, run } = project(t, { project: 'demo', policy: filesPolicy, actor: { id: 'alice' } })
+  const sameFile = aliasesFile(root)
+  await run('create', { ...create, tasks: fileTasks })
+  await run('claim', { unit: 'T0' })
+  const path = join(localArea(root), privateKey('demo', 'registry'))
+  const { value } = JSON.parse(readFileSync(path, 'utf8'))
+  delete value.caseSensitive
+  writeFileSync(path, seal(value))
+  const bob = createPlanStageCore({ root, project: 'demo', policy: filesPolicy, actor: { id: 'bob' } })
+  const result = await bob.preview(request('claim', { unit: 'T1' }))
+  assert.equal(result.status, sameFile ? 'BLOCKED' : 'UNKNOWN')
+  assert.ok(result.reasons.some(r => r.code === (sameFile ? 'PATH_BUSY' : 'PATH_CASE_UNKNOWN')))
+  assert.equal(readFileSync(path, 'utf8'), seal(value))
+  await run('release', { unit: 'T0' })
+  ready(await bob.preview(request('claim', { unit: 'T1' })))
+})
+
+test('D02. Общий реестр не ослабляет локальные ограничения файла', async t => {
+  const policy = { coordination: { ...filesPolicy.coordination, registry: 'shared' } }
+  const snapshot = { version: 0, caseSensitive: true, entries: [] }
+  const registry = { read: () => ({ status: 'READY', registry: snapshot }), apply: assert.fail, lookup: assert.fail }
+  const { root, run, api } = project(t, { policy, registry, actor: { id: 'bob' } })
+  const sameFile = aliasesFile(root)
+  await run('create', { ...create, tasks: fileTasks })
+  const input = request('claim', { unit: 'T1' })
+  const { operationId, digest } = ready(await api.preview(input))
+  snapshot.version++
+  snapshot.entries.push({ actor: 'alice', unit: 'T0', paths: ['File.ts'] })
+  const result = await api.preview(input)
+  assert.equal(result.status, sameFile ? 'BLOCKED' : 'READY', JSON.stringify(result.reasons))
+  if (sameFile) assert.ok(result.reasons.some(r => r.code === 'PATH_BUSY'))
+  const changed = await api.apply({ ...input, operationId, digest })
+  assert.equal(changed.status, 'BLOCKED')
+  assert.ok(changed.reasons.some(r => r.code === (sameFile ? 'PATH_BUSY' : 'STALE_PREVIEW')))
+  assert.equal(snapshot.caseSensitive, true)
+})
 
 test('C08. При захвате соседней работы повторно сверяется область потомков в локальном реестре', async t => {
   const policy = { coordination: { mode: 'self', identity: 'local', registry: 'local', exclusivity: 'files' } }

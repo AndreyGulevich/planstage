@@ -22,10 +22,17 @@ function checkSize({ facts, policy }, item, out) {
   }
 }
 
-function dependency(input, item, dep, out) {
-  const { plan, policy, facts } = input
+export function dependencyRule(policy, dep) {
   const id = typeof dep === 'string' ? dep : dep.id
   const condition = dep.condition ?? policy.execution?.dependency ?? 'done'
+  return { id, condition }
+}
+
+export const ordersNext = item => !item.retired && item.required !== false
+
+function dependency(input, item, dep, out) {
+  const { plan, policy, facts } = input
+  const { id, condition } = dependencyRule(policy, dep)
   if (id === item.id || !plan.units.some(u => u.id === id)) out.block('DEPENDENCY_INVALID', 'Неверная зависимость', id)
   else if (condition === 'done') out.need(done(plan, id), 'DEPENDENCY_PENDING', 'Не завершена зависимость', id)
   else out.need(own(own(facts.dependencies, id), condition), 'DEPENDENCY_CONDITION', 'Не подтверждён требуемый результат', id)
@@ -49,7 +56,7 @@ export function prerequisites(input, item, out) {
   if (policy.execution?.order === 'sequential') {
     for (const sibling of plan.units) {
       if (sibling.id === item.id) break
-      if (!sibling.retired && sibling.parent === item.parent && sibling.required !== false && !done(plan, sibling.id)) {
+      if (sibling.parent === item.parent && ordersNext(sibling) && !done(plan, sibling.id)) {
         out.block('ORDER', 'Не завершён предыдущий шаг', sibling.id)
       }
     }

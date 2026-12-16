@@ -118,6 +118,8 @@ function addReviews(facts, page, request, source, server) {
       continue
     }
     const vote = { ...publicApproval(row), ...pick(row, ['merged', 'inBase', 'mergeVerified', 'stale', 'replaced', 'unavailable']) }
+    // Фильтр публичных полей не должен превращать неверную дату в отсутствующую.
+    if (row.at !== undefined && vote.at === undefined) vote.at = null
     if (row.source !== source || row.server !== server || row.project !== request.project ||
         row.plan !== request.plan || row.generation !== request.generation) vote.authorized = false
     if (typeof row.revoked !== 'boolean') vote.unavailable = true

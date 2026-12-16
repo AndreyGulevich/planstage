@@ -1,6 +1,6 @@
 import { syncStatus } from '../planning/preparation.mjs'
 import { digest } from '../hash.mjs'
-import { acceptanceScope, changeApproval, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
+import { acceptanceScope, changeApproval, compareDecisionTimes, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
 import { coverage, deliveryDecision, deliveryTargets, matchesPromotion } from './delivery.mjs'
 import { evidenceSources, publicationFields } from './clients.mjs'
 import { checkObligations } from './obligations.mjs'
@@ -217,8 +217,8 @@ function approvalsMatch({ plan, policy }, receipt, matchesPolicy) {
   const proven = new Set()
   function ordered(rule, row) {
     if (!rule.after) return true
-    const prior = order.find(p => p?.id === rule.after && p.role === 'review' && validTime(p.at) &&
-      validTime(row.at) && Date.parse(p.at) < Date.parse(row.at) && sameSubject(p, rule, plan) &&
+    const prior = order.find(p => p?.id === rule.after && p.role === 'review' &&
+      compareDecisionTimes(p.at, row.at) < 0 && sameSubject(p, rule, plan) &&
       ['user', 'agent', 'gitlab', 'github', 'external'].includes(p.source) &&
       (p.source !== 'agent' || p.reportVerified === true) && p.authorized === true && validApprovalFields(p) &&
       p.decision === 'approved' && !p.superseded && !p.remarks?.some(r => r.required && !r.resolved) &&

@@ -3,6 +3,7 @@ import {validatePlan,validId,planPaths} from "./document.mjs";
 import {outcome,requiredWork} from "./decision/common.mjs";
 import {evidenceStatus} from "./decision/clients.mjs";
 import {coverage} from "./decision/delivery.mjs";
+import {checkWaits,hasExecutionWaits} from "./decision/waits.mjs";
 
 export const actions=Object.freeze(["propose","create","activate","revise","layout","begin","finish","block","resume",
   "claim","release","assign","review","verify","deliver","link","accept","complete","archive","restore","cancel","reopen","retire",
@@ -203,10 +204,12 @@ export function advance(before,input,actor,policy) {
   if(plan.rollbackOf && (!plan.units.some(u=>!u.retired&&u.required!==false&&u.kind!=="group") ||
       !plan.checks.some(c=>c.required!==false))) return failure("ROLLBACK_SCOPE");
   const rule=policy.delivery;
-  if(["create","activate","revise","retire"].includes(action) && rule && rule.required!==false && rule.strategy!=="none") {
+  const delivery=rule && rule.required!==false && rule.strategy!=="none";
+  if(["create","activate","revise","retire"].includes(action) && (delivery || hasExecutionWaits(plan,policy))) {
     const ctx={action,actor,plan,policy};
     const out=outcome(ctx);
-    coverage(ctx,rule,out);
+    if(delivery) coverage(ctx,rule,out);
+    else checkWaits(ctx,out);
     if(out.reasons.length) return out.finish();
   }
   if(!["layout","claim","release","assign","verify","sync"].includes(action)) {

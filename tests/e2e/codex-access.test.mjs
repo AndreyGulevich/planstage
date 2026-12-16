@@ -240,17 +240,25 @@ test("повторная проверка привязки и журнала и�
   t.after(()=>{cp.spawnSync=original;syncBuiltinESMExports();});
   const {devNull} = await import("node:os");
   const {resolveActor} = await import("../../dist/application/actor.mjs");
-  const previous = process.env;
+  // Дочерний Git должен видеть изменения через исходный объект process.env.
+  const keys = new Set(["HOME","GIT_CONFIG_NOSYSTEM","GIT_CONFIG_GLOBAL","GIT_DIR",
+    ...Object.keys(process.env).filter(key=>/^GIT_/i.test(key))]);
+  const previous = new Map([...keys].map(key=>[key,process.env[key]]));
   try {
-    process.env = {PATH:previous.PATH,HOME:f.root,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:devNull};
+    for (const key of keys) delete process.env[key];
+    Object.assign(process.env,{HOME:f.root,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:devNull});
     env.guard();
     assert.equal(calls.splice(0).length,1);
     assert.equal(resolveActor(f.base).source,"worktree");
     assert.equal(calls.splice(0).length,1);
     process.env.GIT_DIR = join(f.root,"missing");
     assert.throws(env.guard);
-    delete process.env.GIT_DIR;
-  } finally { process.env = previous; }
+  } finally {
+    for (const [key,value] of previous) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  }
   writeFileSync(join(f.root,".git/agent-plan-create.json"),JSON.stringify({params:{operation:"migrate-delivery"}}));
   assert.throws(env.guard,/migrate-delivery/);
 });

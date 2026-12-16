@@ -341,7 +341,10 @@ export function checkInputs(input,check) {
     } catch {missing.push(path);}
   }
   if(missing.length) return {complete:false,files,missing};
-  return {complete:true,files,missing,digest:digest({check,version:runner.version,environment:runner.environment,
+  const {project,id:plan,generation}=input.plan??{};
+  const {id,source,kind,principal,server,project:actorProject,workspace}=input.actor??{};
+  const subject={project,plan,generation,actor:{id,source,kind,principal,server,project:actorProject,workspace}};
+  return {complete:true,files,missing,digest:digest({subject,check,version:runner.version,environment:runner.environment,
     noFilesReason:runner.noFilesReason,inputs:input.inputs,platform:[process.platform,process.arch,process.version],
     sources,analysis:input.analysis?.inputDigest,scope:input.focus,mode:input.mode??"full",policy:input.policy})};
 }

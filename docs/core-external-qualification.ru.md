@@ -1,5 +1,7 @@
 # Границы проверки PlanStage Core 0.16.0-alpha.2
 
+Для следующей сборки см. [настройку стендов](core-qualification-setup.ru.md) и [повторное ревью перед beta](superpowers/reviews/2026-12-16-planstage-core-alpha3.md). Ниже сохранены результаты прежних архивов.
+
 <a id="conformance-cases"></a>
 
 ## После C01–C21 и сквозного ревью

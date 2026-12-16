@@ -48,6 +48,30 @@ export const validTime = time => text(time) && Number.isFinite(Date.parse(time))
 export const fresh = (record, now) => validTime(now) && validTime(record?.expiresAt) && Date.parse(record.expiresAt) > Date.parse(now)
 export const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
+// Дата без пояса зависит от машины. Date.parse нормализует лишний день
+// февраля и отбрасывает доли секунды после миллисекунд.
+function decisionTime(value) {
+  if (!text(value)) return
+  const match = /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,9}))?(?:Z|[+-]\d\d:\d\d)$/i.exec(value)
+  if (!match || !validTime(value) || !new Date(match[1]).toISOString().startsWith(match[1])) return
+  const fraction = (match[3] ?? '').padEnd(9, '0')
+  return BigInt(Date.parse(value)) * 1000000n + BigInt(fraction.slice(3))
+}
+
+export function compareDecisionTimes(a, b) {
+  const left = decisionTime(a), right = decisionTime(b)
+  return left === undefined || right === undefined ? NaN : Number(left - right)
+}
+
+// Без требования порядка допустимы прежние голоса без отметки времени.
+export function approvalTime(at, now) {
+  if (at === undefined) return true
+  const vote = decisionTime(at), limit = decisionTime(now)
+  if (vote === undefined) return false
+  if (limit === undefined) return
+  return vote <= limit
+}
+
 const decisionFields = ['id', 'source', 'type', 'principal', 'revision', 'originalRevision', 'operationId',
   'result', 'scopeResult', 'policyDigest', 'decision', 'at', 'authorized', 'independent', 'expiresAt', 'supersedes',
   'superseded', 'revoked', 'generation']

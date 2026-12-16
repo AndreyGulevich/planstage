@@ -51,8 +51,8 @@ export function registerAssignment(input) {
   return { ...receipt, registry: { ...registry, version, entries, operations } }
 }
 
-function snapshot({ version, entries, frozen, phase, complete, unavailable }) {
-  return { version, entries, frozen, phase, complete, unavailable }
+function snapshot({ version, entries, frozen, phase, complete, unavailable, caseSensitive }) {
+  return { version, entries, frozen, phase, complete, unavailable, ...(typeof caseSensitive === 'boolean' && { caseSensitive }) }
 }
 
 // Весь контекст, включая удостоверенного инициатора и получателя, собирает сервис.

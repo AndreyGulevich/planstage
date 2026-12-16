@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import * as api from '../../dist/kernel/decision/index.mjs'
+import { createPlanStageCore, coreDecision as api } from '../../dist/index.js'
 
 const now = '2026-03-10T12:00:00Z'
 const until = '2026-03-11T00:00:00Z'
@@ -108,7 +108,7 @@ test('Последовательный порядок, оценка и лими�
   assert.equal(warning.warnings.length, 1)
 })
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -916,6 +916,187 @@ test('C08. Положительный факт слияния не разреш�
     expect(evaluate(dep, [['A'], ['B']], execution), 'READY')
   }
   expect(evaluate('a', [['A', 'B']]), 'READY')
+})
+
+const grouped = groups => ({ strategy: 'group', provider: 'git', target: 'main', groups })
+const sequential = { order: 'sequential' }
+const stage = (id, ...dependsOn) => task(id, { kind: 'stage', dependsOn })
+const merged = id => ({ id, condition: 'merged' })
+const optionalDelivery = task('b', { parent: 'B', required: false, dependsOn: [merged('D')] })
+
+async function waitProject(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'planstage-cycle-'))
+  t.after(() => rm(root, { force: true, recursive: true }))
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  execFileSync('git', ['init', '-q', root], { env })
+  return root
+}
+
+async function applySetup(core, input) {
+  const view = await core.preview(input)
+  expect(view, 'READY')
+  expect(await core.apply({ ...input, digest: view.digest, operationId: view.operationId }), 'READY')
+}
+
+function assessed(units, policy, action = 'complete') {
+  const plan = { ...shipped, units: units.map(u => ({ ...u, progress: 'done' })) }
+  const revision = api.decisionRevision(plan)
+  const deliveries = policy.delivery?.groups?.map((group, i) => shipment(policy, { units: group, id: 'm' + i, revision }))
+  const dependencies = Object.fromEntries(units.map(u => [u.id, { merged: true, delivered: true }]))
+  return api.decide({ ...closing(policy, { deliveries, dependencies }), plan, action })
+}
+
+for (const { name, units, policy, control, code } of [
+  {
+    name: 'D03. Взаимное ожидание двух поставок',
+    units: [stage('A', merged('C')), stage('B'), stage('C'), stage('D', merged('B'))],
+    policy: { delivery: grouped([['A', 'B'], ['C', 'D']]) },
+    control: { delivery: grouped([['A'], ['B'], ['C'], ['D']]) }, code: 'DELIVERY_CYCLE'
+  },
+  {
+    name: 'D03. Явное ожидание поставки необязательной задачи',
+    units: [stage('A', merged('b')), stage('D'), stage('B'), optionalDelivery],
+    policy: { delivery: grouped([['A', 'D'], ['B']]) },
+    control: { delivery: grouped([['A'], ['D'], ['B']]) }, code: 'DELIVERY_CYCLE'
+  },
+  {
+    name: 'D05. Зависимость от следующей задачи',
+    units: [task('A', { dependsOn: ['B'] }), task('B')],
+    policy: { execution: sequential }, control: { execution: { order: 'parallel' } }, code: 'ORDER_CYCLE'
+  },
+  {
+    name: 'D03+D05. Поставка ждёт последующий этап',
+    units: [stage('A'), stage('B', merged('A')), stage('C')],
+    policy: { execution: sequential, delivery: grouped([['A', 'C'], ['B']]) },
+    control: { execution: { order: 'parallel' }, delivery: grouped([['A', 'C'], ['B']]) }, code: 'DELIVERY_CYCLE'
+  }
+]) {
+  for (const action of ['create', 'activate', 'revise']) test(name + ' блокирует ' + action + ' до записи', async t => {
+    const root = await waitProject(t)
+    const core = createPlanStageCore({ root, policy })
+    const create = { id: 'cycle', action: 'create', title: 'Порядок', units }
+    let input = create
+    if (action !== 'create') {
+      const setup = action === 'activate' ? { ...create, action: 'propose' } :
+        { ...create, units: units.map(u => ({ ...u, dependsOn: [] })) }
+      await applySetup(core, setup)
+      input = { id: create.id, action, ...(action === 'revise' && { reason: 'Зависимости', change: { units } }) }
+    }
+    const file = path.join(root, 'docs/plans/cycle.md')
+    const before = action === 'create' ? null : await readFile(file)
+    const view = await core.preview(input)
+    expect(view, 'BLOCKED', code)
+    const reason = view.reasons.find(r => r.code === code)
+    assert.match(reason.message, /A.*B|B.*A/)
+    if (action === 'create') {
+      const valid = await createPlanStageCore({ root, policy: control }).preview(input)
+      expect(valid, 'READY')
+      expect(await core.apply({ ...input, operationId: valid.operationId, digest: valid.digest }), 'BLOCKED', code)
+    }
+    if (before) assert.deepEqual(await readFile(file), before)
+    else await assert.rejects(readFile(file), { code: 'ENOENT' })
+  })
+
+  test(name + ' блокирует приёмку и закрытие даже при положительных фактах', () => {
+    for (const action of ['accept', 'complete']) {
+      expect(assessed(units, control, action), 'READY')
+      expect(assessed(units, policy, action), 'BLOCKED', code)
+    }
+  })
+}
+
+test('D03+D05. Явное слияние задачи без обязательной поставки плана требует её завершения', async t => {
+  const root = await waitProject(t)
+  const delivery = { strategy: 'stage', provider: 'git', target: 'main' }
+  const units = [stage('A', merged('b')), task('b', { required: false })]
+  const input = { action: 'create', id: 'outside', title: 'Порядок', units }
+  const policy = { execution: sequential, delivery }
+  expect(await createPlanStageCore({ root, policy }).preview(input), 'BLOCKED', 'DELIVERY_CYCLE')
+  expect(await createPlanStageCore({ root, policy: { delivery } }).preview(input), 'READY')
+  expect(await createPlanStageCore({ root, policy: { execution: sequential } }).preview(input), 'READY')
+  for (const action of ['accept', 'complete'])
+    expect(assessed(units, policy, action), 'BLOCKED', 'DELIVERY_CYCLE')
+})
+
+test('D03. Ожидание этапа целиком не требует поставки необязательной задачи', async t => {
+  const policy = { delivery: grouped([['A', 'D'], ['B']]) }
+  const units = [stage('A', merged('B')), stage('D'), stage('B'), optionalDelivery]
+  const core = createPlanStageCore({ root: await waitProject(t), policy })
+  await applySetup(core, { action: 'create', id: 'whole', title: 'Этап', units })
+  expect(assessed(units, policy), 'READY')
+})
+
+for (const order of ['sequential', 'parallel']) {
+  test('D05. Необязательная задача не может подтвердить done в режиме ' + order, async t => {
+    const policy = { execution: { order } }
+    const core = createPlanStageCore({ root: await waitProject(t), policy })
+    const units = [task('A', { required: false }), task('B', { dependsOn: ['A'] })]
+    const input = { action: 'create', id: 'empty', title: 'Порядок', units }
+    expect(await core.preview(input), 'BLOCKED', 'DEPENDENCY_INVALID')
+    await applySetup(core, { ...input, action: 'propose' })
+    expect(await core.preview({ action: 'activate', id: input.id }), 'BLOCKED', 'DEPENDENCY_INVALID')
+    const external = [units[0], task('B', { dependsOn: [merged('A')] })]
+    await applySetup(core, { ...input, id: 'external', units: external })
+    expect(await core.preview({ action: 'revise', id: 'external', reason: 'Порядок', change: { units } }),
+      'BLOCKED', 'DEPENDENCY_INVALID')
+    for (const action of ['accept', 'complete']) {
+      expect(assessed(units, policy, action), 'BLOCKED', 'DEPENDENCY_INVALID')
+      expect(assessed(external, policy, action), 'READY')
+      const aggregate = [{ ...units[0], kind: 'group' }, task('X', { parent: 'A' }), units[1]]
+      expect(assessed(aggregate, policy, action), 'READY')
+    }
+  })
+}
+
+test('D05. Последовательный шаг не может ждать пустую обязательную группу после снятия задачи', async t => {
+  const policy = { execution: sequential }
+  const core = createPlanStageCore({ root: await waitProject(t), policy })
+  const units = [task('G', { kind: 'group' }), task('B')]
+  const input = { action: 'create', id: 'empty', title: 'Группа', units }
+  expect(await core.preview(input), 'BLOCKED', 'GROUP_EMPTY')
+  expect(await core.preview({ ...input, units: [{ ...units[0], required: false }, units[1]] }), 'READY')
+  const child = task('X', { parent: 'G' })
+  await applySetup(core, { ...input, units: [...units, child] })
+  expect(await core.preview({ action: 'retire', id: input.id, unit: 'X', reason: 'Снятие' }), 'BLOCKED', 'GROUP_EMPTY')
+  const optional = [...units, { ...child, required: false }]
+  expect(await core.preview({ action: 'revise', id: input.id, reason: 'Состав', change: { units: optional } }),
+    'BLOCKED', 'GROUP_EMPTY')
+  for (const action of ['accept', 'complete']) {
+    expect(assessed([...units, { ...child, retired: true }], policy, action), 'BLOCKED', 'GROUP_EMPTY')
+    expect(assessed([...units, child], policy, action), 'READY')
+  }
+})
+
+test('D03. Три поставки образуют цикл по условию проекта, явный done разрывает его', () => {
+  const policy = { execution: { dependency: 'delivered' }, delivery: grouped([['A', 'B'], ['C', 'D'], ['E', 'F']]) }
+  const units = [stage('A', 'C'), stage('B'), stage('C'), stage('D', 'E'), stage('E'), stage('F', 'B')]
+  expect(assessed(units, policy), 'BLOCKED', 'DELIVERY_CYCLE')
+  units[0] = stage('A', { id: 'C', condition: 'done' })
+  expect(assessed(units, policy), 'READY')
+})
+
+test('D05. Порядок соседей учитывает обязательных потомков через необязательную группу', () => {
+  const policy = { execution: sequential }
+  const units = [stage('A'), task('G', { kind: 'group', parent: 'A', required: false }),
+    task('a', { parent: 'G', dependsOn: ['b'] }), stage('B'), task('b', { parent: 'B' })]
+  expect(assessed(units, policy), 'BLOCKED', 'ORDER_CYCLE')
+  units[2].required = false
+  expect(assessed(units, policy), 'READY')
+  units[2].required = true
+  units[0].required = false
+  expect(assessed(units, policy), 'READY')
+  units[0].required = true
+  units[2].retired = true
+  expect(assessed(units, policy), 'READY')
+})
+
+test('D05. При отключённой поставке конфликт порядка блокирует приёмку и не меняет применимость поставки', () => {
+  const units = [task('A', { dependsOn: ['B'] }), task('B')]
+  const policy = { execution: sequential, delivery: { strategy: 'none' } }
+  const decision = api.deliveryDecision({ plan: { ...plan, units }, policy })
+  expect(decision, 'READY')
+  assert.equal(decision.applicable, false)
+  expect(assessed(units, policy), 'BLOCKED', 'ORDER_CYCLE')
 })
 
 test('C08. Поставка этапа после снятия последнего ребёнка сохраняет покрытие', () => {

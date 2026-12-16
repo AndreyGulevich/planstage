@@ -1134,6 +1134,97 @@ function observedVote({plan,policy},id,fields={}) {
     policyDigest:coreDecision.decisionPolicyDigest(policy),...fields};
 }
 
+const voteTime="2026-12-16T10:00:00Z";
+const futureVote="2026-12-16T10:00:00.001Z";
+
+for(const key of ["reviews","acceptances"]) test("D04. Время голоса до подсчёта кворума · "+key,async t=>{
+  const {api}=fixture(t);
+  await execute(api,{...create,units:[create.units[0]]});
+  const {plan}=await execute(api,{action:"finish",unit:"A"});
+  const policy=key==="reviews"?{review:{plan:{required:true,sources:["external"]}}}:{acceptance:{mode:"external"}};
+  const evaluate=(fields,now)=>coreDecision.decide({plan,policy,action:"complete",now,
+    facts:{[key]:[observedVote({plan,policy},"bob",fields)]}});
+  ready(evaluate({}));
+  ready(evaluate({at:voteTime},voteTime));
+  ready(evaluate({at:"2026-12-16T13:00:00.000001+03:00"},"2026-12-16T10:00:00.000001Z"));
+  ready(evaluate({at:"2026-12-16T12:59:59+03:00"},voteTime));
+  ready(evaluate({at:"2024-02-29T23:59:59-05:00"},voteTime));
+  for(const [at,now] of [[futureVote,voteTime],["invalid",voteTime],[null,voteTime],[voteTime,"bad"],[voteTime],
+    ["2026-02-29T12:00:00Z",voteTime],["0",voteTime],["2026-12-15",voteTime],
+    ["2026-12-15T10:00:00",voteTime],[voteTime,"2026-12-17T10:00:00"],
+    ["2026-12-16T10:00:00.000000001Z",voteTime]]) {
+    const result=evaluate({at},now);
+    assert.equal(result.status,"UNKNOWN",JSON.stringify({at,now,reasons:result.reasons}));
+    assert.deepEqual(result.used.approvals,[]);
+  }
+  assert.equal(evaluate({at:futureVote,revoked:true},voteTime).status,"BLOCKED");
+  for(const now of [undefined,"bad"]) {
+    const result=evaluate({at:voteTime,expiresAt:futureVote},now);
+    assert.equal(result.status,"UNKNOWN");
+    assert.deepEqual(result.used.approvals,[]);
+  }
+});
+
+test("D04. Из двух голосов приёмки один неподтверждённый не образует кворум",async t=>{
+  const {api}=fixture(t);
+  await execute(api,{...create,units:[create.units[0]]});
+  const {plan}=await execute(api,{action:"finish",unit:"A"});
+  const policy={acceptance:{mode:"combined",approvals:[{source:"external",quorum:2}]}};
+  const vote=(id,fields)=>observedVote({plan,policy},id,{at:voteTime,...fields});
+  const evaluate=fields=>coreDecision.decide({plan,policy,action:"complete",now:voteTime,
+    facts:{acceptances:[vote("alice"),vote("bob",fields)]}});
+  assert.equal(ready(evaluate({})).used.approvals.length,2);
+  for(const [fields,status] of [[{at:futureVote},"UNKNOWN"],[{authorized:undefined},"UNKNOWN"],[{decision:"rejected"},"BLOCKED"]]) {
+    const result=evaluate(fields);
+    assert.equal(result.status,status);
+    assert.deepEqual(result.used.approvals,[]);
+  }
+});
+
+test("D04. Упорядоченные будущие голоса не разрешают закрытие и не подтверждают протокол",async t=>{
+  const policy={review:{rules:[{source:"user",subject:"plan",type:"code",after:"bob"}]}};
+  let times=["2099-01-02T00:00:00Z","2099-01-03T00:00:00Z"];
+  const {api,root}=fixture(t,{policy,observe:ctx=>({reviews:["bob","alice"].map((id,i)=>
+    observedVote(ctx,id,{source:"user",type:"code",at:times[i]}))})});
+  await execute(api,{...create,units:[create.units[0]]});
+  await execute(api,{action:"finish",unit:"A"});
+  const input={action:"complete",id:"timer"};
+  assert.equal((await api.preview(input)).status,"UNKNOWN");
+  assert.throws(()=>readFileSync(join(root,".planstage/receipts/timer/1.json")),{code:"ENOENT"});
+  times=["2025-01-02T00:00:00.000001Z","2025-01-02T00:00:00.000002Z"];
+  const {plan,receipt}=await execute(api,input);
+  const verify=now=>coreDecision.verifyClosure({plan,policy,now,...reseal(receipt)});
+  ready(verify(times[1]));
+  assert.equal(verify(times[0]).status,"BLOCKED");
+  assert.deepEqual(ready(await api.read({action:"receipt",id:"timer"})).receipt,receipt);
+});
+
+test("D04. Клиент GitLab сохраняет различие между отсутствующей и неверной датой ревью изменения",async t=>{
+  const {api}=fixture(t);
+  await execute(api,{...create,units:[create.units[0]]});
+  const {plan}=await execute(api,{action:"finish",unit:"A"});
+  const subject={kind:"change",id:"m1"}, server="demo.invalid";
+  const policy={delivery:{strategy:"plan",provider:"gitlab",target:"main",server},
+    review:{rules:[{type:"code",subject,source:"gitlab"}]}};
+  const row=observedVote({plan,policy},"bob",{project:plan.project,plan:plan.id,source:"gitlab",
+    server,revoked:false,input:"src",output:"dest",target:"main"});
+  const clients=coreDecision.registerDecisionClients({gitlab:{project:plan.project,server,
+    deliveries:()=>[{...row,id:"m1",units:["A","plan"],author:"alice",authorVerified:true,complete:true,
+      integrated:true,preserved:true,observedAt:voteTime}],
+    reviews:()=>({complete:true,records:[{...row,subject,type:"code"}]})}});
+  const evaluate=async()=>{
+    const {facts}=ready(await clients.observe({plan,policy,now:voteTime}));
+    return coreDecision.decide({plan,policy,action:"complete",now:voteTime,facts});
+  };
+  ready(await evaluate());
+  row.at=voteTime;
+  ready(await evaluate());
+  for(const at of [futureVote,"invalid",null,{}]) {
+    row.at=at;
+    assert.equal((await evaluate()).status,"UNKNOWN",JSON.stringify(at));
+  }
+});
+
 test("B02. Перестановка внешних голосов не меняет основание кворума",async t=>{
   const {root}=fixture(t);
   let ids=[],calls=0;
@@ -1860,6 +1951,24 @@ async function reviewedClosure(t,subjectRevisions) {
   ready(coreDecision.verifyClosure({plan,policy,receipt,checksum:coreDecision.decisionPolicyDigest(receipt)}));
   return {plan,receipt,policy};
 }
+
+test("D04. Пересчитанные суммы не подтверждают голос с будущей или неверной датой",async t=>{
+  const {plan,policy,receipt}=await reviewedClosure(t);
+  const verify=(r,now)=>coreDecision.verifyClosure({plan,policy,...reseal(r),now});
+  const previous=structuredClone(receipt);
+  for(const row of previous.basis.approvals) delete row.at;
+  ready(verify(previous));
+  for(const role of ["acceptance","review"]) {
+    const copy=structuredClone(previous);
+    const vote=copy.basis.approvals.find(r=>r.role===role);
+    vote.at=voteTime;
+    ready(verify(copy,voteTime));
+    for(const at of [futureVote,"invalid",null,"2026-02-29T12:00:00Z"]) {
+      vote.at=at;
+      assert.equal(verify(copy,voteTime).status,"BLOCKED",role+" "+at);
+    }
+  }
+});
 
 test("C10. Одобрение кода и приёмка относятся к одному результату плана",async t=>{
   const {plan,policy,receipt}=await reviewedClosure(t);

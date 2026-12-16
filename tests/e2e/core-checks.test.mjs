@@ -61,6 +61,42 @@ test("Повтор CHECK учитывает байты и окружение. Н
   assert.equal(planChecks({...input,policy:"strict",analysis:{complete:false}}).status,"UNKNOWN");
   assert.equal(verifyImplementation([]).status,"UNKNOWN");
 });
+test("D01. Общий набор отчётов не переносит CHECK между проектами, планами, поколениями и исполнителями",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-scope-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  execFileSync("git",["init","-q"],{cwd:root});
+  const checks=[{id:"C",type:"lint"}];
+  const plan={project:"demo",id:"timer",generation:1,units:[],requirements:[],checks};
+  const actor={id:"alice",source:"local",workspace:"one"};
+  let runs=0;
+  const runners={C:{version:"1",noFilesReason:"Проверка внешнего проекта",run({project,actor}) {
+    runs++;
+    return {passed:project==="demo"&&actor==="alice",observed:project+"/"+actor};
+  }}};
+  const input={root,plan,checks,actor,runners};
+  const {results:prior}=await runChecks(input);
+  const same={...input,prior,operationId:"retry",actor:{...actor,expiresAt:"2099-01-01T00:00:00Z"}};
+  assert.equal((await runChecks(same)).results[0].reused,true);
+  assert.equal(coreChecks.checkCoverage(same,prior).status,"READY");
+  assert.equal(runs,1);
+  for(const [change,status] of [
+    [{plan:{...plan,project:"other"}},"BLOCKED"],
+    [{actor:{...actor,id:"bob"}},"BLOCKED"],
+    [{plan:{...plan,id:"other"}},"READY"],
+    [{plan:{...plan,generation:2}},"READY"],
+    [{actor:{...actor,principal:"other"}},"READY"],
+    [{actor:{...actor,workspace:"two"}},"READY"],
+    [{actor:{...actor,source:"github",server:"elsewhere"}},"READY"]
+  ]) {
+    const request={...input,...change,prior};
+    const before=runs;
+    const result=await runChecks(request);
+    assert.equal(result.status,status,JSON.stringify(change));
+    assert.equal(runs,before+1);
+    assert.notEqual(result.results[0].key,prior[0].key);
+    assert.equal(coreChecks.checkCoverage(request,prior).status,"UNKNOWN");
+  }
+});
 test("Анализатор следует обратным зависимостям и старому имени при переносе",async()=>{
   const result=await analyze({paths:["src/x.ts"],renames:[["old/name","src/x.ts"]],dependencies:{"app.ts":["src/x.ts"]},
     rules:[{glob:"old/*",checks:["OLD"]},{glob:"app.ts",checks:["APP"]}],analyzers:["paths","dependencies"]});
@@ -294,6 +330,26 @@ test("C03. Замысел сохраняется, для ревью кода н�
   }
   const {receipt}=await run({action:"complete"});
   assert.equal(receipt.basis.approvals.find(a=>a.type==="implementation").operationId,intent.operationId);
+});
+
+test("D01. Ревью кода и запуск CHECK разными участниками относятся к одному результату",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"checks-reviewer-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  execFileSync("git",["init","-q"],{cwd:root});
+  const policy={review:{rules:[{type:"code",source:"user"}]}};
+  const runners={C:{version:"1",noFilesReason:"Только модель",run:()=>({passed:true,...reports.unit})}};
+  const [alice,bob]=["alice","bob"].map(id=>createPlanStageCore({root,actor:{id},policy,runners}));
+  const {id}=timer;
+  for(const [client,input] of [
+    [alice,{...timer,checks:[{id:"C",type:"unit"}]}],
+    [alice,{id,action:"finish",unit:"T-01"}],
+    [alice,{id,action:"verify",mode:"final"}],
+    [bob,{id,action:"review",type:"code"}],
+    [alice,{id,action:"complete"}]
+  ]) {
+    const result=await applyPreview(client,input);
+    assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  }
 });
 
 test("C09. Строгий срок не зависит от порядка, повтор прекращается на границе",async t=>{

@@ -1,6 +1,7 @@
 import { descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
 import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
 import { branchRef } from './git.mjs'
+import { checkWaits, hasExecutionWaits } from './waits.mjs'
 
 export { deliveryTargets }
 
@@ -51,7 +52,8 @@ function deliveryScopes(items) {
 
 export function coverage(input, rule, out) {
   const { plan, unit } = input
-  const { required, emptyGroups } = requiredWork(plan)
+  const results = requiredWork(plan)
+  const { required, emptyGroups } = results
   const items = descendants(plan)
   const scopes = deliveryScopes(items)
   if (!required.length || emptyGroups.length) out.block('GROUP_EMPTY', 'Нет обязательного результата')
@@ -68,17 +70,7 @@ export function coverage(input, rule, out) {
     }
   } else if (['plan', 'incremental'].includes(rule.strategy)) groups = [ids]
   else groups = ids.map(id => [id])
-  const byStage = new Map(groups.flatMap(group => group.map(id => [id, group])))
-  for (const item of items) {
-    for (const dep of item.dependsOn ?? []) {
-      if (!['delivered', 'merged'].includes(dep.condition ?? input.policy.execution?.dependency)) continue
-      const target = scopes.get(dep.id ?? dep)
-      if (target && [...scopes.get(item.id)].some(id => byStage.get(id)?.some(stage => target.has(stage)))) {
-        out.block('DELIVERY_CYCLE', 'Предварительное слияние внутри общей поставки невозможно', item.id)
-        break
-      }
-    }
-  }
+  checkWaits(input, out, { groups, scopes, results })
   if (input.relevant) return groups.filter(group => group.some(id => id === 'plan' || input.relevant.has(id)))
   if (unit == null) return groups
   const subset = new Set(descendants(plan, unit).map(u => u.id))
@@ -173,7 +165,7 @@ export function linkKey(rule, key, target) {
   return target === deliveryRoute(rule).stageTarget ? key : JSON.stringify([target, key])
 }
 
-export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, target, relevant }) {
+export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, target, relevant, action = 'delivery' }) {
   const input = { plan, policy, facts, unit, now, relevant, action: 'delivery' }
   const out = outcome(input)
   if (plan.history?.some(r => r.action === 'revert' && r.generation === plan.generation)) {
@@ -183,6 +175,7 @@ export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, tar
   const rule = policy.delivery
   const required = policy.acceptance?.require?.includes('delivery')
   if (!rule || rule.required === false || rule.strategy === 'none') {
+    if ((action === 'accept' || action === 'complete') && hasExecutionWaits(plan, policy)) checkWaits(input, out)
     if (required) out.block('DELIVERY_POLICY', 'Обязательная поставка не настроена')
     return out.finish({ applicable: false })
   }
