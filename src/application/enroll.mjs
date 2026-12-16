@@ -44,8 +44,10 @@ export function environment(base) {
     guard();
   });
   function guard() {
-    if (hash(readBinding(root))!==hash(binding)) throw Error("BINDING_CHANGED");
-    base.check();
+    const combined = base.storage?.root===root && base.storage.checkRules===base.check && base.storage.checkBinding;
+    const current = combined ? combined() : readBinding(root);
+    if (hash(current)!==hash(binding)) throw Error("BINDING_CHANGED");
+    if (!combined) base.check();
   }
   guard();
   return {...base,project,binding,registry,guard};

@@ -1,32 +1,25 @@
 import { installLegacy } from "./legacy-setup.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before } from "node:test";
 
+import { preparePackage, copyPackage } from "./package-fixture.mjs";
+
 export let bin, manifest, temp;
 before((t) => {
-  temp = mkdtempSync(join(tmpdir(), "planstage test "));
+  temp = mkdtempSync(join(process.env.PLANSTAGE_TEST_TMP ?? tmpdir(), "planstage test "));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const npm = (cwd, ...args) => execFileSync("npm", args, { cwd, encoding: "utf8" });
-  [manifest] = JSON.parse(
-    npm(import.meta.dirname + "/../..", "pack", "--ignore-scripts", "--json", "--pack-destination", temp),
-  );
-  writeFileSync(join(temp, "package.json"), '{"private":true}');
-  npm(
-    temp,
-    "install",
-    "--prefer-offline",
-    "--fetch-retries=1",
-    "--no-audit",
-    "--no-fund",
-    "--ignore-scripts",
-    "--omit=peer",
-    "./" + manifest.filename,
-  );
-  assert.ok(!existsSync(join(temp, "node_modules/typescript")));
+  const dir = process.env.PLANSTAGE_TEST_PACKAGE;
+  const sha256 = process.env.PLANSTAGE_TEST_SHA;
+  delete process.env.PLANSTAGE_TEST_TMP;
+  delete process.env.PLANSTAGE_TEST_PACKAGE;
+  delete process.env.PLANSTAGE_TEST_SHA;
+  const source = dir ? copyPackage({dir,sha256},temp) : preparePackage(import.meta.dirname+"/../..",temp);
+  if (dir && process.env.PLANSTAGE_TEST_COUNTS) appendFileSync(process.env.PLANSTAGE_TEST_COUNTS,"copies\n");
+  manifest = source.manifest;
   bin = join(temp, "node_modules/planstage/bin/planstage.mjs");
 });
 

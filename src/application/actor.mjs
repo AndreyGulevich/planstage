@@ -11,19 +11,23 @@ const checksum = (identity, actor) => hash([identityKey(identity), actor]);
 export const actorHint = "Выберите или явно укажите ID исполнителя из справочника проекта.";
 
 /**
- * @param {{root:string,check:()=>void}} base
+ * @param {{root:string,check:()=>void,storage?:object}} base
  * @param {string} [explicit]
  * @returns {Actor}
  */
 export function resolveActor(base, explicit) {
-  base.check();
   if (explicit !== undefined) {
+    base.check();
     if (!actorId(explicit)) throw Error("ACTOR_REQUIRED");
     return { actor:explicit, source:"explicit" };
   }
-  const { root } = base;
-  if (!marker(root)) return { actor:"local", source:"local" };
-  const identity = gitIdentity(root);
+  const { root, storage } = base;
+  const combined = storage?.root===root && storage.checkRules===base.check && storage.checkIdentity;
+  if (!combined || !marker(root)) {
+    base.check();
+    if (!marker(root)) return { actor:"local", source:"local" };
+  }
+  const identity = combined ? combined() : gitIdentity(root);
   try {
     const saved = loadSlot(actorSlot(identity));
     if (saved !== null) {

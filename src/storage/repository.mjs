@@ -1,3 +1,4 @@
+import { readGitState } from "./git-registry.js";
 import { selectionApi } from "../application/next.js";
 import { coordinate, writeAssigned } from "../application/coordination.js";
 import { graph } from "../application/graph.js";
@@ -36,7 +37,7 @@ import { configPath } from "./profiles.mjs";
 import { resolveSchema, validId } from "../schemas/registry.js";
 import { isDeepStrictEqual } from "node:util";
 import { strategyKeys } from "../core/strategy.js";
-import { assertNoDeliveryMigration, fingerprint, pendingTransaction, git, read, transaction } from "./transactions.mjs";
+import { identityWithoutMigration, assertNoDeliveryMigration, fingerprint, pendingTransaction, git, read, transaction } from "./transactions.mjs";
 
 function scan(storage, scope, status) {
   return catalog(storage, scope, status).map(entry => entry.record);
@@ -213,6 +214,10 @@ function create(storage, options) {
 
 export function checkStrategyRules(root, profile, configRevision) {
   assertNoDeliveryMigration(root);
+  checkConfiguration(root,profile,configRevision);
+}
+
+function checkConfiguration(root,profile,configRevision) {
   const current = resolveSchema(root, profile.id);
   if (!isDeepStrictEqual(current.profile, profile) ||
       fingerprint(root, configPath(root)) !== configRevision)
@@ -225,6 +230,16 @@ export function createPlanStage({ root, config = {}, configRevision = undefined,
   storage.configRevision = configRevision;
   storage.coordination = config.coordination;
   const checkRules = () => checkStrategyRules(storage.root, document.profile, configRevision);
+  storage.checkIdentity = () => {
+    const identity = identityWithoutMigration(storage.root);
+    checkConfiguration(storage.root, document.profile, configRevision);
+    return identity;
+  };
+  storage.checkBinding = () => {
+    const {binding} = readGitState(storage.root,true);
+    checkConfiguration(storage.root, document.profile, configRevision);
+    return binding;
+  };
   storage.checkRules = checkRules;
   storage.format = {family:document.profile.family, version:config.version, schema: config.schema, schemaVersion: config.schemaVersion, verifyStrategy(strategy) {
     checkRules();

@@ -53,3 +53,134 @@ test("empty, failed, cancelled and killed runs cannot confirm completion", async
     assert.ok(!compareRuns(report,report).comparable);
   }
 });
+
+test("profile counts actual npm actions including a separate local archive",async t=>{
+  const {root,add,profilePath} = project(t);
+  add("real",`import {execFileSync} from "node:child_process";
+    test("install",()=>{
+      execFileSync("npm",["pack","--ignore-scripts","--json"]);
+      execFileSync("npm",["install","--offline","--ignore-scripts","--no-audit","--no-fund","./old-1.0.0.tgz"]);
+    });`);
+  writeFileSync(join(root,"package.json"),'{"name":"old","version":"1.0.0"}');
+  const code = await runSuite({root,stdio:"ignore",files:suiteFiles(root),profilePath});
+  assert.equal(code,0);
+  assert.deepEqual(JSON.parse(readFileSync(profilePath)).packages,{pack:1,install:1,copies:0});
+});
+
+import { profiles } from "../../scripts/test-suite.mjs";
+import { changedPaths, selectTests } from "../../scripts/affected-tests.mjs";
+import { execFileSync } from "node:child_process";
+
+test("profiles cover the complete inventory and changes expand conservatively",()=>{
+  const files = suiteFiles(process.cwd());
+  const p = profiles(files);
+  assert.deepEqual([...new Set([...p.unit,...p.core,...p.package,...p.integration])].sort(),files.toSorted());
+  const select = (...changes)=>selectTests({files,changes,complete:true});
+  const file = "tests/e2e/core-decision.test.mjs";
+  assert.deepEqual(select(file).files,[file]);
+  const decision = select("src/kernel/decision/review.mjs");
+  for (const f of [...p.core,...p.package]) assert.ok(decision.files.includes(f),f);
+  for (const path of ["scripts/run-tests.mjs","tests/helpers/packed.mjs","unknown","package-lock.json"])
+    assert.equal(select(path).full,true);
+  assert.ok(select("ui/core.js").browser);
+  assert.ok(select().full);
+  assert.ok(selectTests({files,changes:[file],complete:false}).full);
+  assert.ok(selectTests({files,changes:[file],complete:true,graph:{complete:false}}).full);
+});
+
+test("merge base, staged, unstaged, untracked, deleted and renamed paths survive Git parsing", t=>{
+  const {root,add} = project(t);
+  const git = (...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"});
+  git("init","-qb","main");
+  for (const name of ["old name","staged","unstaged","deleted","branch"]) add(name);
+  git("add",".");
+  const commit = ()=>git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","fixture");
+  commit();
+  git("switch","-qc","feature");
+  add("branch","test('branch',()=>{})");
+  git("add",".");
+  commit();
+  add("staged","test('staged',()=>{})");
+  git("add",".");
+  add("unstaged","test('unstaged',()=>{})");
+  add("untracked");
+  git("mv","tests/e2e/old name.test.mjs","tests/e2e/new name.test.mjs");
+  git("rm","-q","tests/e2e/deleted.test.mjs");
+  const result = changedPaths(root,"main");
+  assert.deepEqual(result.changes.toSorted(),["branch","deleted","new name","old name","staged","unstaged","untracked"]
+    .map(name=>"tests/e2e/"+name+".test.mjs"));
+  assert.ok(selectTests({files:suiteFiles(root),...result,root}).full);
+  assert.equal(changedPaths(root,"missing").complete,false);
+});
+
+import { schedule } from "../../scripts/test-suite.mjs";
+
+test("worker groups balance loads, preserve inventory and break ties by path",()=>{
+  const files = ["a","b","c","d"], durations = {a:9,b:8,c:3,d:2};
+  const groups = schedule(files,durations,2);
+  assert.deepEqual(groups.map(g=>g.reduce((n,f)=>n+durations[f],0)),[11,11]);
+  assert.deepEqual(schedule(files,{},2).flat(),files);
+  assert.deepEqual(schedule([...files,"e"],durations,2).flat().sort(),[...files,"e"]);
+  assert.deepEqual(schedule(["d","a","b"],{d:5,a:5,b:5},2),[["a","d"],["b"]]);
+  assert.throws(()=>schedule(files,durations,0));
+  assert.throws(()=>schedule(["a","a"],durations,2));
+});
+
+test("profile records actual group membership and rejects a failed worker",async t=>{
+  const {root,add,profilePath} = project(t);
+  for (const name of ["a","b","c","d"]) add(name);
+  const files = suiteFiles(root);
+  const durations = Object.fromEntries(files.map((file,i)=>[file,[9,8,3,2][i]]));
+  const run = ()=>runSuite({root,files,profilePath,concurrency:2,durations,stdio:"ignore"});
+  assert.equal(await run(),0);
+  const report = JSON.parse(readFileSync(profilePath));
+  assert.deepEqual(report.groups.map(g=>g.order),schedule(files,durations,2));
+  assert.equal(report.cases.length,4);
+  add("c","test('fail',()=>{throw Error()})");
+  assert.notEqual(await run(),0);
+  assert.equal(JSON.parse(readFileSync(profilePath)).complete,false);
+});
+
+test("cases registered by one helper belong to the separate entry files",async t=>{
+  const {root,add,profilePath} = project(t);
+  writeFileSync(join(root,"tests/helper.mjs"),"import test from 'node:test';test('shared',()=>{});");
+  add("a","import '../helper.mjs'");
+  add("b","import '../helper.mjs'");
+  const files = suiteFiles(root);
+  assert.equal(await runSuite({root,files,profilePath,concurrency:2,stdio:"ignore"}),0);
+  const report = JSON.parse(readFileSync(profilePath));
+  assert.deepEqual(report.cases.map(c=>JSON.parse(c.key)),files.map(file=>[file,["shared"],1]));
+});
+
+test("early exit with code zero cannot replace a missing file summary",async t=>{
+  const {root,add,profilePath} = project(t);
+  add("a","test('a',()=>{});test('b',()=>process.exit(0))");
+  for (const output of [profilePath,undefined]) {
+    const code = await runSuite({root,files:suiteFiles(root),profilePath:output,stdio:"ignore"});
+    assert.notEqual(code,0);
+    if (output) assert.equal(JSON.parse(readFileSync(output)).complete,false);
+  }
+});
+
+test("suite nodes qualify names without counting as extra tests",async t=>{
+  const {root,add,profilePath} = project(t);
+  add("a","import {describe,it} from 'node:test';describe('s',()=>it('child',()=>{}))");
+  const files = suiteFiles(root);
+  assert.equal(await runSuite({root,files,profilePath,stdio:"ignore"}),0);
+  const report = JSON.parse(readFileSync(profilePath));
+  assert.deepEqual(report.cases.map(c=>JSON.parse(c.key)),[[files[0],["s","child"],1]]);
+  assert.ok(compareRuns(report,report).comparable);
+});
+
+test("dynamic imports in unchanged consumers cannot hide dependent tests",t=>{
+  const {root,add} = project(t);
+  add("a","export const value = 1;");
+  add("b","const dep='./a.test.mjs';const {value}=await import(dep);");
+  const select = ()=>selectTests({root,files:suiteFiles(root),changes:["tests/e2e/a.test.mjs"],complete:true});
+  assert.equal(select().full,true);
+  add("b","await import(process.env.OTHER)");
+  assert.equal(select().full,true);
+  add("b","import './a.test.mjs'");
+  add("c");
+  assert.deepEqual(select().files,["tests/e2e/a.test.mjs","tests/e2e/b.test.mjs"]);
+});

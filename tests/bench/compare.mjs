@@ -7,18 +7,40 @@ function median(values) {
   return (values[Math.floor(values.length/2)] + values[Math.floor((values.length-1)/2)])/2;
 }
 
+function countsMatch(summary,cases) {
+  const counts = summary?.counts;
+  const skipped = cases.filter(c=>c.outcome==="SKIP").length;
+  return summary?.success===true && counts?.tests===cases.length &&
+    counts.failed===0 && counts.cancelled===0 && counts.todo===0 &&
+    counts.skipped===skipped && counts.passed===cases.length-skipped;
+}
+
+const sameFiles = (a,b)=>Array.isArray(a) && Array.isArray(b) && equal(a.toSorted(),b.toSorted());
+
+function complete(r) {
+  if (!r?.complete || !r.cases?.length || !r.files?.length || !r.groups?.length ||
+      !Number.isFinite(r.times?.total) || !countsMatch(r.summary,r.cases) ||
+      new Set(r.cases.map(c=>c.key)).size!==r.cases.length ||
+      !sameFiles(r.files,[...new Set(r.cases.map(c=>c.file))]) ||
+      !sameFiles(r.files,r.groups.flatMap(g=>g.files))) return false;
+  return r.cases.every(c=>["PASS","SKIP"].includes(c.outcome) && Number.isFinite(c.ms)) &&
+    r.groups.every(g=>g.complete && sameFiles(g.files,g.order) &&
+      countsMatch(g.summary,r.cases.filter(c=>g.files.includes(c.file))));
+}
+
 export function compareRuns(before,after) {
   const differences = [];
   if (!Array.isArray(before) || !Array.isArray(after)) {
-    for (const r of [before,after]) {
-      if (!r.complete || !r.summary?.success || !r.cases?.length || r.cases.length!==r.summary.counts.tests ||
-          new Set(r.cases.map(c=>c.key)).size!==r.cases.length) differences.push("incomplete");
-    }
-    for (const key of ["node","platform","arch","git","npm","archives","upgrade","openspec"])
-      if (!equal(before[key],after[key])) differences.push(key);
-    const keys = r=>r.cases?.map(c=>JSON.stringify([c.key,c.outcome])).sort();
-    if (!equal(keys(before),keys(after))) differences.push("cases");
-    return {comparable:!differences.length,differences,metrics:[before.times,after.times]};
+    if (!complete(before) || !complete(after)) differences.push("incomplete");
+    for (const key of ["node","platform","arch","git","npm","archives","upgrade","openspec","concurrency"])
+      if (before?.[key]===undefined || !equal(before[key],after?.[key])) differences.push(key);
+    const outcomes = r=>new Map(r?.cases?.map(c=>[c.key,c.outcome]));
+    const old = outcomes(before), current = outcomes(after);
+    const missing = [...old.keys()].filter(k=>!current.has(k));
+    const changed = [...old.keys()].filter(k=>current.has(k) && old.get(k)!==current.get(k));
+    const added = [...current.keys()].filter(k=>!old.has(k));
+    if (missing.length || changed.length || added.length) differences.push({missing,changed,added});
+    return {comparable:!differences.length,differences,metrics:[before?.times,after?.times]};
   }
   if (!before.length || before.length !== after.length) differences.push("runs");
   for (const key of ["scenario","args","node","git","platform","arch","outcome","stacks"]) {
@@ -36,14 +58,18 @@ export function compareRuns(before,after) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = compareRuns(...process.argv.slice(2).map(path=>
-    readReport(path)));
+  if (process.argv.length!==4) throw Error("Укажите два отчёта");
+  const result = compareRuns(...process.argv.slice(2).map(readReport));
   console.log(JSON.stringify(result));
   if (!result.comparable) process.exitCode = 1;
 }
 
 function readReport(path) {
   const raw = readFileSync(path,"utf8").trim();
-  if (raw.startsWith('{"scenario"')) return raw.split("\n").map(line=>JSON.parse(line));
-  return JSON.parse(raw);
+  try {
+    const report = JSON.parse(raw);
+    return report.scenario ? [report] : report;
+  } catch {
+    return raw.split("\n").map(line=>JSON.parse(line));
+  }
 }

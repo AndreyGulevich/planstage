@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { hostname } from "node:os";
+import { devNull, hostname } from "node:os";
 import { isDeepStrictEqual as same } from "node:util";
 import { gitIdentity, marker as gitRoot } from "./git-files.mjs";
 import { safe, stat } from "../config/roots.mjs";
@@ -35,10 +35,14 @@ export function assertLegacyWritable(root) {
   if (legacyWriteBlocked(root)) throw Error("MIGRATION_REQUIRED");
 }
 
-export function git(root, ...args) {
+function gitOutput(root, ...args) {
   const { status, stdout, stderr } = spawnSync("git", args, { cwd: root, encoding: "utf8" });
   if (status !== 0 || stderr.trim()) throw Error("Проверьте ветку и полный ref Git. " + stderr);
-  return stdout.trim();
+  return stdout;
+}
+
+export function git(root, ...args) {
+  return gitOutput(root,...args).trim();
 }
 
 export function fingerprint(root, name) {
@@ -86,9 +90,12 @@ function releaseStopped(path) {
 // Общий протокол с прежним CLI. У каждого связанного рабочего дерева свой Git-каталог.
 function acquire(root, managed = false) {
   const marker = join(root, ".git");
-  if (stat(marker)?.isSymbolicLink() || realpathSync(git(root, "rev-parse", "--show-toplevel")) !== root)
+  if (stat(marker)?.isSymbolicLink()) throw Error("Нужен корень рабочего дерева Git");
+  const [top,gitDir,...extra] = gitOutput(root,"rev-parse","--show-toplevel","--absolute-git-dir")
+    .replace(/\n$/,"").split("\n");
+  if (extra.length || !top || !gitDir || realpathSync(top) !== root)
     throw Error("Нужен корень рабочего дерева Git");
-  const dir = realpathSync(git(root, "rev-parse", "--absolute-git-dir"));
+  const dir = realpathSync(gitDir);
   if (dir !== marker) {
     const back = stat(marker)?.isFile() && read(dir, "gitdir")?.trim();
     if (!back || realpathSync(resolve(dir, back)) !== marker) throw Error("Проверьте привязку рабочего дерева");
@@ -436,6 +443,22 @@ export function binaryDigest(encoded) {
 export function assertNoDeliveryMigration(root) {
   if (!stat(join(root,".git"))) return;
   const dir=realpathSync(git(root,"rev-parse","--absolute-git-dir"));
+  checkDeliveryJournal(dir);
+}
+
+// gitIdentity исключает переменные Git. Если каталог или настройки Git могут
+// отличаться, оставляем исходный запрос в окружении вызывающей стороны.
+export function identityWithoutMigration(root) {
+  const identity = gitIdentity(root);
+  const custom = Object.keys(process.env).some(k => /^GIT_/i.test(k) &&
+    !(k==="GIT_CONFIG_GLOBAL" && process.env[k]===devNull) &&
+    !["GIT_ALLOW_PROTOCOL","GIT_CONFIG_NOSYSTEM","GIT_PAGER"].includes(k));
+  if (custom || identity.top !== root) assertNoDeliveryMigration(root);
+  else checkDeliveryJournal(identity.dir);
+  return identity;
+}
+
+function checkDeliveryJournal(dir) {
   const file=safe(dir,"agent-plan-create.json");
   const info=stat(file);
   if (!info) return;

@@ -117,7 +117,13 @@
     "bench:git": "node tests/bench/git.mjs",
     "bench:workflow": "node tests/bench/workflow.mjs",
     "bench:compare": "node tests/bench/compare.mjs",
-    "test:profile": "node scripts/run-tests.mjs --profile"
+    "test:profile": "node scripts/run-tests.mjs --profile",
+    "test:unit": "node scripts/run-tests.mjs --group unit",
+    "test:core": "node scripts/run-tests.mjs --group core",
+    "test:package": "node scripts/run-tests.mjs --group package",
+    "test:integration": "node scripts/run-tests.mjs --group integration",
+    "test:browser": "node scripts/run-tests.mjs --group browser",
+    "test:affected": "node scripts/run-tests.mjs --affected"
   },
   "author": "Krivega",
   "keywords": [

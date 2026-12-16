@@ -26,7 +26,8 @@ export function reachable(root, branch, sha) {
     typeof sha === 'string' &&
       /^[a-f0-9]+$/.test(sha) &&
       sha.length === target.length &&
-      resolveCommit(root, sha) === sha,
+      // resolveBranch уже проверил тип и полный SHA вершины в этом чтении.
+      (sha === target || resolveCommit(root, sha) === sha),
     'Нужен полный SHA коммита',
   );
   requireFact(run('merge-base', sha, target) === sha, 'Коммит не входит в целевую ветку');

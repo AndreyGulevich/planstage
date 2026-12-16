@@ -135,3 +135,47 @@ test("в drain сверка не начинает запись, рост вер�
   assert.deepEqual(f.calls,[]);
   assert.deepEqual((await f.apply(f.open)).reasons,["VERSION_CONFLICT"]);
 });
+
+for (const change of ["branch","binding","permission"]) test("создание не переносит допуск через изменение "+change, async()=>{
+  const {existsSync,readFileSync} = await import("node:fs");
+  const {join} = await import("node:path");
+  const {readBinding,writeBinding} = await import("../../dist/storage/git-registry.js");
+  const f = await planningFixture({external:true});
+  const planning = f.api.planning;
+  const {requestId,digest} = ready(await planning.preview(f.brief)).value;
+  ready(await planning.send({requestId,digest,acceptDesktopPermissions:true}));
+  f.desktop.match();
+  const data = {constraints:f.brief.constraints,candidate:f.candidate};
+  const view = ready(await planning.previewCandidate(requestId,data)).value;
+  assert.equal(view.canCreate,true);
+  const read = ()=>view.files.map(({path})=>existsSync(join(f.root,path))?readFileSync(join(f.root,path)):null);
+  const before = read(), calls = [...f.desktop.calls];
+  const apply = f.registry.apply.bind(f.registry), writes = [];
+  f.registry.apply = op=>{writes.push(op);return apply(op);};
+  const probe = f.desktop.probe.bind(f.desktop);
+  const head = f.git("rev-parse","HEAD");
+  let switched = false;
+  if (change==="permission") f.desktop.capabilities.canPlan=false;
+  else f.desktop.probe = async()=>{
+    const answer = await probe();
+    if (change==="branch") {
+      if (!switched) f.git("switch","-qc","another");
+      switched = true;
+    } else {
+      const binding = readBinding(f.root);
+      writeBinding(f.root,{...binding,active:false},binding);
+    }
+    return answer;
+  };
+  const outcome = await planning.create(requestId,{...data,digest:view.digest});
+  if (change==="branch") {
+    assert.ok(switched);
+    assert.equal(f.git("branch","--show-current"),"another");
+    assert.equal(f.git("rev-parse","HEAD"),head);
+  }
+  if (change==="binding") assert.equal(readBinding(f.root).active,false);
+  assert.notEqual(outcome.status,"READY");
+  assert.deepEqual(read(),before);
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(f.desktop.calls,calls);
+});

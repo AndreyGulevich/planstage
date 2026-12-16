@@ -34,3 +34,22 @@ test("compare requires equivalent scenarios and environments but allows differen
     assert.equal(compareRuns([run],[{...run,...change}]).comparable,false);
   assert.equal(compareRuns([],[]).comparable,false);
 });
+
+test("comparison rejects dropped cases, skips, duplicate keys and interrupted groups",()=>{
+  const files = ["a","b"];
+  const summary = tests=>({success:true,counts:{tests,passed:tests,skipped:0,failed:0,cancelled:0,todo:0}});
+  const report = {complete:true,files,summary:summary(2),node:"24",git:"2",platform:"darwin",arch:"arm64",
+    npm:"11",archives:{},upgrade:false,openspec:false,times:{total:10},concurrency:2,
+    groups:files.map(file=>({files:[file],order:[file],complete:true,summary:summary(1)})),
+    cases:files.map(file=>({key:JSON.stringify([file,["case"],1]),file,outcome:"PASS",ms:1}))};
+  assert.ok(compareRuns(report,{...report,cases:report.cases.toReversed()}).comparable);
+  for (const change of [
+    r=>r.cases.pop(),r=>r.cases[0].outcome="SKIP",r=>r.cases[1]=r.cases[0],
+    r=>r.groups[0].complete=false,r=>delete r.groups[1].summary,r=>r.groups.pop(),
+    r=>delete r.summary,r=>r.summary.counts.cancelled++,r=>r.groups[1].files=["a"],
+  ]) {
+    const changed = structuredClone(report);
+    change(changed);
+    assert.equal(compareRuns(report,changed).comparable,false,String(change));
+  }
+});

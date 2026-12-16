@@ -1,6 +1,6 @@
 import { checkConnection, checkSnapshot, emptySnapshot, protocol, transition, unavailable,
   type Registry, type Snapshot } from "../core/registry.js";
-import { legacyWriteBlocked } from "./transactions.mjs";
+import { identityWithoutMigration, legacyWriteBlocked } from "./transactions.mjs";
 import { snapshotDigest, type JsonValue } from "../core/delivery.js";
 import { changeSlot, gitIdentity, hash, hasLocalSnapshot, loadSlot, marker, slot } from "./git-files.mjs";
 
@@ -27,8 +27,13 @@ function bindingValue(identity: Identity, raw: any): Binding | null {
 
 export function readBinding(root: string) {
   if (!marker(root)) return null;
-  const identity = gitIdentity(root);
-  return bindingValue(identity,loadSlot(slot(identity,identity.location,true)));
+  return readGitState(root).binding;
+}
+
+export function readGitState(root: string, checkMigration = false) {
+  const identity = checkMigration ? identityWithoutMigration(root) : gitIdentity(root);
+  const binding = bindingValue(identity,loadSlot(slot(identity,identity.location,true)));
+  return {identity,binding};
 }
 
 export function writeBinding(root: string, next: Binding, expected: Binding | null): void {

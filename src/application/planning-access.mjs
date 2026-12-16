@@ -4,7 +4,7 @@ import { version } from "../index.mjs";
 import { planningExecutable, probePlanningCli } from "../providers/codex-rpc.mjs";
 import { catalog as documents } from "../storage/catalog.js";
 import { gitIdentity, worktreeKey } from "../storage/git-files.mjs";
-import { readBinding } from "../storage/git-registry.js";
+import { readGitState } from "../storage/git-registry.js";
 import { position, read, worktreeId } from "../storage/transactions.mjs";
 import { actorContext, actorEnvironment } from "./actor.mjs";
 import { blocked, checkCreateHead, environment, hash, unknown } from "./enroll.mjs";
@@ -28,8 +28,7 @@ function policy(base) {
   });
 }
 
-function owner(root, binding, selected) {
-  const identity = gitIdentity(root);
+function owner(root, binding, selected, identity = gitIdentity(root)) {
   const worktree = hash([identity.clone,worktreeKey(identity),realpathSync(root)]);
   const ownerScopeDigest = hash([worktree,binding,selected.actorDigest]);
   return {ownerScopeDigest,worktree,identity};
@@ -42,10 +41,10 @@ function sameOwner(row, selected, digest) {
 
 /** @param {import("../storage/planning-journal.mjs").PlanningRow} row */
 export function checkPlanningOwner(base,row) {
-  const selected = actorContext(base), binding = readBinding(base.root);
+  const selected = actorContext(base), {identity,binding} = readGitState(base.root);
   if (!binding?.active || binding.format !== 3 ||
       base.settings.composition?.projectId && base.settings.composition.projectId !== binding.project ||
-      !sameOwner(row,selected,owner(base.root,binding,selected).ownerScopeDigest))
+      !sameOwner(row,selected,owner(base.root,binding,selected,identity).ownerScopeDigest))
     throw Error("PLANNING_OWNER_CHANGED");
   // До создания плана статус и отмена доступны без Desktop и сетевого запроса. Адаптер
   // всё равно должен соответствовать действующей привязке рабочего проекта.

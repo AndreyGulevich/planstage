@@ -222,3 +222,35 @@ test("токен вместо идентификатора исполнител�
     assert.ok(!JSON.stringify(result).includes(actor));
   }
 });
+
+test("повторная проверка привязки и журнала использует один запрос Git и видит новый журнал",async t=>{
+  const cp = (await import("node:child_process")).default;
+  const {syncBuiltinESMExports} = await import("node:module");
+  const {environment} = await import("../../dist/application/enroll.mjs");
+  const f = fixture();
+  await connect(f.m);
+  const env = environment(f.base);
+  const original = cp.spawnSync;
+  const calls = [];
+  cp.spawnSync = (file,args,...rest)=>{
+    if (file==="git" && args.includes("--absolute-git-dir")) calls.push(args);
+    return original(file,args,...rest);
+  };
+  syncBuiltinESMExports();
+  t.after(()=>{cp.spawnSync=original;syncBuiltinESMExports();});
+  const {devNull} = await import("node:os");
+  const {resolveActor} = await import("../../dist/application/actor.mjs");
+  const previous = process.env;
+  try {
+    process.env = {PATH:previous.PATH,HOME:f.root,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:devNull};
+    env.guard();
+    assert.equal(calls.splice(0).length,1);
+    assert.equal(resolveActor(f.base).source,"worktree");
+    assert.equal(calls.splice(0).length,1);
+    process.env.GIT_DIR = join(f.root,"missing");
+    assert.throws(env.guard);
+    delete process.env.GIT_DIR;
+  } finally { process.env = previous; }
+  writeFileSync(join(f.root,".git/agent-plan-create.json"),JSON.stringify({params:{operation:"migrate-delivery"}}));
+  assert.throws(env.guard,/migrate-delivery/);
+});

@@ -1,6 +1,6 @@
 import { actorContext, actorEnvironment } from "./actor.mjs";
 import { installation, refusal } from "./installation.js";
-import { gitIdentity, readBinding } from "../storage/git-registry.js";
+import { readGitState } from "../storage/git-registry.js";
 import { position } from "../storage/transactions.mjs";
 import { verifiedCatalog } from "../storage/catalog.js";
 import { actorId as validActor } from "../core/composition.js";
@@ -28,7 +28,7 @@ function readPlan(base,api,id) {
 }
 
 function gitState(root) {
-  return {...position(root),identity:gitIdentity(root),binding:readBinding(root)};
+  return {...position(root),...readGitState(root)};
 }
 
 async function scope(base,api,{plan:id,actor},history=false,actorSource="explicit") {
@@ -146,7 +146,7 @@ function prompt({plan,actor,stage,intent},revision,requestId,data,managed,checkC
 }
 
 /**
- * @typedef {{guard:()=>Promise<void>, binding:ReturnType<typeof readBinding>}} Scope
+ * @typedef {{guard:()=>Promise<void>, binding:ReturnType<typeof readGitState>["binding"]}} Scope
  * @typedef {Scope & {revision:string, head:string, branch:string, claim:boolean, assignmentVersion?:number,
  *   history?:Array<{stage:string,version:number,to:string}>,
  *   basis?:string, registryVersion?:number, claimDigest?:string, eligibilityDigest:string, contentDigest:string, text:string}} Admission
