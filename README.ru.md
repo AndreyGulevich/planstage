@@ -16,13 +16,13 @@
 
 ## Сборка и установка
 
-Здесь описана локальная предварительная сборка **0.16.0-alpha.2**. Для запуска нужны Node.js 22.12 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
+Здесь описана локальная предварительная сборка **0.16.0-alpha.3**. Для запуска нужны Node.js 22.12 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
 
 ```sh
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.16.0-alpha.2.tgz"
+ARCHIVE="$PWD/planstage-0.16.0-alpha.3.tgz"
 ```
 
 ### Установка из архива
@@ -35,7 +35,7 @@ cd "$DEMO"
 npm init -y
 mkdir -p vendor
 cp "$ARCHIVE" vendor/
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.2.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.3.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```

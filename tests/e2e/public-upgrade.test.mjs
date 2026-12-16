@@ -252,7 +252,7 @@ for (const [source, key, digest] of [
   ["0.13.1", "PLANSTAGE_0131_ARCHIVE", "7e6d3af267b691e9a4e925283155dd2d32765a855cad62c9b14a6099a93291fa"],
   ["0.14.0", "PLANSTAGE_0140_ARCHIVE", "242b18c4b6c23a2d9c065a1234b8735ea9465fcd76d0919ede70c04d7119875b"],
   ["0.15.0", "PLANSTAGE_0150_ARCHIVE", "5bbd3c4a04b84e97fc6aac050eae9483cca676fd0d02f7809323a5e46943789d"],
-]) test(`Обновление установленного PlanStage ${source} до 0.16.0-alpha.2`,
+]) test(`Обновление установленного PlanStage ${source} до 0.16.0-alpha.3`,
   {skip:!process.env[key]},async()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
@@ -265,7 +265,7 @@ for (const [source, key, digest] of [
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
-    assert.equal(version(bin),"0.16.0-alpha.2");
+    assert.equal(version(bin),"0.16.0-alpha.3");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     const connected=["0.13.0","0.13.1","0.14.0","0.15.0"].includes(source);
@@ -345,7 +345,7 @@ for (const [source, key, digest] of [
         const entries=Object.entries(data.hashes);
         assert.ok(entries.length);
         assert.equal(data.registryFormat,connected && !data.id ? 3 : undefined);
-        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.2"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
+        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.3"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
         for (const [name,digest] of entries) {
           const content=read(path(name));
           const input=name==="AGENTS.md" ? managedBlock.exec(content.toString())?.[0] : content;
@@ -363,8 +363,8 @@ for (const [source, key, digest] of [
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.2");
-      checkManifest("0.16.0-alpha.2");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.3");
+      checkManifest("0.16.0-alpha.3");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -414,7 +414,7 @@ test("Чтение и откат к 0.10.0 сохраняют SHA-256 докум
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.16.0-alpha.2");
+    assert.equal(candidate.version, "0.16.0-alpha.3");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));
