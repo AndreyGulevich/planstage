@@ -4,6 +4,7 @@ import {read,fingerprint} from "../storage/transactions.mjs";
 import {digest,intentOf,failure} from "./hash.mjs";
 import {privateKey,localArea,recover,completedAt} from "./store.mjs";
 import {migrationStateAt} from "./legacy/journal.mjs";
+import {migratedPlanning} from "./planning/preparation.mjs";
 import {planningStatus,createRequirements} from "./planning/index.mjs";
 import {checkCoverage,checkSnapshot,checkInputs,analyze,analysisCurrent,verificationScope} from "./checks.mjs";
 import {rootIdentity} from "./planning/workspace.mjs";
@@ -200,9 +201,19 @@ export function resultInputs(checks,view) {
   return {complete:view.status==="READY",files,checks:selected};
 }
 
+function resultInputsCurrent(ctx) {
+  return analysisCurrent(ctx.checks.root,ctx.checks.analysis) &&
+    digest(ctx.facts.resultInputs)===digest(resultInputs(ctx.checks,ctx.checkView.view));
+}
+
+// Основание приёмки включает обязательные CHECK. В сводке видны также
+// необязательные проверки и ключи, зависящие от режима и области запуска.
+export function readInputsCurrent(ctx) {
+  return resultInputsCurrent(ctx) && ctx.checkView.digest===checkSnapshot(ctx.checks).digest;
+}
+
 export function resultStatus(ctx) {
-  if(!analysisCurrent(ctx.checks.root,ctx.checks.analysis) ||
-    digest(ctx.facts.resultInputs)!==digest(resultInputs(ctx.checks,ctx.checkView.view))) return failure("RESULT_CHANGED");
+  if(!resultInputsCurrent(ctx)) return failure("RESULT_CHANGED");
   // После ожидания и чтения файлов повторно применяем правила к тому же
   // снимку. Только решение знает область и действующие условия приёмки.
   if(ctx.action==="accept"||ctx.action==="complete")
@@ -341,7 +352,7 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
     if(sync.synchronized && sync.status==="READY" && (delta.operation!=="REMOVED"||sync.implementation.status==="READY"))
       planningFacts.synchronized[delta.id]={revision:sync.revision,confirmed:true};
   }
-  const planning=plan.legacy?{...ok,next:[],sync:[],structure:ok}:planningStatus({plan,policy,facts:planningFacts});
+  const planning=plan.legacy?migratedPlanning(plan,policy,planningFacts):planningStatus({plan,policy,facts:planningFacts});
   for(const row of planning.sync) {
     const view=syncViews.get(row.id);
     row.implementation=view?.implementation??syncIssues.get(row.id);

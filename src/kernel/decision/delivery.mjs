@@ -1,5 +1,6 @@
 import { descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
 import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
+import { branchRef } from './git.mjs'
 
 export { deliveryTargets }
 
@@ -8,6 +9,26 @@ const remote = ['gitlab', 'github', 'external']
 
 export function deliveryRoute(rule) {
   return { stageTarget: rule.stageTarget ?? rule.target, finalTarget: rule.target, integration: rule.epicMerge ?? 'none' }
+}
+
+function validRoute(rule) {
+  const { stageTarget, finalTarget, integration } = deliveryRoute(rule)
+  if (rule.epic !== undefined && (!text(rule.epic) || !text(finalTarget) ||
+      branchRef(rule.epic) === branchRef(finalTarget))) return false
+  if (rule.epicMerge === undefined) return stageTarget === finalTarget && (!rule.integrationRequired || !!rule.epic)
+  return ['none', 'git', 'mr'].includes(rule.epicMerge) && text(stageTarget) && stageTarget === rule.epic &&
+    (rule.integrationRequired === undefined || rule.integrationRequired === (integration !== 'none'))
+}
+
+export function matchesPromotion(rule, record) {
+  if (!validRoute(rule)) return false
+  if (!rule.epic) return true
+  // В коротком маршруте v5 наблюдатель сразу сообщает результат на конечной цели.
+  if (rule.epicMerge === undefined) return record.epic === rule.epic && record.epicIntegrated === true
+  const { stageTarget, finalTarget, integration } = deliveryRoute(rule)
+  if (record.target !== stageTarget || integration === 'none') return true
+  return record.epic === stageTarget && record.epicIntegrated === true &&
+    record.epicMerge === integration && record.finalTarget === finalTarget
 }
 
 // Задача поставляется в составе ближайшего обязательного этапа или плана.
@@ -91,12 +112,26 @@ function validate(record, rule, input, out) {
   if (['squash', 'rebase'].includes(record.method) || rule.requireContent) {
     out.need(record.contentVerified, 'DELIVERY_CONTENT', 'Не доказана связь с итоговым составом', id)
   }
-  if (rule.epic && rule.epicMerge !== 'none') out.need(record.epic === rule.epic && record.epicIntegrated === true,
+  out.need(matchesPromotion(input.policy.delivery, record),
     'EPIC_TARGET', 'Не подтверждено продвижение из ветки эпика', id)
   const head = own(facts.targetHeads, rule.target) ?? (rule.target === input.policy.delivery.target ? facts.targetHead : undefined)
   if (rule.exactHead) out.need(head ? record.output === head : undefined,
     'DELIVERY_HEAD', 'Неизвестна или изменилась целевая редакция', id)
-  for (const name of rule.jobs ?? []) {
+  const requiredJobs = new Set(rule.jobs ?? [])
+  if (rule.workflow?.requireSuccessfulCI) {
+    // У прежнего клиента обязателен успешный CI без списка имён.
+    // Проверяем все действующие задания теми же правилами, что и именованные.
+    if (!Array.isArray(record.jobs)) out.unknown('JOB_UNKNOWN', 'Нет сведений об обязательном CI', id)
+    else {
+      for (const job of record.jobs) if (!job?.superseded && text(job?.name)) requiredJobs.add(job.name)
+      if (!requiredJobs.size) {
+        if (record.jobsComplete === false || record.jobs.some(j => !text(j?.name)))
+          out.unknown('JOB_UNKNOWN', 'Нужны полные сведения об обязательном CI', id)
+        else out.block('JOB_REQUIRED', 'Нет успешного CI', id)
+      }
+    }
+  }
+  for (const name of requiredJobs) {
     if (!Array.isArray(record.jobs)) {
       out.unknown('JOB_UNKNOWN', 'Нет списка обязательных заданий', name)
       continue
@@ -157,11 +192,7 @@ export function deliveryDecision({ plan, policy = {}, facts = {}, unit, now, tar
     return out.finish()
   }
   const targets = deliveryTargets(rule)
-  const { stageTarget, finalTarget, integration } = deliveryRoute(rule)
-  if (rule.epicMerge !== undefined ? !['none', 'git', 'mr'].includes(integration) ||
-      !text(stageTarget) || stageTarget !== rule.epic || stageTarget === finalTarget ||
-      rule.integrationRequired !== undefined && rule.integrationRequired !== (integration !== 'none') :
-      stageTarget !== finalTarget || rule.integrationRequired && !rule.epic) {
+  if (!validRoute(rule)) {
     out.block('DELIVERY_POLICY', 'Проверьте цель этапов и способ продвижения эпика')
     return out.finish()
   }

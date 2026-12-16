@@ -289,32 +289,53 @@ function loadDocument(root,id,known,readPath=path=>read(root,path)) {
 }
 
 export function catalog(root,cache=new Map(),project=value=>value) {
-  const directory=safe(root,"docs/plans");
-  if(!stat(directory)) return [];
-  const ids=new Map();
-  for(const entry of readdirSync(directory,{withFileTypes:true})) {
+  const view=inspectCatalog(root,cache,project);
+  if(view.partial) throw Error(view.issues[0].code);
+  return view.plans;
+}
+
+// Повреждённому документу нельзя доверить даже его ID и правила доступа.
+// В открытые причины не попадают пути и сообщения файловой системы или YAML.
+export function inspectCatalog(root,cache=new Map(),project=source=>source.plan) {
+  const ids=new Map(),invalid=new Set(),issues=[];
+  let entries;
+  try {
+    const directory=safe(root,"docs/plans");
+    entries=stat(directory)?readdirSync(directory,{withFileTypes:true}):[];
+  } catch {
+    cache?.clear();
+    return {plans:[],issues:[{code:"CATALOG_UNAVAILABLE",message:"Каталог недоступен.",status:"UNKNOWN"}],partial:true};
+  }
+  for(const entry of entries) {
     const id=entry.isFile() && entry.name.endsWith(".md") ? entry.name.slice(0,-3) : entry.name;
-    if(!validId(id)) continue;
+    if(!validId(id) || invalid.has(id)) continue;
     const path=entry.isFile()?base+entry.name:base+entry.name+"/plan.md";
     if(!path.endsWith(".md")) continue;
-    if(entry.isSymbolicLink()) throw Error("UNSAFE_PATH");
-    const raw=read(root,path);
-    if(!raw || !/^\uFEFF?---\r?\n/.test(raw)) continue;
-    const header=raw.split(/\r?\n---\r?\n/,1)[0];
-    if(!/^["']?version["']?\s*:\s*5\s*(?:#.*)?$/m.test(header) && !raw.includes("<!-- planstage:goal -->")) continue;
-    need(!ids.has(id),"DUPLICATE_PLAN");
-    // Повторно используем только представление списка. Перед каждым чтением
-    // сверяем все байты. Допуск всегда строится заново через load().
-    const key=entry.isFile()?sha256(raw):null;
-    const prior=cache.get(id);
-    let summary;
-    if(key && key===prior?.key && read(root,base+id+"/plan.md")===null) summary=structuredClone(prior.summary);
-    else {
-      summary=project(loadDocument(root,id,{path,raw}));
-      if(key) cache.set(id,{key,summary:structuredClone(summary)});
+    try {
+      if(entry.isSymbolicLink()) throw Error("UNSAFE_PATH");
+      const raw=read(root,path);
+      if(!raw) continue;
+      const header=/^\uFEFF?---\r?\n/.test(raw)?raw.split(/\r?\n---\r?\n/,1)[0]:"";
+      if(!/^["']?version["']?\s*:\s*5\s*(?:#.*)?$/m.test(header) && !raw.includes("<!-- planstage:goal -->")) continue;
+      need(!ids.has(id),"DUPLICATE_PLAN");
+      // Повторно используем только представление списка. Перед каждым чтением
+      // сверяем все байты. Допуск всегда строится заново через load().
+      const key=cache && entry.isFile()?sha256(raw):null;
+      const prior=cache?.get(id);
+      let summary;
+      if(key && key===prior?.key && read(root,base+id+"/plan.md")===null) summary=structuredClone(prior.summary);
+      else {
+        summary=project(loadDocument(root,id,{path,raw}));
+        if(key) cache.set(id,{key,summary:structuredClone(summary)});
+      }
+      ids.set(id,summary);
+    } catch(error) {
+      ids.delete(id);
+      invalid.add(id);
+      const code=/^[A-Z][A-Z_]+$/.test(error?.message)?error.message:"INVALID_DOCUMENT";
+      issues.push({code,message:code,status:"BLOCKED"});
     }
-    ids.set(id,summary);
   }
-  for(const id of cache.keys()) if(!ids.has(id)) cache.delete(id);
-  return [...ids.keys()].sort().map(id=>ids.get(id));
+  for(const id of cache?.keys()??[]) if(!ids.has(id)) cache.delete(id);
+  return {plans:[...ids.keys()].sort().map(id=>ids.get(id)),issues,partial:issues.length>0};
 }

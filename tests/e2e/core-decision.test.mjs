@@ -370,6 +370,62 @@ test('C13. Эпик без финального слияния требует о
   assert.deepEqual(observed, ['topic'])
 })
 
+for (const mode of ['git', 'mr']) test('C13. Обязательное продвижение эпика через ' + mode, async () => {
+  const { policy, records, evaluate } = epicStage(mode, { server: 'local', jobs: ['test'] })
+  const promoted = records.map(r => ({ ...r, server: 'local', epic: 'topic', epicIntegrated: true,
+    epicMerge: mode, finalTarget: 'main', jobs: [{ name: 'test', revision: r.output, passed: true }] }))
+  const change = patch => evaluate([{ ...promoted[0], ...patch }, promoted[1]])
+  expect(change({ epicMerge: mode === 'git' ? 'mr' : 'git' }), 'BLOCKED', 'EPIC_TARGET')
+  expect(change({ epicIntegrated: false }), 'BLOCKED', 'EPIC_TARGET')
+  expect(change({ epicIntegrated: undefined }), 'BLOCKED', 'EPIC_TARGET')
+  expect(change({ finalTarget: 'other' }), 'BLOCKED', 'EPIC_TARGET')
+  expect(change({ epic: 'other' }), 'BLOCKED', 'EPIC_TARGET')
+  expect(change({ jobs: [] }), 'BLOCKED', 'JOB_REQUIRED')
+  expect(evaluate(promoted), 'READY')
+  const clients = api.registerDecisionClients({ git: { project: 'demo', server: 'local', deliveries: () => promoted } })
+  const request = dispatch(policy, promoted)
+  const { facts } = await clients.observe(request)
+  expect(api.deliveryDecision({ ...request, facts }), 'READY')
+  const { buildBasis } = await import('../../dist/kernel/decision/basis.mjs')
+  const receipt = buildBasis(request, api.decide(request))
+  assert.ok(receipt.deliveries.every(row => row.target === 'topic' && row.epicMerge === mode &&
+    row.finalTarget === 'main' && row.epicIntegrated === true))
+})
+
+for (const [stageTarget, target] of [['topic', 'refs/heads/topic'], ['refs/heads/topic', 'topic']]) {
+  test('C13. Продвижение из ' + stageTarget + ' в ту же ветку ' + target + ' запрещено', () => {
+    const { records, evaluate } = epicStage('git', { stageTarget, epic: stageTarget, target })
+    expect(evaluate(records.map(r => ({ ...r, target: stageTarget, epic: stageTarget, epicIntegrated: true,
+      epicMerge: 'git', finalTarget: target }))), 'BLOCKED', 'DELIVERY_POLICY')
+  })
+}
+
+test('C13. Политика переноса не позволяет снять обязательный CI или поменять способ слияния', async () => {
+  const { effectivePolicy } = await import('../../dist/kernel/legacy/parity.mjs')
+  const { policy, records, evaluate } = epicStage('mr', { workflow: { requireSuccessfulCI: true },
+    provider: 'gitlab', enterpriseGitlab: true, server: 'demo' })
+  const promoted = records.map(r => ({ ...r, server: 'demo', authorVerified: true, epic: 'topic',
+    epicIntegrated: true, epicMerge: 'mr', finalTarget: 'main' }))
+  expect(evaluate(promoted), 'UNKNOWN', 'JOB_UNKNOWN')
+  const run = patch => evaluate(promoted.map(r => ({ ...r, jobs: [{ name: 'test', revision: r.output, passed: true, ...patch }] })))
+  expect(run({ passed: false }), 'BLOCKED', 'JOB_REQUIRED')
+  expect(run({ revision: 'other' }), 'BLOCKED', 'JOB_REQUIRED')
+  expect(run({}), 'READY')
+  for (const delivery of [{ integrationRequired: false }, { workflow: { requireSuccessfulCI: false } }]) {
+    assert.throws(() => effectivePolicy({ delivery }, { legacy: {}, delivery: policy.delivery }), /LEGACY_DELIVERY_CHANGED/)
+  }
+})
+
+test('C13. Неопределённые значения не стирают маршрут и CI после переноса', async () => {
+  const { effectivePolicy } = await import('../../dist/kernel/legacy/parity.mjs')
+  const { policy } = epicStage('mr', { workflow: { requireSuccessfulCI: true } })
+  const migrated = { legacy: {}, delivery: policy.delivery }
+  for (const key of ['stageTarget', 'epic', 'epicMerge', 'integrationRequired', 'workflow']) {
+    assert.deepEqual(effectivePolicy({ delivery: { [key]: undefined } }, migrated).delivery[key], policy.delivery[key])
+    assert.throws(() => effectivePolicy({ delivery: { [key]: null } }, migrated), /LEGACY_DELIVERY_CHANGED/)
+  }
+})
+
 test('Общий результат, группа и отдельные поставки требуют точного покрытия без выбора случайного кандидата', () => {
   for (const strategy of ['plan', 'group', 'stage', 'manual']) {
     const policy = { delivery: { strategy, target: 'main', provider: strategy === 'manual' ? 'manual' : 'git', groups: [['A', 'B']] } }
@@ -483,6 +539,35 @@ test('Прямой коммит в изолированном Git. Постор�
   const sha = await commit('a', 'after')
   const policy = { delivery: { strategy: 'plan', provider: 'git', target: 'main' } }
   const link = shipment(policy, { id: sha, paths: ['a'] })
+  git('switch', '-qc', 'topic')
+  git('branch', '-f', 'main', 'HEAD^')
+  const epic = { ...link, epic: 'topic', target: 'topic', finalTarget: 'main', epicIntegrated: true }
+  const promoted = epicMerge => api.localGitEvidence({ git, link: { ...epic, epicMerge }, now })
+  assert.equal((await promoted('git')).epicIntegrated, false)
+  git('tag', 'main', sha)
+  assert.equal((await promoted('git')).epicIntegrated, false)
+  git('tag', '-d', 'main')
+  git('branch', '-f', 'main', 'topic')
+  git('tag', 'topic', 'HEAD^')
+  assert.equal((await promoted('git')).output, sha)
+  git('tag', '-d', 'topic')
+  const qualified = { ...epic, epicMerge: 'git', target: 'refs/heads/topic', epic: 'refs/heads/topic', finalTarget: 'refs/heads/main' }
+  assert.equal((await api.localGitEvidence({ git, link: qualified, now })).epicIntegrated, true)
+  const names = ['ветка', '_topic']
+  for (const name of names) git('branch', name, sha)
+  const results = await Promise.allSettled(names.map(target =>
+    api.localGitEvidence({ git, link: { ...epic, target, epic: target, epicMerge: 'none' }, now })))
+  assert.deepEqual(results.map(r => [r.value?.target, r.value?.integrated, r.value?.epicIntegrated]),
+    names.map(name => [name, true, undefined]))
+  for (const target of ['refs/tags/topic', 'refs/heads/../topic', 'refs/heads/refs/heads/topic', 'topic^', 'HEAD', '--all']) {
+    await assert.rejects(() => api.localGitEvidence({ git, link: { ...link, target }, now }), /GIT_EVIDENCE/)
+  }
+  for (const [source, finalTarget] of [[epic, qualified.target], [qualified, epic.target]]) {
+    await assert.rejects(() => api.localGitEvidence({ git, link: { ...source, epicMerge: 'git', finalTarget }, now }), /GIT_EVIDENCE/)
+  }
+  assert.equal((await promoted('git')).epicIntegrated, true)
+  for (const mode of ['mr', 'none']) assert.notEqual((await promoted(mode)).epicIntegrated, true)
+  git('switch', '-q', 'main')
   const input = dispatch(policy, [])
   const evaluate = async () => {
     const evidence = await api.localGitEvidence({ git, link, now })

@@ -157,7 +157,10 @@ export async function visibleJournal(root,options,config,actor,action) {
   for(const entry of entries) {
     if(entry.actorDigest!==digest(actor)) continue;
     const {plan,id,unit}=entry.access??{};
-    const subject=plan??(id&&load(root,id)?.plan);
+    let subject=plan;
+    if(id&&!subject) {
+      try {subject=load(root,id)?.plan;} catch {continue;}
+    }
     if(id&&!subject) continue;
     const access=await authorizeCore(options,{...scope,subject,unit,assignment:true,operationId:entry.operationId});
     if(access.status==="READY") pending.push(entry.operationId);
@@ -176,27 +179,28 @@ export async function visibleJournal(root,options,config,actor,action) {
   return {migration,pending,restricted,needsRecovery:entries.length>0};
 }
 
-export async function doctor(root,options,config,actor) {
+export async function doctor(root,options,config,actor,inspectPlans) {
   const {project,policy}=config;
   const {migration,pending,restricted,needsRecovery}=await visibleJournal(root,options,config,actor,"doctor");
-  if(restricted) {
-    const denied=failure("INVENTORY_UNAVAILABLE","UNKNOWN");
-    return {...denied,project,inventory:{},issues:denied.reasons,pending,nextActions:["list"],migration};
-  }
   const legacy=read(root,".planstage/config.yaml")!==null || read(root,".planflow/config.yaml")!==null;
-  const result=legacy?await createMigration({...options.migration,root,project:options.project,actor,
-    coreOptions:options,authorizeInventory:data=>authorizeInventory({...options,root,actor},data,"doctor")}).inspect():ok;
+  const result=restricted?failure("INVENTORY_UNAVAILABLE","UNKNOWN"):legacy?
+    await createMigration({...options.migration,root,project:options.project,actor,
+      coreOptions:options,authorizeInventory:data=>authorizeInventory({...options,root,actor},data,"doctor")}).inspect():ok;
+  const view=await inspectPlans();
   const inventory=result.inventory??{core:{version:3,policyDigest:digest(policy)},documents:[],issues:[]};
+  for(const {id,status,revisions} of view.plans)
+    inventory.documents.push({id,status,version:5,path:view.paths.get(id),revision:revisions.files});
+  inventory.issues=[...inventory.issues,...view.issues];
   const syncIssues=syncPolicyIssues(policy);
-  const issues=[...result.reasons,...migration.reasons,...syncIssues];
+  const issues=[...result.reasons,...view.issues,...migration.reasons,...syncIssues];
   for(const id of inventory.registry?.open??[]) if(!pending.includes(id)) pending.push(id);
   for(const operation of inventory.registry?.operations??[]) if(operation.state!=="finished" && operation.operationId)
     pending.push(operation.operationId);
-  if(migration.phase && !migration.active) pending.push(migration.operationId);
+  if(migration.phase && !migration.active && migration.operationId) pending.push(migration.operationId);
   if(needsRecovery||pending.length) issues.push({code:"RECOVERY_REQUIRED",message:"Сверьте незавершённые операции.",status:"UNKNOWN"});
-  const blocked=syncIssues.length>0 || [result,migration].some(r=>r.status==="BLOCKED");
-  const nextActions=pending.length?["recover","migrate inspect"]:issues.length?["migrate inspect","doctor"]:
+  const blocked=syncIssues.length>0 || [result,migration,...view.issues].some(r=>r.status==="BLOCKED");
+  const nextActions=pending.length?["recover","migrate inspect"]:view.partial&&!legacy?["doctor","list"]:issues.length?["migrate inspect","doctor"]:
     migration.active?["migrate verify"]:legacy?["migrate preview"]:["list"];
   return {version:1,status:blocked?"BLOCKED":issues.length?"UNKNOWN":"READY",project:result.project??project,
-    inventory,issues,reasons:issues,pending,nextActions,migration};
+    inventory,issues,partial:view.partial||restricted||legacy&&!result.inventory,reasons:issues,pending,nextActions,migration};
 }
