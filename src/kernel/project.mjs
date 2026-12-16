@@ -109,8 +109,9 @@ export function isLocalOwner(policy) {
 
 export async function identity(options,context) {
   const actor=options.identify?await options.identify(context):options.actor??{id:"local",source:"local"};
+  if(actor?.authorized===false) throw Error("IDENTITY_INVALID");
   if(!actor || typeof actor.id!=="string" || !actor.id.trim()) throw Error("IDENTITY_REQUIRED");
-  if(actor.revoked || actor.authorized===false || actor.expiresAt!=null &&
+  if(actor.revoked || actor.expiresAt!=null &&
      !(Date.parse(actor.expiresAt)>new Date().getTime())) throw Error("IDENTITY_INVALID");
   const {id,source="local",server,project,kind,principal,workspace,authorized,independent,expiresAt,revoked,actions}=actor;
   return {id,source,server,project,kind,principal,workspace,authorized,independent,expiresAt,revoked,actions};

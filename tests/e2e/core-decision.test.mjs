@@ -347,6 +347,29 @@ function dispatch(policy, deliveries, facts) {
   return { ...closing(policy, { deliveries, ...facts }), plan: shipped }
 }
 
+function epicStage(epicMerge, overrides = {}) {
+  const policy = { delivery: { strategy: 'stage', provider: 'git', target: 'main', stageTarget: 'topic',
+    epic: 'topic', epicMerge, integrationRequired: epicMerge !== 'none', distinctPerStage: true, ...overrides } }
+  const records = ['A', 'B'].map(unit => shipment(policy, { target: 'topic', units: [unit], id: unit }))
+  return { policy, records, evaluate: (items, facts) => api.deliveryDecision(dispatch(policy, items, facts)) }
+}
+
+test('C13. Эпик без финального слияния требует отдельных результатов на ветке этапов', async () => {
+  const { policy, records, evaluate } = epicStage('none')
+  const result = evaluate(records)
+  expect(result, 'READY')
+  assert.deepEqual(result.selected, [{ id: 'A', target: 'topic' }, { id: 'B', target: 'topic' }])
+  assert.notEqual(result.epicIntegrated, true)
+  expect(evaluate(records.map(r => ({ ...r, epicIntegrated: false }))), 'READY')
+  expect(evaluate(records.map(r => ({ ...r, target: 'main', epic: 'topic', epicIntegrated: true }))), 'BLOCKED')
+  expect(evaluate([{ ...records[0], units: ['A', 'B'] }]), 'BLOCKED', 'SHARED_DELIVERY')
+  const observed = []
+  const client = api.registerDecisionClients({ git: { project: 'demo', server: 'local',
+    deliveries({ target }) { observed.push(target); return records } } })
+  await client.observe(dispatch({ delivery: { ...policy.delivery, server: 'local' } }, []))
+  assert.deepEqual(observed, ['topic'])
+})
+
 test('Общий результат, группа и отдельные поставки требуют точного покрытия без выбора случайного кандидата', () => {
   for (const strategy of ['plan', 'group', 'stage', 'manual']) {
     const policy = { delivery: { strategy, target: 'main', provider: strategy === 'manual' ? 'manual' : 'git', groups: [['A', 'B']] } }

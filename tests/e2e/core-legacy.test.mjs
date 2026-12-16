@@ -401,6 +401,30 @@ async function ownerProject({initProject,createPlanStage}) {
   return {root,provider,verifyOwner,path,body,start,facts,git};
 }
 
+test("C13. Сравнение владельца, другого пользователя и явного отсутствия подтверждения",async()=>{
+  const previous=await legacyClient();
+  const {root,provider,verifyOwner}=await ownerProject(previous);
+  const {project,plans:[plan]}=ready(await migration(root,{provider,verifyOwner}).preview());
+  const owner={id:"10",project,server:"git.example.test",kind:"human",source:"gitlab",authorized:true};
+  const other={...owner,id:"20"};
+  const before=previous.createPlanStage({root,provider:{type:"gitlab",project:provider.project}});
+  const noActor=await before.eligibility(plan.id,"ST-01",undefined,{actor:""});
+  assert.equal(noActor.status,"BLOCKED");
+  assert.equal((await before.eligibility(plan.id,"ST-01",undefined,{actor:owner.id})).status,"UNKNOWN");
+  const preview=legacyAdmission=>createPlanStageCore({root,identify:()=>owner,
+    migration:{provider,verifyOwner,comparisonActor:other},policy:{coordination:{server:owner.server}},
+    legacyAdmission,observe:()=>({owner:{...owner,generation:plan.generation,revision:revisions(plan).intent}})
+  }).migration.preview();
+  const readyView=ready(await preview(()=>({status:"READY",reasons:[]})));
+  const rows=readyView.inventory.admissions.checks.filter(row=>row.action==="begin" && row.unit==="ST-01");
+  assert.deepEqual(rows.map(row=>[row.actor.id,row.before,row.after]),
+    [["10","READY","READY"],["20","BLOCKED","BLOCKED"],["",noActor.status,"BLOCKED"]]);
+  const offline=await preview(()=>({status:"UNKNOWN",reasons:[]}));
+  assert.equal(offline.status,"UNKNOWN");
+  reason(offline,"ADMISSION_UNPROVEN");
+  assert.equal(load(root,plan.id),null);
+});
+
 test("v4 с владельцем переносит согласование только при проверяемой эквивалентности",async()=>{
   const {root,provider,verifyOwner,path,body,start,facts,git}=await ownerProject({initProject,createPlanStage});
   const m = migration(root,{provider,verifyOwner});

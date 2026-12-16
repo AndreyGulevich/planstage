@@ -197,6 +197,7 @@ export interface CoreResult extends Fields {
   settings?: Record<"language"|"layout",{value:string;source:"default"|"local"|"policy";choices:string[];
     status:CoreStatus;reasons:CoreResult["reasons"]}>;
   importSource?: {path:string;source:string|null};
+  related?: {id:string;status:string;path:string}[];
   proposals?: {index:number;line:number;id:string;title:string;progress:"pending"|"done"}[];
   rules?: Fields[];
   decisions?: Fields[];

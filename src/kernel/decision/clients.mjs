@@ -2,7 +2,7 @@ import { sha256 } from '../hash.mjs'
 import { current, hash, outcome, own, text, publicApproval, validApprovalFields, validTime } from './common.mjs'
 
 export function deliveryTargets(rule) {
-  return [...new Set([rule.target, ...(rule.targets ?? []).filter(t => t.required === true).map(t => t.id)])]
+  return [...new Set([rule.stageTarget ?? rule.target, ...(rule.targets ?? []).filter(t => t.required === true).map(t => t.id)])]
 }
 
 export const evidenceSources = ['manual', 'git', 'gitlab', 'github', 'ci', 'test', 'artifact', 'agent', 'external']
