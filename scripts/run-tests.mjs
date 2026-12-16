@@ -1,9 +1,10 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { completeProfile } from "../tests/bench/compare.mjs";
 import { preparePackage } from "../tests/helpers/package-fixture.mjs";
 import { needsPackage, profiles, schedule, suiteFiles } from "./test-suite.mjs";
 
@@ -28,8 +29,8 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
   if (!files.length || new Set(files).size!==files.length || !Number.isSafeInteger(concurrency) || concurrency<1)
     throw Error("Нужны уникальные файлы и положительное число процессов");
   const env = {...process.env};
+  const parentCounters = env.PLANSTAGE_TEST_COUNTS;
   delete env.NODE_TEST_CONTEXT;
-  delete env.PLANSTAGE_TEST_COUNTS;
   delete env.PLANSTAGE_TEST_PACKAGE;
   delete env.PLANSTAGE_TEST_SHA;
   const children = new Set();
@@ -64,7 +65,7 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
   try {
     if (profilePath) writeFileSync(profilePath,JSON.stringify({complete:false}));
     if (build) {
-      const code = await execute(["node_modules/typescript/bin/tsc","-p","tsconfig.json"]);
+      const code = await execute(["scripts/build.mjs","-p","tsconfig.json"]);
       if (code) return code;
     }
     const prepared = performance.now();
@@ -81,14 +82,14 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
     const batches = durations ? schedule(files,durations,concurrency) : [files];
     const counters = join(temp,"counts");
     if (profilePath) {
-      writeFileSync(counters,info.packageSHA256 ? "pack\ninstall\n" : "");
+      writeFileSync(counters,"");
       env.PLANSTAGE_TEST_COUNTS = counters;
     }
     times.prepare = performance.now()-prepared;
     const results = await Promise.allSettled(batches.map(async (batch,i)=>{
       const events = join(temp,"events-"+i+".json");
       const flags = [
-        ...(profilePath ? ["--import",new URL("../tests/bench/npm-counts.mjs",import.meta.url).href] : []),
+        ...(env.PLANSTAGE_TEST_COUNTS ? ["--import",new URL("../tests/bench/npm-counts.mjs",import.meta.url).href] : []),
         "--test-reporter=spec","--test-reporter-destination=stdout",
         "--test-reporter="+reporter,"--test-reporter-destination="+events];
       const code = await execute(["--test","--test-concurrency="+(durations?1:concurrency),...flags,...batch]);
@@ -115,8 +116,13 @@ export async function runSuite({root=process.cwd(),files,concurrency=4,profilePa
         counts[k] = (counts[k] ?? 0)+v;
       const summary = {counts,success:complete};
       const measured = Object.assign({},...runs.map(r=>r.measured));
-      const packages = {pack:0,install:0,copies:0};
-      for (const line of readFileSync(counters,"utf8").split("\n")) if (line) packages[line]++;
+      // Подготовка выполняется здесь, её уже видит счётчик родительского процесса.
+      // Передаём ему только события из дочерних тестов.
+      const events = readFileSync(counters,"utf8");
+      if (parentCounters) appendFileSync(parentCounters,events);
+      const preparedCount = info.packageSHA256 ? 1 : 0;
+      const packages = {pack:preparedCount,install:preparedCount,copies:0};
+      for (const line of events.split("\n")) if (line) packages[line]++;
       report = {...info,groups,cases,summary,durations:measured,files,concurrency,complete,times,packages};
       if (!complete) return code || 1;
     }
@@ -148,7 +154,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   const concurrency = Number(option("--workers") ?? 4);
   const timings = option("--timings");
   const history = timings && JSON.parse(readFileSync(timings,"utf8"));
-  const durations = history?.complete && history.summary?.success ? history.durations : undefined;
+  const durations = completeProfile(history) ? history.durations : undefined;
   if (timings && !durations) console.warn("Нет полного профиля, используется порядок Node");
   let files = all;
   if (flag("--affected")) {

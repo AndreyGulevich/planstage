@@ -1,0 +1,57 @@
+{
+  "0.2.1": {
+    "key": "PLANSTAGE_021_ARCHIVE",
+    "sha256": "5f3a766f3e4c2529b367f3f26896341df5038ad94739c557de5c2fa5ea0a290e",
+    "kind": "baseline"
+  },
+  "0.3.2": {
+    "key": "PLANSTAGE_032_ARCHIVE",
+    "sha256": "3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b",
+    "kind": "baseline"
+  },
+  "0.10.0": {
+    "key": "PLANSTAGE_0100_ARCHIVE",
+    "sha256": "dc8b513352d152bfa2caedd31700498d10116cd028ad48b89ffe0f231a17561c",
+    "kind": "rollback"
+  },
+  "0.6.0": {
+    "key": "PLANSTAGE_060_ARCHIVE",
+    "sha256": "91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44",
+    "kind": "upgrade"
+  },
+  "0.11.0": {
+    "key": "PLANSTAGE_0110_ARCHIVE",
+    "sha256": "47fc62a6d7792ef163ca53c0974ac0d0948df2fbceb96a738de985a1cc3ab576",
+    "kind": "upgrade"
+  },
+  "0.12.1": {
+    "key": "PLANSTAGE_0121_ARCHIVE",
+    "sha256": "84724f89148ea8897d18ccb3fecc2f99a627d6f110dcacd6f3743403949f7939",
+    "kind": "upgrade"
+  },
+  "0.13.0": {
+    "key": "PLANSTAGE_0130_ARCHIVE",
+    "sha256": "2743967893b2b60a838ab8fe3afa19d50873ea46482a7179f9cdbfd9bf5f3f8f",
+    "kind": "upgrade"
+  },
+  "0.13.1": {
+    "key": "PLANSTAGE_0131_ARCHIVE",
+    "sha256": "7e6d3af267b691e9a4e925283155dd2d32765a855cad62c9b14a6099a93291fa",
+    "kind": "upgrade"
+  },
+  "0.14.0": {
+    "key": "PLANSTAGE_0140_ARCHIVE",
+    "sha256": "242b18c4b6c23a2d9c065a1234b8735ea9465fcd76d0919ede70c04d7119875b",
+    "kind": "upgrade"
+  },
+  "0.15.0": {
+    "key": "PLANSTAGE_0150_ARCHIVE",
+    "sha256": "5bbd3c4a04b84e97fc6aac050eae9483cca676fd0d02f7809323a5e46943789d",
+    "kind": "upgrade"
+  },
+  "0.16.0-alpha.2": {
+    "key": "PLANSTAGE_0160_ALPHA2_ARCHIVE",
+    "sha256": "c67aec26752a2180757d12ae6689143dcf9fa48ca1d0d0624f5fdd1c34153749",
+    "kind": "upgrade"
+  }
+}

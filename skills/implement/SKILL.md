@@ -1,6 +1,6 @@
 ---
 name: planstage-implement
-description: Use when resuming an approved PlanStage stage or determining whether implementation can start.
+description: Use when resuming an approved PlanStage v2–v4 stage or determining whether implementation can start.
 ---
 
 # Implement one stage

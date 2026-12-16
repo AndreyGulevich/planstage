@@ -17,24 +17,47 @@ function countsMatch(summary,cases) {
 
 const sameFiles = (a,b)=>Array.isArray(a) && Array.isArray(b) && equal(a.toSorted(),b.toSorted());
 
-function complete(r) {
-  if (!r?.complete || !r.cases?.length || !r.files?.length || !r.groups?.length ||
-      !Number.isFinite(r.times?.total) || !countsMatch(r.summary,r.cases) ||
-      new Set(r.cases.map(c=>c.key)).size!==r.cases.length ||
-      !sameFiles(r.files,[...new Set(r.cases.map(c=>c.file))]) ||
-      !sameFiles(r.files,r.groups.flatMap(g=>g.files))) return false;
-  return r.cases.every(c=>["PASS","SKIP"].includes(c.outcome) && Number.isFinite(c.ms)) &&
-    r.groups.every(g=>g.complete && sameFiles(g.files,g.order) &&
-      countsMatch(g.summary,r.cases.filter(c=>g.files.includes(c.file))));
+const digest = value=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
+const duration = n=>Number.isFinite(n) && n>=0;
+const record = value=>value!==null && typeof value==="object" && !Array.isArray(value);
+const list = value=>Array.isArray(value) && value.length>0;
+const text = value=>typeof value==="string" && value.length>0;
+
+function validCase(c) {
+  if (!text(c?.key) || !["PASS","SKIP"].includes(c.outcome) || !duration(c.ms)) return false;
+  let key;
+  try { key=JSON.parse(c.key); } catch { return false; }
+  return Array.isArray(key) && key.length===3 && key[0]===c.file && list(key[1]) &&
+    key[1].every(name=>typeof name==="string") && Number.isSafeInteger(key[2]) && key[2]>0 &&
+    JSON.stringify(key)===c.key;
+}
+
+export function completeProfile(r) {
+  if (r?.complete!==true || !list(r.cases) || !list(r.files) || !list(r.groups) ||
+      !r.files.every(text) || !r.cases.every(validCase) ||
+      !["node","git","npm","arch","platform"].every(k=>text(r[k])) ||
+      !Number.isSafeInteger(r.concurrency) || r.concurrency<1 ||
+      typeof r.upgrade!=="boolean" || typeof r.openspec!=="boolean" ||
+      !record(r.archives) || !Object.values(r.archives).every(digest) ||
+      (r.packageSHA256!==undefined && !digest(r.packageSHA256)) ||
+      !record(r.inputs) || !sameFiles(r.files,Object.keys(r.inputs)) || !Object.values(r.inputs).every(digest) ||
+      !record(r.durations) || !sameFiles(r.files,Object.keys(r.durations)) || !Object.values(r.durations).every(duration) ||
+      !["pack","install","copies"].every(k=>Number.isSafeInteger(r.packages?.[k]) && r.packages[k]>=0) ||
+      !["build","prepare","cleanup","total"].every(k=>duration(r.times?.[k])) ||
+      !countsMatch(r.summary,r.cases) || new Set(r.cases.map(c=>c.key)).size!==r.cases.length ||
+      !sameFiles(r.files,[...new Set(r.cases.map(c=>c.file))])) return false;
+  return r.groups.every(g=>g?.complete===true && list(g.files) && sameFiles(g.files,g.order) &&
+    countsMatch(g.summary,r.cases.filter(c=>g.files.includes(c.file)))) &&
+    sameFiles(r.files,r.groups.flatMap(g=>g.files));
 }
 
 export function compareRuns(before,after) {
   const differences = [];
   if (!Array.isArray(before) || !Array.isArray(after)) {
-    if (!complete(before) || !complete(after)) differences.push("incomplete");
+    if (!completeProfile(before) || !completeProfile(after)) differences.push("incomplete");
     for (const key of ["node","platform","arch","git","npm","archives","upgrade","openspec","concurrency"])
       if (before?.[key]===undefined || !equal(before[key],after?.[key])) differences.push(key);
-    const outcomes = r=>new Map(r?.cases?.map(c=>[c.key,c.outcome]));
+    const outcomes = r=>new Map(Array.isArray(r?.cases) ? r.cases.map(c=>[c?.key,c?.outcome]) : []);
     const old = outcomes(before), current = outcomes(after);
     const missing = [...old.keys()].filter(k=>!current.has(k));
     const changed = [...old.keys()].filter(k=>current.has(k) && old.get(k)!==current.get(k));

@@ -1,6 +1,6 @@
 ---
 name: planstage-review
-description: Use when reviewing a PlanStage stage, checking a revised proposal or comparing contract evidence across revisions.
+description: Use when reviewing a PlanStage v2–v4 stage, checking a revised proposal or comparing contract evidence across revisions.
 ---
 
 # Review immutable snapshots

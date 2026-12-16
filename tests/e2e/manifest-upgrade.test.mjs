@@ -1,10 +1,58 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { emptyProject, manifest } from "../helpers/packed.mjs";
+import { emptyProject, legacyProject, manifest } from "../helpers/packed.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type: "json" };
+
+test("В проекте только v5 прежние команды навыков направляют к просмотру Core без записи",()=>{
+  const {cwd,run}=emptyProject();
+  assert.equal(run(["init"]).schemaVersion,5);
+  let input;
+  for(const args of [["install","--agents","codex"],["install","--dry-run"],["update","--agents","codex"],["list"]]) {
+    const message=run(["agent",...args],2).errors[0].message;
+    const example=message.match(/echo '([^']+)' \| planstage core clients preview --json/);
+    assert.ok(example,message);
+    input=example[1];
+    assert.deepEqual(JSON.parse(input),{clients:["codex"]});
+  }
+  const preview=run(["core","clients","preview"],0,input);
+  assert.equal(preview.status,"READY");
+  assert.equal(existsSync(join(cwd,".agents")),false);
+});
+
+test("В смешанном проекте команды навыков сохраняют доступ к прежним планам",()=>{
+  const {cwd,run}=legacyProject();
+  writeFileSync(join(cwd,".planstage/core.yaml"),"version: 3\nproject: test\n");
+  const args=["agent","install","--agents","codex"];
+  const preview=run([...args,"--dry-run"]);
+  run([...args,"--revision",preview.revision]);
+  assert.ok(existsSync(join(cwd,".agents/skills/planstage-plan/SKILL.md")));
+  assert.deepEqual(run(["agent","update","--agents","codex"]).files,[]);
+});
+
+test("Редакция установки навыков не переносится в другой проект",()=>{
+  const first=emptyProject(),second=emptyProject();
+  const args=["agent","install","--agents","codex"];
+  const {revision}=first.run([...args,"--dry-run"]);
+  assert.match(second.run([...args,"--revision",revision],2).errors[0].message,/--dry-run/);
+  assert.equal(existsSync(join(second.cwd,".agents")),false);
+  first.run([...args,"--revision",revision]);
+});
+
+test("Замена каталога навыка после просмотра требует новой редакции",()=>{
+  const {cwd,run}=emptyProject();
+  const args=["agent","install","--agents","codex"];
+  const directory=join(cwd,".agents/skills/planstage-plan");
+  mkdirSync(directory,{recursive:true});
+  const {revision}=run([...args,"--dry-run"]);
+  renameSync(directory,join(cwd,"saved"));
+  mkdirSync(directory);
+  assert.match(run([...args,"--revision",revision],2).errors[0].message,/--dry-run/);
+  assert.deepEqual(readdirSync(directory),[]);
+  assert.deepEqual(readdirSync(dirname(directory)),["planstage-plan"]);
+});
 
 for (const [command, file, managed] of [
   [["update"], ".planstage/manifest.json", "docs/plans/active/_feature-template.md"],
@@ -156,7 +204,8 @@ test("пять и шесть навыков обновляются до семи
       assert.equal(current.hashes[name],createHash("sha256").update(read(join(directory,name,"SKILL.md"))).digest("hex"));
     return {directory,file,current};
   });
-  for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],[manifest.version,7]]) {
+  for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],
+    ["0.15.0",7],["0.16.0-alpha.2",7],[manifest.version,7]]) {
     for(const {file,current,directory} of files) {
       const hashes=Object.fromEntries(names.slice(0,count).map(key=>[key,current.hashes[key]]));
       const raw=JSON.stringify({...current,version,hashes});

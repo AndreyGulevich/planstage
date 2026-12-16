@@ -1,6 +1,6 @@
 ---
 name: planstage-verify-change
-description: Use when checking whether an implementation matches a PlanStage plan, its requirements, scenarios and design before acceptance or closure.
+description: Use when checking whether an implementation matches a PlanStage v2–v4 plan, its requirements, scenarios and design before acceptance or closure.
 ---
 
 # Verify one implemented change

@@ -1,6 +1,6 @@
 ---
 name: planstage-complete
-description: Use when checking final acceptance or closing a PlanStage plan after its stages have been delivered.
+description: Use when checking final acceptance or closing a PlanStage v2–v4 plan after its stages have been delivered.
 ---
 
 # Check acceptance before closure

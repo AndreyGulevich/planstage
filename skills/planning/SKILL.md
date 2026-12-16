@@ -1,6 +1,6 @@
 ---
 name: planstage-planning
-description: Use only for a bound PlanStage request in its dedicated Codex Desktop chat with a requestId, constraints and trusted installed command.
+description: Use only for a bound PlanStage v4 planning request in its dedicated Codex Desktop chat with a requestId, constraints and trusted installed command.
 ---
 
 # Prepare one PlanStage v4 plan

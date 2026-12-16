@@ -78,14 +78,45 @@ test("profiles cover the complete inventory and changes expand conservatively",(
   const select = (...changes)=>selectTests({files,changes,complete:true});
   const file = "tests/e2e/core-decision.test.mjs";
   assert.deepEqual(select(file).files,[file]);
-  const decision = select("src/kernel/decision/review.mjs");
-  for (const f of [...p.core,...p.package]) assert.ok(decision.files.includes(f),f);
+  for (const path of ["decision/review.mjs","clients.mjs","project.mjs"]) {
+    const selection = select("src/kernel/"+path);
+    assert.equal(selection.full,false,selection.reasons.join(", "));
+    assert.ok(!selection.files.includes("tests/e2e/bench-metrics.test.mjs"));
+    for (const f of [...p.core,...p.package,"tests/e2e/codex-desktop.test.mjs",
+      "tests/e2e/acceptance.test.mjs","tests/e2e/builder-cli.test.mjs"])
+      assert.ok(selection.files.includes(f),f);
+  }
   for (const path of ["scripts/run-tests.mjs","tests/helpers/packed.mjs","unknown","package-lock.json"])
     assert.equal(select(path).full,true);
   assert.ok(select("ui/core.js").browser);
   assert.ok(select().full);
   assert.ok(selectTests({files,changes:[file],complete:false}).full);
   assert.ok(selectTests({files,changes:[file],complete:true,graph:{complete:false}}).full);
+});
+
+test("missing base retains local paths and requires Chrome even when only committed UI changes are possible",t=>{
+  const {root,add} = project(t);
+  const git = (...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"});
+  git("init","-qb","main");
+  add("first");
+  mkdirSync(join(root,"ui"));
+  const ui = join(root,"ui/core.js");
+  writeFileSync(ui,"export const a=1");
+  git("add",".");
+  git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","fixture");
+  const select = ref=>selectTests({root,files:suiteFiles(root),...changedPaths(root,ref)});
+  assert.equal(select("HEAD").browser,false);
+  assert.equal(select("missing").browser,true);
+  add("staged");
+  git("add",".");
+  add("untracked");
+  writeFileSync(ui,"export const a=2");
+  const result = changedPaths(root,"missing");
+  assert.equal(result.complete,false);
+  assert.deepEqual(result.changes.toSorted(),["tests/e2e/staged.test.mjs","tests/e2e/untracked.test.mjs","ui/core.js"]);
+  assert.equal(select("HEAD").browser,true);
+  assert.equal(select("missing").full,true);
+  assert.equal(select("missing").browser,true);
 });
 
 test("merge base, staged, unstaged, untracked, deleted and renamed paths survive Git parsing", t=>{
@@ -109,7 +140,9 @@ test("merge base, staged, unstaged, untracked, deleted and renamed paths survive
   const result = changedPaths(root,"main");
   assert.deepEqual(result.changes.toSorted(),["branch","deleted","new name","old name","staged","unstaged","untracked"]
     .map(name=>"tests/e2e/"+name+".test.mjs"));
-  assert.ok(selectTests({files:suiteFiles(root),...result,root}).full);
+  const selection = selectTests({files:suiteFiles(root),...result,root});
+  assert.ok(selection.full);
+  assert.equal(selection.browser,false);
   assert.equal(changedPaths(root,"missing").complete,false);
 });
 
@@ -172,6 +205,26 @@ test("suite nodes qualify names without counting as extra tests",async t=>{
   assert.ok(compareRuns(report,report).comparable);
 });
 
+test("kernel selection follows installed and re-exported modules and widens for uncertain imports",t=>{
+  const {root,add} = project(t);
+  mkdirSync(join(root,"src/kernel"),{recursive:true});
+  const path = "src/kernel/change.mjs";
+  writeFileSync(join(root,path),"export const value = 1;");
+  writeFileSync(join(root,"src/index.ts"),"export * from './kernel/change.mjs';");
+  writeFileSync(join(root,"tests/consumer.mjs"),"export * from '../dist/index.js';");
+  add("api","import '../consumer.mjs';");
+  add("core-example");
+  add("other");
+  add("codex-ui",'await import(join(temp, "node_modules/planstage/dist/index.js"));');
+  const select = (...changes)=>selectTests({root,files:suiteFiles(root),changes:[path,...changes],complete:true});
+  assert.deepEqual(select().files,["tests/e2e/api.test.mjs","tests/e2e/codex-ui.test.mjs","tests/e2e/core-example.test.mjs"]);
+  assert.ok(select("tests/e2e/codex-ui.test.mjs").full);
+  add("codex-ui","await import(process.env.OTHER)");
+  assert.ok(select().full);
+  add("codex-ui",'await import(join(temp, "node_modules/planstage/dist/unknown.mjs"));');
+  assert.ok(select().full);
+});
+
 test("dynamic imports in unchanged consumers cannot hide dependent tests",t=>{
   const {root,add} = project(t);
   add("a","export const value = 1;");
@@ -183,4 +236,24 @@ test("dynamic imports in unchanged consumers cannot hide dependent tests",t=>{
   add("b","import './a.test.mjs'");
   add("c");
   assert.deepEqual(select().files,["tests/e2e/a.test.mjs","tests/e2e/b.test.mjs"]);
+});
+
+test("внешний профиль учитывает npm вложенных прогонов с профилем и без него",async t=>{
+  const {root,add,profilePath}=project(t);
+  writeFileSync(join(root,"package.json"),'{"name":"old","version":"1.0.0","files":["index.js"]}');
+  writeFileSync(join(root,"index.js"),"");
+  add("inner",`import {execFileSync} from "node:child_process";
+    test("install",()=>{
+      execFileSync("npm",["pack","--ignore-scripts","--json"]);
+      execFileSync("npm",["install","--offline","--ignore-scripts","--no-audit","--no-fund","./old-1.0.0.tgz"]);
+    });`);
+  add("outer",`import {runSuite} from "${new URL("../../scripts/run-tests.mjs",import.meta.url)}";
+    import assert from "node:assert/strict";
+    test("nested",async ()=>{
+      for(const path of ["nested.json",undefined])
+        assert.equal(await runSuite({files:["tests/e2e/inner.test.mjs"],stdio:"ignore",profilePath:path}),0);
+    });`);
+  assert.equal(await runSuite({root,stdio:"ignore",files:["tests/e2e/outer.test.mjs"],profilePath}),0);
+  assert.deepEqual(JSON.parse(readFileSync(join(root,"nested.json"))).packages,{pack:1,install:1,copies:0});
+  assert.deepEqual(JSON.parse(readFileSync(profilePath)).packages,{pack:2,install:2,copies:0});
 });

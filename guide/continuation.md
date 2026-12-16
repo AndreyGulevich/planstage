@@ -59,7 +59,7 @@ npx --offline planstage core migrate preview --json < /dev/null
 
 ![В изолированной копии изучите состояние, просмотрите изменения, проведите перенос и проверьте возможность возврата.](../assets/planstage-migration.ru.svg)
 
-Сверьте опись, ручные разделы, действующие решения и причины блокировок. Проверьте кандидат и возможность возврата по [инструкции миграции](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md). При `REGISTRY_UNAVAILABLE` проверьте [совместимость манифеста](https://github.com/Krivega/planstage/blob/main/docs/migration.md#earlier-alpha-manifests) и доступ к исходному реестру. Для сохранения прежнего процесса используйте [справочник v2–v4](legacy.md).
+Сверьте опись, ручные разделы, действующие решения и причины блокировок. Проверьте кандидат и возможность возврата по [инструкции миграции](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md). При `UNSUPPORTED_MANIFEST_VERSION` проверьте [совместимость манифеста](https://github.com/Krivega/planstage/blob/main/docs/migration.md#earlier-alpha-manifests). При `REGISTRY_UNAVAILABLE` проверьте доступ к исходному реестру. Для сохранения прежнего процесса используйте [справочник v2–v4](legacy.md).
 
 ## Производительность на большом проекте
 

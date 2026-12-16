@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import { safe, stat } from "../config/roots.mjs";
 import { read, replace } from "./transactions.mjs";
 
+/** @param {string} root @param {string[]} dirs */
 export function missing(root, dirs) {
   if (!stat(root)?.isDirectory()) throw Error("Нужен каталог проекта");
   return dirs.filter((dir) => {
@@ -9,6 +10,27 @@ export function missing(root, dirs) {
     if (info && !info.isDirectory()) throw Error("Занят путь " + dir);
     return !info;
   });
+}
+
+function binding(path) {
+  const info = stat(path);
+  return info ? [info.dev, info.ino] : null;
+}
+
+// Идентичность существующих каталогов проверяем и при подтверждении, и во время записи.
+export function bindDirectories(directory, folders) {
+  if (!stat(directory)?.isDirectory()) throw Error("Нужен каталог проекта");
+  const root = realpathSync(directory);
+  const dirs = missing(root, folders);
+  const bindings = [root, ...folders.map(dir => safe(root, dir))].map(path => [path, binding(path)]);
+  function check() {
+    for (const [path, original] of bindings) {
+      if (!original) continue;
+      const current = binding(path);
+      if (!current || current[0] !== original[0] || current[1] !== original[1]) throw Error("CLIENT_PATH_CHANGED");
+    }
+  }
+  return { root, dirs, bindings, check };
 }
 
 // В новом проекте может ещё не быть Git. Общая атомарная замена проверяет

@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { linkSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { requireUpgradeArchives, verifyUpgradeReport } from "../tests/helpers/upgrade-archives.mjs";
+import { completeProfile } from "../tests/bench/compare.mjs";
+import { suiteFiles } from "./test-suite.mjs";
+import { isDeepStrictEqual } from "node:util";
 
 const root = resolve(import.meta.dirname, "..");
 const usage = "npm run release -- [--publish [--tag TAG]]";
@@ -40,20 +44,37 @@ function release(args) {
     throw new Error("Укажите одну версию в package.json и package-lock.json");
   }
 
+  if (publish) {
+    requireUpgradeArchives();
+    process.env.PLANSTAGE_ACCEPT_UPGRADE = "1";
+  }
   npm("ci", "--ignore-scripts");
-  rmSync(join(root, "dist"), { recursive: true, force: true });
-  npm("test");
-  npm("pack", "--dry-run", "--ignore-scripts");
 
   const destination = mkdtempSync(join(root, ".planstage-release-"));
   try {
+    const profile = join(destination, "tests.json");
+    npm("test", "--", "--output", profile);
+    const report = JSON.parse(readFileSync(profile, "utf8"));
+    if (!completeProfile(report) || !report.packageSHA256 ||
+        !isDeepStrictEqual(report.files, suiteFiles(root))) {
+      throw Error("Нет полного прогона на установленном архиве");
+    }
+    const external = report.cases.filter(row => row.file === "tests/e2e/core-planning-openspec.test.mjs" &&
+      row.key.includes("OpenSpec validate --strict"));
+    const checked = report.openspec && external.length && external.every(row => row.outcome === "PASS");
+    console.log("Внешний OpenSpec", checked ? "пройден" : "не подтверждён");
+    console.log("Chrome проверяется отдельно командой npm run test:browser");
+    if (publish) verifyUpgradeReport(report, version);
+    npm("pack", "--dry-run", "--ignore-scripts");
     npm("pack", "--ignore-scripts", "--pack-destination", destination);
     const filename = `${name}-${version}.tgz`;
     const packed = join(destination, filename);
     const archive = join(root, filename);
     const digest = sha256(packed);
+    if (digest !== report.packageSHA256)
+      throw Error("SHA-256 архива отличается от установленного при проверке");
     try {
-      linkSync(packed, archive);
+      copyFileSync(packed, archive, constants.COPYFILE_EXCL);
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       if (sha256(archive) !== digest) {
@@ -64,6 +85,7 @@ function release(args) {
 
     if (publish) {
       const distTag = tag ?? (version.includes("-") ? "next" : "latest");
+      if (sha256(packed) !== digest) throw Error("SHA-256 изменился перед публикацией");
       npm("publish", packed, "--ignore-scripts", "--registry=https://registry.npmjs.org/", `--tag=${distTag}`);
     }
   } finally {

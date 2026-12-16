@@ -1,6 +1,6 @@
 ---
 name: planstage-revise
-description: Use when correcting PlanStage criteria, changing stage boundaries or incorporating review feedback into a plan.
+description: Use when correcting PlanStage v2–v4 criteria, changing stage boundaries or incorporating review feedback into a plan.
 ---
 
 # Revise a plan without losing edits

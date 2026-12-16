@@ -1,6 +1,5 @@
-import {realpathSync} from "node:fs";
-import {safe,stat} from "../config/roots.mjs";
-import {apply as install,bundledSkill,missing} from "../storage/setup.mjs";
+import {stat} from "../config/roots.mjs";
+import {apply as install,bindDirectories,bundledSkill} from "../storage/setup.mjs";
 import {read} from "../storage/transactions.mjs";
 import {digest,sha256,failure} from "./hash.mjs";
 
@@ -18,10 +17,6 @@ export function list() {
 }
 const migration={plan:["propose","continue"],planning:["planstage-planning"],implement:["next","context","begin","finish"],
   review:["review"],revise:["revise"],complete:["complete","receipt"],"verify-change":["checks","verify"]};
-function binding(path) {
-  const info=stat(path);
-  return info?[info.dev,info.ino]:null;
-}
 
 function exportSkill(directory,input,write) {
   const ids=input?.clients;
@@ -32,15 +27,13 @@ function exportSkill(directory,input,write) {
   if(write&&!input.digest) return failure("PREVIEW_REQUIRED");
   try {
     if(!stat(directory)?.isDirectory()) return failure("CLIENT_ROOT");
-    const root=realpathSync(directory);
     const paths=[...new Set(clients.map(c=>c.path))];
     const parents=new Set();
     for(const path of paths) {
       const parts=path.split("/");
       for(let i=1;i<parts.length;i++) parents.add(parts.slice(0,i).join("/"));
     }
-    const dirs=missing(root,[...parents]);
-    const bindings=[root,...[...parents].map(dir=>safe(root,dir))].map(path=>[path,binding(path)]);
+    const {root,dirs,bindings,check}=bindDirectories(directory,[...parents]);
     const text=bundledSkill("planstage");
     const inputs=new Map();
     const files=paths.map(path=>{
@@ -62,13 +55,7 @@ function exportSkill(directory,input,write) {
     if(write) {
       if(input.digest!==view) return failure("STALE_PREVIEW");
       const changes=files.filter(f=>f.action==="create").map(({path})=>({path,before:null,after:text}));
-      install(root,dirs,changes,inputs,()=>{
-        for(const [path,original] of bindings) {
-          if(!original) continue;
-          const current=binding(path);
-          if(!current||current[0]!==original[0]||current[1]!==original[1]) throw Error("CLIENT_PATH_CHANGED");
-        }
-      });
+      install(root,dirs,changes,inputs,check);
     }
     return {...ready(),clients,dirs,files,mappings,conflicts,digest:view,applied:write};
   } catch {

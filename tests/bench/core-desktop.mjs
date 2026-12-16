@@ -1,19 +1,29 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {caseResult} from "../qualification/run.mjs";
-import {spawnSync} from "node:child_process";
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {execFileSync,spawnSync} from "node:child_process";
+import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join,resolve} from "node:path";
+import {join,relative,resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 
 // Сквозная проба установленного пакета. Внешних вызовов Desktop нет.
-const pkg=resolve(process.argv[2]);
-const {createPlanStageCore,version}=await import(pathToFileURL(join(pkg,"dist/index.js")));
-const root=mkdtempSync(join(tmpdir(),"ps-integrated-"));
+function packageFiles(dir) {
+  return readdirSync(dir,{recursive:true,withFileTypes:true}).filter(entry=>!entry.isDirectory()).map(entry=>{
+    const file=relative(dir,join(entry.parentPath,entry.name));
+    assert.ok(entry.isFile(),file);
+    return file;
+  }).sort();
+}
+
+const installed=resolve(process.argv[2]);
+if (!process.env.PLANSTAGE_ARCHIVE) throw Error("Укажите PLANSTAGE_ARCHIVE");
+const bytes=readFileSync(process.env.PLANSTAGE_ARCHIVE);
+const trial={environment:"simulation",packageDigest:createHash("sha256").update(bytes).digest("hex")};
+const temp=mkdtempSync(join(tmpdir(),"ps-integrated-"));
+const pkg=join(temp,"node_modules/planstage");
+const root=join(temp,"project");
 const id="timer",unit="ST-01";
-const archive=process.env.PLANSTAGE_ARCHIVE;
-const trial={environment:"simulation",packageDigest:archive?createHash("sha256").update(readFileSync(archive)).digest("hex"):null};
 const cases=[];
 function record(scenario,client,actual="READY",options={}) {
   cases.push(caseResult(trial,{scenario,client,policy:"single-owner",actorRole:"owner",
@@ -26,7 +36,15 @@ function cli(command,input) {
   return JSON.parse(proc.stdout);
 }
 try {
-  mkdirSync(join(root,".planstage"));
+  writeFileSync(join(temp,"package.json"),'{"private":true}');
+  writeFileSync(join(temp,"candidate.tgz"),bytes);
+  execFileSync("npm",["install","--offline","--no-audit","--no-fund","--ignore-scripts","--omit=peer","./candidate.tgz"],{cwd:temp});
+  const files=packageFiles(pkg);
+  assert.deepEqual(packageFiles(installed),files);
+  for (const file of files)
+    assert.ok(readFileSync(join(pkg,file)).equals(readFileSync(join(installed,file))),"Файл отличается от архива: "+file);
+  const {createPlanStageCore,version}=await import(pathToFileURL(join(pkg,"dist/index.js")));
+  mkdirSync(join(root,".planstage"),{recursive:true});
   writeFileSync(join(root,".planstage/core.yaml"),
     "version: 3\nproject: timer\ncoordination: {mode: single-owner, identity: local}\n");
   let calls=0,lookups=0,queued;
@@ -108,4 +126,4 @@ try {
   record("ST-01","desktop",outcome.status,{effects:calls});
   record("send","codex-desktop","UNKNOWN",{reasons:["NOT_RUN"],limitations:["REAL_SEND_NOT_TESTED"]});
   console.log(JSON.stringify({version,unit,owner:"READY",other:"BLOCKED",canPlan:false,calls,lookups,cases}));
-} finally {rmSync(root,{recursive:true,force:true});}
+} finally {rmSync(temp,{recursive:true,force:true});}

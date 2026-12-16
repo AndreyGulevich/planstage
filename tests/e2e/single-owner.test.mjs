@@ -1,14 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {appendFileSync,readFileSync,existsSync} from "node:fs";
-import {join} from "node:path";
+import {appendFileSync,readFileSync,existsSync,writeFileSync} from "node:fs";
+import {delimiter,join} from "node:path";
 import {execFileSync} from "node:child_process";
 import {planningFixture} from "../helpers/planning.mjs";
 import {ready} from "../helpers/managed.mjs";
-import {legacyProject,temp} from "../helpers/packed.mjs";
+import {bin,legacyProject,temp} from "../helpers/packed.mjs";
 import {codeBlocks} from "../helpers/doc-examples.mjs";
 import {createPlanStage,initProject} from "../../dist/index.js";
-import {runManaged} from "../../dist/cli/managed.js";
 
 const project="https://git.example.test/team/owner";
 const input={slug:"focus",name:"Фокус",issue:"TEST-1",composition:{strategy:{delivery:"mr",target:"next"}}};
@@ -71,19 +70,23 @@ test("single-owner creation and edits require the GitLab user, never a caller's 
   assert.deepEqual(createPlanStage({root:clone}).status(created.id).ownership,{mode:"single",owner:42});
 });
 
-test("single-owner из навыка plan сохраняет подтверждённого владельца GitLab",async()=>{
+test("single-owner из навыка plan сначала показывает просмотр и только затем сохраняет владельца GitLab",async()=>{
   const {root,api}=await fixture();
   const skill=join(temp,"node_modules/planstage/skills/plan/SKILL.md");
-  const command=codeBlocks(skill,"sh").find(block=>block.startsWith("planstage create "));
-  assert.ok(command,"Пример создания плана enterprise с GitLab");
-  const args=command.split(/\s+/).slice(2).filter(arg=>arg!=="--json")
-    .map(arg=>arg==="HTTPS_URL"?project:arg.replaceAll("'",""));
-  assert.ok(args.includes("--project"));
-  const provider={type:"gitlab",project:args[args.indexOf("--project")+1],currentUser:async()=>({id:42})};
-  const preview=await runManaged(root,"create",[...args,"--dry-run"],provider);
+  const [previewCommand,applyCommand]=codeBlocks(skill,"sh").filter(block=>block.startsWith("planstage create "));
+  writeFileSync(join(temp,"glab"),'#!/usr/bin/env node\n'+
+    'if (process.argv.at(-1)!=="user") process.exit(1);\nconsole.log(JSON.stringify({id:42}));\n',{mode:0o755});
+  const run=command=>{
+    assert.ok(command,"Пример создания плана enterprise с GitLab");
+    const args=command.split(/\s+/).slice(1).map(arg=>arg==="HTTPS_URL"?project:arg.replace(/^'(.*)'$/,"$1"));
+    return JSON.parse(execFileSync(process.execPath,[bin,...args],{cwd:root,encoding:"utf8",
+      env:{PATH:temp+delimiter+process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1"}}));
+  };
+  const preview=run(previewCommand);
   assert.equal(preview.status,"READY",JSON.stringify(preview));
   assert.equal(api(42).list().length,0);
-  const created=await runManaged(root,"create",args,provider);
+  assert.deepEqual(preview.ownership,{mode:"single",owner:42});
+  const created=run(applyCommand);
   assert.equal(created.status,"READY",JSON.stringify(created));
   assert.deepEqual(api(42).status(created.id).ownership,{mode:"single",owner:42});
   assert.deepEqual((await api(42).managed.assignments({plan:created.id})).assignments,[]);

@@ -12,6 +12,7 @@ import { configure } from "../helpers/coordination.mjs";
 import { mockDesktop } from "../helpers/planning.mjs";
 import { draft, ready, request } from "../helpers/managed.mjs";
 import { hash, installed } from "../helpers/scenario.mjs";
+import { archives, requireUpgradeArchives, upgradeTitle } from "../helpers/upgrade-archives.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type:"json" };
 
 function hashes(root) {
@@ -23,25 +24,18 @@ function hashes(root) {
 const baselines = [
   ["0.1.0", process.env.PLANSTAGE_BASE_ARCHIVE, "c8e18a441d87e181c4f8108995a7d6344a68aa99851244cc90a58ccae80a01f6"],
 ];
-if (process.env.PLANSTAGE_ACCEPT_UPGRADE) {
-  for (const id of ["021","032","060","0100","0110","0121","0130","0131","0140","0150"]) {
-    const key="PLANSTAGE_"+id+"_ARCHIVE";
-    assert.ok(process.env[key],"Нужен закреплённый архив "+key);
-  }
-}
-if (process.env.PLANSTAGE_032_ARCHIVE)
-  baselines.push(["0.3.2", process.env.PLANSTAGE_032_ARCHIVE, "3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b"]);
+if (process.env.PLANSTAGE_ACCEPT_UPGRADE) requireUpgradeArchives();
+for (const {version,key,sha256,kind} of archives)
+  if (kind==="baseline" && process.env[key]) baselines.push([version,process.env[key],sha256]);
 if (process.env.PLANSTAGE_031_ARCHIVE)
   baselines.push(["0.3.1", process.env.PLANSTAGE_031_ARCHIVE, "2b9dda777f6d71c9f2e5044bc7ed78527cfb520bb4626a0f005f830f56726868"]);
 if (process.env.PLANSTAGE_030_ARCHIVE)
   baselines.push(["0.3.0", process.env.PLANSTAGE_030_ARCHIVE, "28c1e407638067b72ee1cf5e0d66dce608613025d61c47967d925f44b4f3b39b"]);
-if (process.env.PLANSTAGE_021_ARCHIVE)
-  baselines.push(["0.2.1", process.env.PLANSTAGE_021_ARCHIVE, "5f3a766f3e4c2529b367f3f26896341df5038ad94739c557de5c2fa5ea0a290e"]);
 if (process.env.PLANSTAGE_PREVIOUS_ARCHIVE)
   baselines.push(["0.2.0", process.env.PLANSTAGE_PREVIOUS_ARCHIVE, "d557bbd2acb40f0df575e13ce270efb70096b82667c6756ea9b350cf5042a5e3"]);
 
 for (const [version, archive, digest] of baselines)
-test("Откат восстанавливает прежние настройки и навыки вместе " + version,async()=>{
+test(upgradeTitle({version,kind:"baseline"}),async()=>{
   let old;
   if (archive) {
     assert.equal(hash(readFileSync(archive)),digest);
@@ -244,16 +238,9 @@ async function checkConnectedUpgrade(old,root,project) {
   };
 }
 
-for (const [source, key, digest] of [
-  ["0.6.0", "PLANSTAGE_060_ARCHIVE", "91946bcdf737a26ede5e33645786ee373a9f7f17ec5befe9a4a9caa2e3055c44"],
-  ["0.11.0", "PLANSTAGE_0110_ARCHIVE", "47fc62a6d7792ef163ca53c0974ac0d0948df2fbceb96a738de985a1cc3ab576"],
-  ["0.12.1", "PLANSTAGE_0121_ARCHIVE", "84724f89148ea8897d18ccb3fecc2f99a627d6f110dcacd6f3743403949f7939"],
-  ["0.13.0", "PLANSTAGE_0130_ARCHIVE", "2743967893b2b60a838ab8fe3afa19d50873ea46482a7179f9cdbfd9bf5f3f8f"],
-  ["0.13.1", "PLANSTAGE_0131_ARCHIVE", "7e6d3af267b691e9a4e925283155dd2d32765a855cad62c9b14a6099a93291fa"],
-  ["0.14.0", "PLANSTAGE_0140_ARCHIVE", "242b18c4b6c23a2d9c065a1234b8735ea9465fcd76d0919ede70c04d7119875b"],
-  ["0.15.0", "PLANSTAGE_0150_ARCHIVE", "5bbd3c4a04b84e97fc6aac050eae9483cca676fd0d02f7809323a5e46943789d"],
-]) test(`Обновление установленного PlanStage ${source} до 0.16.0-alpha.3`,
-  {skip:!process.env[key]},async()=>{
+for (const row of archives.filter(row=>row.kind==="upgrade")) {
+  const {version:source,key,sha256:digest}=row;
+  test(upgradeTitle(row,"0.16.0-alpha.3"),{skip:!process.env[key]},async()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
     assert.equal(hash(readFileSync(archive)),digest);
@@ -266,10 +253,12 @@ for (const [source, key, digest] of [
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
     assert.equal(version(bin),"0.16.0-alpha.3");
-    const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8"});
+    const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8",input:""});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
-    const connected=["0.13.0","0.13.1","0.14.0","0.15.0"].includes(source);
-    const init=JSON.parse(previous("init","--non-interactive","--schema",connected?"strict":"standard","--agents","codex"));
+    const alpha=source==="0.16.0-alpha.2";
+    const connected=alpha || ["0.13.0","0.13.1","0.14.0","0.15.0"].includes(source);
+    const init=JSON.parse(previous("init","--non-interactive","--schema",connected?"strict":"standard","--agents","codex",
+      ...(alpha?["--schema-version","4"]:[])));
     previous("agent","install","--agents","codex");
     const client=await import(pathToFileURL(resolve(old,"../../dist/index.js")));
     if(source==="0.15.0") {
@@ -325,7 +314,28 @@ for (const [source, key, digest] of [
       command("agent","install","--agents","codex");
       await checkLegacyRegistry(client,legacy.cwd,legacy.run);
     }
-    const check=connected && await checkConnectedUpgrade(client,cwd,init.registry.project);
+    let check;
+    if(alpha) {
+      const {id,path}=ready(JSON.parse(previous("create","--schema-version","4","--slug","timer","--name","Timer","--issue","TASK")));
+      const plan=readFileSync(join(cwd,path));
+      const registry=client.localRegistry(cwd,init.registry.project);
+      const snapshot=await registry.read(init.registry.project);
+      const inspect=["core","migrate","inspect"];
+      const baseline=ready(JSON.parse(previous(...inspect)));
+      assert.deepEqual(baseline.plans.map(p=>p.id),[id]);
+      const original=hashes(cwd);
+      for (const args of [["update"],["agent","update","--agents","codex"]]) {
+        assert.deepEqual(JSON.parse(previous(...args,"--dry-run")).files,[]);
+        assert.deepEqual(run([...args,"--dry-run"]).conflicts,[]);
+      }
+      assert.deepEqual(ready(run(inspect)),baseline);
+      assert.deepEqual(hashes(cwd),original);
+      check=async()=>{
+        assert.deepEqual(ready(run(inspect)).plans,baseline.plans);
+        assert.deepEqual(readFileSync(join(cwd,path)),plan);
+        assert.deepEqual(await registry.read(init.registry.project),snapshot);
+      };
+    } else if(connected) check=await checkConnectedUpgrade(client,cwd,init.registry.project);
     writeFileSync(join(cwd,"docs/handbook.md"),"Ручной документ");
     const managed=[
       {args:["update"],manifest:".planstage/manifest.json",path:name=>name},
@@ -345,7 +355,7 @@ for (const [source, key, digest] of [
         const entries=Object.entries(data.hashes);
         assert.ok(entries.length);
         assert.equal(data.registryFormat,connected && !data.id ? 3 : undefined);
-        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.3"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
+        if(data.id) assert.equal(entries.length,["0.15.0","0.16.0-alpha.2","0.16.0-alpha.3"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
         for (const [name,digest] of entries) {
           const content=read(path(name));
           const input=name==="AGENTS.md" ? managedBlock.exec(content.toString())?.[0] : content;
@@ -371,6 +381,7 @@ for (const [source, key, digest] of [
     assert.deepEqual(manual(),handWritten);
     if(check) await check();
   });
+}
 
 test("Установленный CLI проверяет переход и сохраняет JSON и код выхода",
   {skip:!process.env.PLANSTAGE_021_ARCHIVE},t=>{
@@ -400,11 +411,12 @@ test("Установленный CLI проверяет переход и сох
     assert.match(run(2,mr,"0".repeat(64)).errors[0].message,/архив/);
   });
 
-const archive0100 = process.env.PLANSTAGE_0100_ARCHIVE;
-test("Чтение и откат к 0.10.0 сохраняют SHA-256 документов и версию реестра",
+const rollback = archives.find(row=>row.kind==="rollback");
+const archive0100 = process.env[rollback.key];
+test(upgradeTitle(rollback),
   { skip: !archive0100 }, async () => {
     // Локальный архив из 497572f. Сверяем до установки и исполнения.
-    assert.equal(hash(readFileSync(archive0100)), "dc8b513352d152bfa2caedd31700498d10116cd028ad48b89ffe0f231a17561c");
+    assert.equal(hash(readFileSync(archive0100)), rollback.sha256);
     const dir = join(temp, "previous-0100");
     mkdirSync(dir);
     writeFileSync(join(dir, "package.json"), '{"private":true}');

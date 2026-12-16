@@ -1,3 +1,4 @@
+import { originalSkills, reviewedSkills, skills } from "../agents/adapters.js";
 import { resolveConfig } from "../config/resolve.js";
 import { roots } from "../config/roots.mjs";
 import { readSelector } from "../core/diagnostics.js";
@@ -11,47 +12,27 @@ import { originalSource } from "../storage/journal.js";
 import { assertLegacyWritable, journalText, legacyWriteBlocked, locked, position, read } from "../storage/transactions.mjs";
 import { version } from "../index.mjs";
 
+export class ManifestVersionError extends Error {
+  readonly code = "UNSUPPORTED_MANIFEST_VERSION";
+  readonly field = "version";
+  constructor(readonly file: string) {
+    super("UNSUPPORTED_MANIFEST_VERSION — несовместимая версия " + file);
+  }
+}
+
+// Одна таблица для описи проекта и проверки полного комплекта каждого агента.
+function manifestSkills(installed: string) {
+  if ([version, "0.16.0-alpha.2", "0.15.0"].includes(installed)) return skills;
+  if (["0.14.0", "0.13.1", "0.13.0", "0.12.1", "0.12.0"].includes(installed)) return reviewedSkills;
+  if ([
+    "0.11.1", "0.11.0", "0.11.0-codex.1", "0.11.0-codex.0", "0.10.1", "0.10.0",
+    "0.9.3", "0.9.2", "0.9.1", "0.9.0", "0.8.0", "0.7.2", "0.7.1", "0.7.0", "0.6.0",
+    "0.5.1", "0.5.0", "0.4.2", "0.4.1", "0.4.0", "0.3.2", "0.3.1", "0.3.0", "0.2.1", "0.2.0", "0.1.0",
+  ].includes(installed) || /^0\.1\.0-alpha\.(?:[0-9]|1[0-9]|2[0-4])$/.test(installed)) return originalSkills;
+}
+
 export function readManifest(raw: string, file: string, agent?: string): { version: string; hashes: Record<string, string>; registryFormat?: 3 } {
   const data = JSON.parse(raw);
-  const alpha = /^0\.1\.0-alpha\.(0|[1-9]\d*)$/;
-  const prior = alpha.exec(data?.version);
-  if (
-    data?.version !== version &&
-    data?.version !== "0.15.0" &&
-    data?.version !== "0.14.0" &&
-    data?.version !== "0.13.1" &&
-    data?.version !== "0.13.0" &&
-    data?.version !== "0.12.1" &&
-    data?.version !== "0.12.0" &&
-    data?.version !== "0.11.1" &&
-    data?.version !== "0.11.0" &&
-    data?.version !== "0.11.0-codex.1" &&
-    data?.version !== "0.11.0-codex.0" &&
-    data?.version !== "0.10.1" &&
-    data?.version !== "0.10.0" &&
-    data?.version !== "0.9.3" &&
-    data?.version !== "0.9.2" &&
-    data?.version !== "0.9.1" &&
-    data?.version !== "0.9.0" &&
-    data?.version !== "0.8.0" &&
-    data?.version !== "0.7.2" &&
-    data?.version !== "0.7.1" &&
-    data?.version !== "0.7.0" &&
-    data?.version !== "0.6.0" &&
-    data?.version !== "0.5.1" &&
-    data?.version !== "0.5.0" &&
-    data?.version !== "0.4.2" &&
-    data?.version !== "0.4.1" &&
-    data?.version !== "0.4.0" &&
-    data?.version !== "0.3.2" &&
-    data?.version !== "0.3.1" &&
-    data?.version !== "0.3.0" &&
-    data?.version !== "0.2.1" &&
-    data?.version !== "0.2.0" &&
-    data?.version !== "0.1.0" &&
-    (!prior || Number(prior[1]) > 24)
-  )
-    throw Error("Несовместимая версия " + file);
   const keys = agent ? ["format", "version", "hashes", "id"] : ["format", "version", "hashes", "registryFormat"];
   if (
     data?.id !== agent || (data?.registryFormat !== undefined && data.registryFormat !== 3) ||
@@ -62,11 +43,15 @@ export function readManifest(raw: string, file: string, agent?: string): { versi
     !Object.values(data.hashes).every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))
   )
     throw Error("Проверьте формат " + file);
+  const expected = manifestSkills(data.version);
+  if (!expected) throw new ManifestVersionError(file);
+  if (agent && (Object.keys(data.hashes).length !== expected.length || expected.some(name => !Object.hasOwn(data.hashes, name))))
+    throw Error("Проверьте список навыков в " + file);
   return { version: data.version, hashes: data.hashes, registryFormat:data.registryFormat };
 }
 
 type Kind = "fresh" | "local-v2" | "needs-init" | "connected" | "legacy" | "uncertain";
-type Installation = { kind: Kind; reason: string; binding?: Binding };
+type Installation = { kind: Kind; reason: string; binding?: Binding; manifestError?: ManifestVersionError };
 const uncertain: Installation = {kind:"uncertain", reason:"REGISTRY_UNAVAILABLE"};
 
 // Для внешнего источника здесь проверяем привязку. Снимок проверяется
@@ -141,7 +126,9 @@ function inspect(root: string, adapter: Registry | undefined, original: Source |
       }
     }
     return manifest ? {kind:"local-v2",reason:"LOCAL_V2"} : {kind:"fresh",reason:"FRESH"};
-  } catch {
+  } catch (error) {
+    if (error instanceof ManifestVersionError)
+      return { kind:"uncertain", reason:error.code, manifestError:error };
     return uncertain;
   }
 }
@@ -159,6 +146,7 @@ export function refusal(state: Installation) {
 export function guardSetup(root: string) {
   assertLegacyWritable(root);
   const state = installation(root);
+  if (state.manifestError) throw state.manifestError;
   if (refusal(state)) throw Error(state.reason);
   return state;
 }

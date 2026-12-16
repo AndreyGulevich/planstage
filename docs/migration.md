@@ -77,7 +77,7 @@ PF="$TOOLS/node_modules/.bin/planstage"
 "$PF" --version
 ```
 
-Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0 and 0.15.0 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
+Project and skill manifests from 0.11.0, the local 0.11.1 build, 0.12.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0, 0.15.0 and 0.16.0-alpha.2 are accepted. Before using `ui --codex`, back up the local Codex journal and its registration marker. Opening a chat with current Desktop permissions makes the journal incompatible with 0.11.0 and 0.12.0 even if you send nothing. Reconcile pending work in Desktop before restoring the backup. Restoring the journal cannot restore chat permissions. On rollback, use a new chat for a restricted adapter if Desktop opened the previous chat with current permissions. See the [Desktop guide](codex-desktop.ru.md).
 
 **Rollback after planning.** Keep the original working copy, selected executor, operation history, registry, both worktree journals (`planstage-codex/v1.json` and `planstage-planning/v1.json`) and their registration markers together. The first planning link with `planning: true` makes the **whole** Codex journal unreadable by versions 0.13.0 through 0.14.0. Even earlier chats return `UNKNOWN`. Disabling the integration leaves these records in place. Resolve pending operations with 0.16.0-alpha.3, preserve subsequent changes separately and restore a consistent pre-upgrade backup before switching back. Never remove individual links or edit the markers.
 
@@ -86,7 +86,7 @@ from the root of the disposable checkout.
 
 ### Earlier alpha manifests
 
-**The 0.16.0-alpha.2 → alpha.3 upgrade is unsupported for legacy installation and skill manifests.** The installer checks the package version even when the manifest format and registry protocol match. This restriction does not describe a v5-only Core project without those manifests.
+This build reads v4 project and skill manifests from 0.16.0-alpha.2. The skill manifest must contain all seven managed skills. Earlier archives labelled alpha.3 could reject these manifests with `REGISTRY_UNAVAILABLE` or `MIGRATION_UNCERTAIN`. Verify the exact archive before updating.
 
 Compare these independent checks with the original client's results on a disposable v4 copy. Use the Codex command only if Codex skills were installed.
 
@@ -96,7 +96,9 @@ Compare these independent checks with the original client's results on a disposa
 "$PF" agent update --agents codex --dry-run --json
 ```
 
-With the earlier project manifest, update can report `REGISTRY_UNAVAILABLE` and inspection `UNKNOWN / MIGRATION_UNCERTAIN`. Even with a supported project manifest, an earlier skill manifest can fail the version check. Check both versions before diagnosing the registry. Stop on failure. Preserve later changes separately and return to the original client with its matching configuration, manifests, managed files, registry, bindings and journals. Never edit versions or checksums to bypass validation.
+Check the plan IDs and revisions against the original inventory. An [empty catalog](#empty-v4-project) still reports `NO_PLANS`. An unsupported version returns `UNSUPPORTED_MANIFEST_VERSION` with the manifest path in the update error. Core inspection reports `UNKNOWN / UNSUPPORTED_MANIFEST_VERSION` for an unsupported project manifest. Follow [managed installations](#managed-installations) to review conflicts, apply each update with its own revision and verify that repeating it produces no changes.
+
+Stop on failure. Preserve later changes separately and return to the original client with its matching configuration, manifests, managed files, registry, bindings and journals. Never edit versions or checksums to bypass validation.
 
 ## Updating the agent skills from 0.11.0
 
@@ -231,9 +233,10 @@ Installation and skill manifests from 0.3.2 and 0.6.0 remain readable.
 For an offline upgrade test in the package checkout, point `PLANSTAGE_021_ARCHIVE`,
 `PLANSTAGE_032_ARCHIVE`, `PLANSTAGE_060_ARCHIVE`, `PLANSTAGE_0100_ARCHIVE`,
 `PLANSTAGE_0110_ARCHIVE`, `PLANSTAGE_0121_ARCHIVE`, `PLANSTAGE_0130_ARCHIVE`,
-`PLANSTAGE_0131_ARCHIVE`, `PLANSTAGE_0140_ARCHIVE` and `PLANSTAGE_0150_ARCHIVE`
-at verified archives of 0.2.1, 0.3.2, 0.6.0, 0.10.0, 0.11.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0 and 0.15.0 respectively. Run
+`PLANSTAGE_0131_ARCHIVE`, `PLANSTAGE_0140_ARCHIVE`, `PLANSTAGE_0150_ARCHIVE` and `PLANSTAGE_0160_ALPHA2_ARCHIVE`
+at verified archives of 0.2.1, 0.3.2, 0.6.0, 0.10.0, 0.11.0, 0.12.1, 0.13.0, 0.13.1, 0.14.0, 0.15.0 and 0.16.0-alpha.2 respectively. Run
 `PLANSTAGE_ACCEPT_UPGRADE=1 node --test tests/e2e/public-upgrade.test.mjs` after building.
+The 0.16.0-alpha.2 archive from `5c1ae3e` has SHA-256 `c67aec26752a2180757d12ae6689143dcf9fa48ca1d0d0624f5fdd1c34153749`.
 The original 0.3.2 SHA-256 is `3c00266eb323d22b715be51392a628ca721ba03397818f845de8e4cec59cac6b`.
 
 

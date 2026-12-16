@@ -1,6 +1,6 @@
 ---
 name: planstage-plan
-description: Use when a feature needs a new PlanStage plan or an existing proposal might already cover it. For a bound Desktop planning request use planstage-planning.
+description: Use when a feature needs a new PlanStage v2 or v4 plan or an existing v2–v4 proposal might already cover it. For a bound Desktop planning request use planstage-planning.
 ---
 
 # Plan one change
@@ -24,7 +24,13 @@ Before opening a second plan, use `planstage next --verified --json` to check ac
 
 Require project configuration version 2. In a new Git project run `planstage init --schema-version 4 --non-interactive --json` and confirm registry protocol 3 and READY. In a clone with existing plans, require the shared registry or a separately approved independent start for drafts without results. With a connected registry use `planstage create --schema-version 4 --name TITLE --slug SLUG --issue ISSUE` for v4. For v4 plans without `ownership`, choose the approved assignment mode and supply stage owners in `composition.actors.owners` for `planned`. Use approved composition and stage files. Save the returned actor and operationId. On a lost response check `planstage operations --json` before retrying with the original inputs and IDs. Preview with `--dry-run` before applying. When using the builder, require both READY and `canCreate: true` before confirming. For enterprise specify the strategy in `--composition` or an approved preset. Use managed writes. For plans without `ownership`, leave publication of the basis to the authorized coordinator after review.
 
-For enterprise v4 with `coordination.mode: single-owner`, sign in to GitLab through glab. Replace HTTPS_URL with the trusted project URL matching origin. For example, preview this MR plan targeting next with `--dry-run` and obtain authorization before applying.
+For enterprise v4 with `coordination.mode: single-owner`, sign in to GitLab through glab. Replace HTTPS_URL with the trusted project URL matching origin. First preview this MR plan targeting next.
+
+```sh
+planstage create --schema-version 4 --name Timer --slug timer --issue TEST-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}' --project HTTPS_URL --dry-run --json
+```
+
+Check READY and the proposed owner. Only after authorization, create the plan with the same inputs.
 
 ```sh
 planstage create --schema-version 4 --name Timer --slug timer --issue TEST-1 --composition '{"strategy":{"delivery":"mr","target":"next"}}' --project HTTPS_URL --json

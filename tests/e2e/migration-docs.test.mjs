@@ -46,21 +46,28 @@ test("Проверки обновления различают несовмес�
   run(create);
   run(["agent", "install", "--agents", "codex"]);
   const update = command("update "), inspect = command("core migrate inspect"), skills = command("agent update ");
-  const previous = path => {
+  const unsupported = path => {
     const file = join(cwd, path);
     const original = readFileSync(file);
-    // Воспроизводим только поле версии исторического манифеста в синтетической копии.
-    writeFileSync(file, JSON.stringify({ ...JSON.parse(original), version: "0.16.0-alpha.2" }));
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(original), version: "0.16.0-alpha.99" }));
     return () => writeFileSync(file, original);
   };
-  const restoreSkills = previous(".agents/skills/.planstage.json");
-  assert.match(run(skills, 2).errors[0].message, /\.agents\/skills\/\.planstage\.json/);
+  const checkError = (args, file) => {
+    const error = run(args, 2).errors[0];
+    assert.match(error.message, /UNSUPPORTED_MANIFEST_VERSION/);
+    assert.equal(error.file, file);
+  };
+  const skillsPath = ".agents/skills/.planstage.json";
+  const projectPath = ".planstage/manifest.json";
+  const restoreSkills = unsupported(skillsPath);
+  checkError(skills, skillsPath);
   restoreSkills();
-  const restoreProject = previous(".planstage/manifest.json");
-  assert.equal(run(update, 2).errors[0].message, "REGISTRY_UNAVAILABLE");
+  const restoreProject = unsupported(projectPath);
+  checkError(update, projectPath);
+  checkError(skills, projectPath);
   const denied = run(inspect, 2);
   assert.equal(denied.status, "UNKNOWN");
-  assert.equal(denied.reasons[0].code, "MIGRATION_UNCERTAIN");
+  assert.equal(denied.reasons[0].code, "UNSUPPORTED_MANIFEST_VERSION");
   restoreProject();
   assert.equal(run(update).dryRun, true);
   assert.equal(run(skills).dryRun, true);

@@ -1,12 +1,12 @@
-import { guardSetup } from "../application/installation.js";
+import { guardSetup, readManifest } from "../application/installation.js";
 import { version } from "../index.mjs";
 import { resolveConfig } from "../config/resolve.js";
+import { configPath as coreConfigPath } from "../kernel/project.mjs";
 import { configPath } from "../storage/profiles.mjs";
-import { readManifest } from "../application/update.js";
 import { revision } from "../markdown/entities.mjs";
 import { read } from "../storage/transactions.mjs";
-import { apply, missing } from "../storage/setup.mjs";
-import { adapters, selectAgents, originalSkills, reviewedSkills, skills, templates } from "./adapters.js";
+import { apply, bindDirectories } from "../storage/setup.mjs";
+import { adapters, selectAgents, skills, templates } from "./adapters.js";
 
 export interface AgentOptions {
   agents?: string[];
@@ -15,8 +15,16 @@ export interface AgentOptions {
   dryRun?: boolean;
 }
 
+function legacyConfig(root: string, load: (path: string) => string | null = path => read(root, path)) {
+  const config = load(configPath(root));
+  if (config === null && load(coreConfigPath) !== null)
+    throw Error(`Для проекта v5 выберите клиента через planstage core clients list --json. Пример для Codex
+echo '{"clients":["codex"]}' | planstage core clients preview --json`);
+  return config;
+}
+
 export function listAgents(root: string) {
-  const configured = selectAgents(read(root,configPath(root)) === null ? [] : (resolveConfig(root).agents ?? []) as string[]);
+  const configured = selectAgents(legacyConfig(root) === null ? [] : (resolveConfig(root).agents ?? []) as string[]);
   return {
     version,
     skills: [...skills],
@@ -33,11 +41,8 @@ export function agentSkills(root: string, action: "install" | "update", options:
     inputs.set(path, text);
     return text;
   }
-  let ids = options.agents;
-  if (ids === undefined) {
-    load(configPath(root));
-    ids = (resolveConfig(root).agents ?? []) as string[];
-  }
+  legacyConfig(root, load);
+  const ids = options.agents === undefined ? (resolveConfig(root).agents ?? []) as string[] : options.agents;
   const agents = selectAgents(ids, options.clientVersion);
   const requested = templates();
   const changes: { path: string; before: string | null; after: string }[] = [];
@@ -52,11 +57,6 @@ export function agentSkills(root: string, action: "install" | "update", options:
     if (raw === null && action === "update") throw Error("Сначала выполните planstage agent install --agents " + id);
     const installed = raw === null ? undefined : readManifest(raw, manifest, id);
     const hashes = installed?.hashes ?? {};
-    const expected = installed?.version === version || installed?.version === "0.15.0" ? skills
-      : installed && ["0.12.0", "0.12.1", "0.13.0", "0.13.1", "0.14.0"].includes(installed.version) ? reviewedSkills
-      : originalSkills;
-    if (installed && (Object.keys(hashes).length !== expected.length || expected.some((s) => !Object.hasOwn(hashes, s))))
-      throw Error("Проверьте список навыков в " + manifest);
     const next: Record<string, string> = {};
     folders.push(directory.split("/")[0]!, directory);
     for (const { name, text } of requested) {
@@ -75,14 +75,14 @@ export function agentSkills(root: string, action: "install" | "update", options:
     }
     change(manifest, raw, JSON.stringify({ format, version, id, hashes: next }, null, 2) + "\n");
   }
-  const dirs: string[] = missing(root, folders);
+  const { root: target, dirs, bindings, check } = bindDirectories(root, folders);
   const stamp: string = revision(
-    JSON.stringify([version, action, agents, options.clientVersion, [...inputs], dirs, changes])
+    JSON.stringify([version, action, agents, options.clientVersion, [...inputs], dirs, changes, bindings])
   );
   if (options.revision !== undefined && options.revision !== stamp)
     throw Error("Редакция изменилась, повторите --dry-run");
   const dryRun = options.dryRun === true;
-  if (!dryRun && !conflicts.length && (changes.length || dirs.length)) apply(root, dirs, changes, inputs);
+  if (!dryRun && !conflicts.length && (changes.length || dirs.length)) apply(target, dirs, changes, inputs, check);
   return {
     version,
     action,

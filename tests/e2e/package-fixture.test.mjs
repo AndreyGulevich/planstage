@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { copyPackage, preparePackage } from "../helpers/package-fixture.mjs";
@@ -94,4 +94,45 @@ test("SIGTERM stops the suite and cleans only its own directories", {timeout:300
   assert.deepEqual(await exit,[143,null]);
   assert.ok(!existsSync(owned));
   assert.ok(existsSync(marker));
+});
+
+test("build и тесты удаляют прежние модули и декларации до упаковки",async t=>{
+  const dir=temporary(t);
+  const npm=(...args)=>execFileSync("npm",args,{cwd:dir,encoding:"utf8"});
+  execFileSync("git",["init","-q"],{cwd:dir});
+  for (const path of ["scripts","tests/bench","tests/helpers","tsconfig.json","package.json"])
+    cpSync(join(root,path),join(dir,path),{recursive:true});
+  symlinkSync(join(root,"node_modules"),join(dir,"node_modules"),"dir");
+  mkdirSync(join(dir,"src/kernel"),{recursive:true});
+  const sample=join(dir,"src/kernel/removed.mjs");
+  writeFileSync(sample,"export const old = 1;");
+  writeFileSync(join(dir,"src/kernel/current.mjs"),"export const current = 1;");
+  writeFileSync(join(dir,"sample.test.mjs"),"import test from 'node:test';test('ok',()=>{});");
+  const files=()=>JSON.parse(npm("pack","--ignore-scripts","--dry-run","--json"))[0].files
+    .map(row=>row.path).filter(path=>path.startsWith("dist/kernel/"));
+  npm("run","build");
+  assert.ok(files().includes("dist/kernel/removed.mjs"));
+  rmSync(sample);
+  assert.equal(await runSuite({root:dir,files:["sample.test.mjs"],build:true,stdio:"ignore"}),0);
+  assert.deepEqual(files().sort(),["dist/kernel/current.d.mts","dist/kernel/current.mjs"]);
+  writeFileSync(join(dir,"dist/kernel/orphan.mjs"),"");
+  npm("run","build");
+  assert.deepEqual(files().sort(),["dist/kernel/current.d.mts","dist/kernel/current.mjs"]);
+});
+
+test("проба Desktop привязана к установленным байтам даже при совпадающем номере версии",t=>{
+  const dir=temporary(t);
+  const {manifest,sha256}=preparePackage(root,dir);
+  const pkg=join(dir,"node_modules/planstage");
+  const run=()=>spawnSync(process.execPath,["--import","./tests/bench/npm-counts.mjs","tests/bench/core-desktop.mjs",pkg],{cwd:root,encoding:"utf8",
+    env:{...process.env,PLANSTAGE_ARCHIVE:join(dir,manifest.filename)}});
+  const result=run();
+  assert.equal(result.status,0,result.stderr);
+  const {cases}=JSON.parse(result.stdout);
+  assert.ok(cases.length && cases.every(row=>row.packageDigest===sha256));
+  writeFileSync(join(pkg,"ui/core.js"),"// changed");
+  const changed=run();
+  assert.notEqual(changed.status,0);
+  assert.equal(changed.stdout,"");
+  assert.match(changed.stderr,/ui[/\\]core.js/);
 });

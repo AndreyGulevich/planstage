@@ -21,7 +21,7 @@ planstage core migrate inspect --json < /dev/null
 
 Если после `init --schema-version 4` есть только шаблон, опись вернёт `BLOCKED / NO_PLANS`. Переносить пока нечего. Обычный `create` и `init --schema-version 5` вернут `MIGRATION_REQUIRED`. Сохраните настройки и реестр. Для первой задачи в этом проекте используйте [`create --schema-version 4`](migration.md#empty-v4-project). Опробовать v5 можно в отдельном чистом проекте.
 
-При `UNKNOWN / MIGRATION_UNCERTAIN` проверьте также [совместимость манифеста установщика](migration.md#earlier-alpha-manifests). Например, переход с 0.16.0-alpha.2 на alpha.3 для прежних манифестов не поддерживается.
+При `UNKNOWN / UNSUPPORTED_MANIFEST_VERSION` проверьте [совместимость манифеста установщика](migration.md#earlier-alpha-manifests) с выбранной сборкой. Сохраните исходный клиент и согласованный снимок проекта.
 
 Только после `READY` в описи просмотрите изменения.
 

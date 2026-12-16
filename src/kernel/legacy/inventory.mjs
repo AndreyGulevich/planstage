@@ -14,7 +14,7 @@ import { operations } from "../../application/operations.mjs";
 import { managedBlock } from "../../application/update.js";
 import { instructions } from "../../application/init.js";
 import { settings } from "../project.mjs";
-import { readManifest, installation } from "../../application/installation.js";
+import { readManifest, installation, ManifestVersionError } from "../../application/installation.js";
 import { hash, classifyPlan, activeDraft } from "../../application/enroll.mjs";
 import { resolveDocument } from "../../application/document.js";
 import { receipt } from "../../application/complete.js";
@@ -153,7 +153,13 @@ export async function collect(options,preview) {
   const storage = roots(root,config);
   const manifestPath = directory+"/manifest.json";
   const raw = read(root,manifestPath);
-  const manifest = raw===null ? {hashes:{}} : readManifest(raw,manifestPath);
+  let manifest = {hashes:{}};
+  try {
+    if (raw!==null) manifest = readManifest(raw,manifestPath);
+  } catch (error) {
+    if (error instanceof ManifestVersionError) throw new Refusal(error.code,"UNKNOWN");
+    throw error;
+  }
   const files = filesOf(storage,directory,manifest);
   const inventory = {configuration:{version:config.version,hash:hash(config),workflow:config.workflow,
     composition:config.composition,planDelivery:config.planDelivery,coordination:config.coordination},

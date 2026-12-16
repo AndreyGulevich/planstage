@@ -28,7 +28,7 @@ export function profiles(files) {
   const match = names=>files.filter(file=>names.some(name=>file==="tests/e2e/"+name+".test.mjs"));
   const unit = match(["core-decision","bench-metrics"]);
   const core = files.filter(file=>file.startsWith("tests/e2e/core-"));
-  const pkg = match(["standalone","core-installed","installation","public-api","public-upgrade","package-fixture"]);
+  const pkg = match(["standalone","core-installed","installation","public-api","public-upgrade","package-fixture","release"]);
   const named = new Set([...core,...unit,...pkg]);
   return {unit,core,package:pkg,integration:files.filter(file=>!named.has(file)),browser:["tests/browser/core.test.mjs"]};
 }
