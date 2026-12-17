@@ -54,3 +54,58 @@ export function selectLink(ctx, input) {
     generation: ctx.plan.generation, revision: out.revision, policyDigest: out.policyDigest,
     operationId: input.operationId, supersedes: prior?.operationId } })
 }
+
+export function waitSubject(plan, item) {
+  const {project,store,id,generation,revision} = plan
+  return {key:{project,store,id,generation},revision,kind:item?.kind ?? 'plan',id:item?.id ?? id}
+}
+
+export const waitKey = ({project,store,id,generation}) => JSON.stringify([project,store,id,generation])
+
+export function bindWaitLink(link, plans) {
+  const unknown = message => ({status:'UNKNOWN',reasons:[{code:'WORKSPACE_BINDING',message}]})
+  const invalid = message => ({status:'BLOCKED',reasons:[{code:'WORKSPACE_LINK',message}]})
+  if (!text(link.source)) return unknown('Нет источника подтверждения')
+  for (const end of [link.from,link.to]) {
+    const key = end?.key
+    const plan = key && plans.get(waitKey(key))
+    if (!plan || ![key.project,key.store,key.id].every(text) || !Number.isSafeInteger(key.generation) ||
+        key.generation < 1 || !Number.isSafeInteger(end.revision) || end.revision < 1 || end.revision !== plan.revision)
+      return unknown('Нет актуального снимка для ' + end?.id)
+    if (!text(end.id)) return invalid('Нужен ID предмета')
+    if (end.kind === 'plan' && end.id === plan.id) continue
+    if (end.kind === 'specification') {
+      if (end !== link.to || link.condition !== 'published') return invalid('Нужна публикация спецификации')
+      if (!plan.requirements) return unknown('Нет привязок спецификаций')
+      if (!plan.requirements.some(row => row.area === end.id)) return invalid('Нет области ' + end.id)
+      continue
+    }
+    if (['contract','requirement'].includes(end.kind)) {
+      const list = end.kind === 'contract' ? plan.contracts : plan.requirements
+      if (!Array.isArray(list)) return unknown('Нет привязок предмета ' + end.id)
+      const rows = list.filter(row => row.id === end.id)
+      if (rows.length !== 1) return invalid('Нет однозначной привязки ' + end.id)
+      const {units} = rows[0]
+      if (!Array.isArray(units) || !units.length) return unknown('Нет состава результата ' + end.id)
+      if (units.some(id => !plan.units.some(item => item.id === id && !item.retired && item.kind !== 'group')))
+        return invalid('Нет работы для результата ' + end.id)
+      continue
+    }
+    if (!plan.units.some(item => item.id === end.id && item.kind === end.kind))
+      return invalid('Предмет отсутствует в редакции ' + end.id)
+  }
+  if (!['done','delivered','accepted','closed','published'].includes(link.condition) ||
+      link.condition === 'published' && !['specification','contract'].includes(link.to.kind) ||
+      link.condition === 'delivered' && ['contract','requirement'].includes(link.to.kind) ||
+      link.condition === 'closed' && link.to.kind !== 'plan')
+    return invalid('Недопустимое условие связи')
+  return {status:'READY',value:{...link,type:'blocks',from:link.to,to:link.from}}
+}
+
+// Состав берётся из привязанной редакции, а не из самой ссылки.
+export function waitUnits(plan,ref) {
+  if (!['contract','requirement'].includes(ref.kind)) return [ref]
+  const rows = ref.kind === 'contract' ? plan.contracts : plan.requirements
+  return rows.find(row => row.id === ref.id).units.map(id =>
+    waitSubject(plan,plan.units.find(item => item.id === id)))
+}

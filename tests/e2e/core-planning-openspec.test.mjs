@@ -1,9 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,mkdirSync,readFileSync,readdirSync,rmSync,existsSync} from 'node:fs';
+import {realpathSync,writeFileSync,mkdirSync,readFileSync,readdirSync,existsSync} from 'node:fs';
 import {join,dirname} from 'node:path';
-import {tmpdir} from 'node:os';
-import {spawnSync} from 'node:child_process';
+import {emptyProject} from '../helpers/packed.mjs';
+import {runOpenSpec} from '../../dist/application/core-openspec.mjs';
+import {sha256} from '../../dist/kernel/hash.mjs';
+import * as requirements from '../../dist/kernel/planning/requirements.mjs';
 import {createRequirements} from '../../dist/kernel/planning/index.mjs';
 
 const active='openspec/changes/update-timer/specs/session/spec.md';
@@ -12,11 +14,11 @@ const block='### Requirement: Session timeout\nThe system SHALL wait 30 seconds.
 const proposed=block.replace('30','60');
 const prefix='# Session Specification\n\n## Purpose\nKeep this user text about the session and its inactivity timer.\n\n## Requirements\n\n';
 const variants={valid:proposed,removed:proposed.split('\n\n#### Scenario: Expired')[0],renamed:proposed.replace('Expired session','Idle session')};
-const cli=process.env.PLANSTAGE_OPENSPEC_CLI;
+const validate=(root,id)=>runOpenSpec(root,['validate',id,'--type','change','--strict','--json'],id,root);
+const archiveCLI=(root,id)=>runOpenSpec(root,['archive',id,'--yes','--json'],id,root);
 
 function fixture(t,variant) {
-  const root=mkdtempSync(join(tmpdir(),'planstage-openspec-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const root=realpathSync(emptyProject().cwd);
   const write=(path,text)=>{
     mkdirSync(dirname(join(root,path)),{recursive:true});
     writeFileSync(join(root,path),text);
@@ -53,7 +55,7 @@ for(const variant of Object.keys(variants)) {
     assert.equal((await api.reconcile(input)).synchronized,false);
   });
 
-  if(cli) test('OpenSpec validate --strict and archive --yes — '+variant,async t=>{
+  test('OpenSpec validate --strict and archive --yes — '+variant,async t=>{
     const {api,input,root,write,read}=fixture(t,variant);
     if(variant==='valid') {
       const {digest}=await api.preview(input);
@@ -62,14 +64,14 @@ for(const variant of Object.keys(variants)) {
     const snapshot=()=>Object.fromEntries(readdirSync(join(root,'openspec'),{recursive:true,withFileTypes:true})
       .filter(f=>f.isFile()).map(f=>[join(f.parentPath,f.name),readFileSync(join(f.parentPath,f.name),'utf8')]));
     const before=snapshot();
-    for(const args of [['validate','update-timer','--strict'],['archive','update-timer','--yes']]) {
-      const result=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',
-        env:{...process.env,HOME:root,OPENSPEC_TELEMETRY:'0',OPENSPEC_NO_UPDATE_CHECK:'1',DO_NOT_TRACK:'1',CI:'1'}});
-      const details=result.stdout+result.stderr;
-      if(variant==='valid') assert.equal(result.status,0,details);
+    for(const action of [validate,archiveCLI]) {
+      const result=await action(root,'update-timer');
+      if(variant==='valid') assert.equal(result.status,'READY',JSON.stringify(result));
       else {
-        assert.equal(result.status,1,details);
-        assert.match(details,/Expired session/i);
+        if(action===validate) {
+          assert.equal(result.status,'BLOCKED');
+          assert.match(result.reasons[0].message,/Expired session/i);
+        } else assert.equal(result.reasons[0].code,'OPENSPEC_RECONCILE');
         assert.deepEqual(snapshot(),before);
       }
     }
@@ -150,28 +152,26 @@ test('OpenSpec active search follows both ends of a RENAMED pair',async t=>{
   assert.equal(read(spec),prefix+block+'\n');
 });
 
-for(const via of cli?['simulation','CLI']:['simulation']) {
+for(const via of ['simulation','CLI']) {
   test('OpenSpec RENAMED → restart → MOVED with unchanged ID via '+via,async t=>{
     const {connect,input,root,write,read}=renameFixture(t);
     const request=await exportChange(connect(),input);
     assert.equal((await connect().reconcile(input)).synchronized,false);
     const device=spec.replace('/session/','/device/');
     write(device,prefix);
-    function archive(id,refused=false) {
+    async function archive(id,refused=false) {
       const snapshot=()=>readdirSync(join(root,'openspec'),{recursive:true,withFileTypes:true})
         .filter(row=>row.isFile()).map(row=>[join(row.parentPath,row.name),readFileSync(join(row.parentPath,row.name))]);
-      for(const args of [['validate',id,'--strict'],['archive',id,'--yes']]) {
-        const before=snapshot();
-        const result=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',
-          env:{...process.env,HOME:root,OPENSPEC_TELEMETRY:'0',OPENSPEC_NO_UPDATE_CHECK:'1',DO_NOT_TRACK:'1',CI:'1'}});
-        if(result.status!==0) assert.deepEqual(snapshot(),before);
-        if(refused&&args[0]==='archive') {
-          assert.equal(result.status,1);
-          assert.match(result.stdout+result.stderr,/at least one requirement/);
-        } else assert.equal(result.status,0,result.stdout+result.stderr);
-      }
+      const before=snapshot();
+      const result=await validate(root,id);
+      assert.equal(result.status,'READY',JSON.stringify(result));
+      const archived=await archiveCLI(root,id);
+      if(refused) {
+        assert.equal(archived.reasons[0].code,'OPENSPEC_RECONCILE');
+        assert.deepEqual(snapshot(),before);
+      } else assert.equal(archived.status,'READY',JSON.stringify(archived));
     }
-    if(via==='CLI') archive('update-timer');
+    if(via==='CLI') await archive('update-timer');
     else write(spec,prefix+timer+'\n');
     const confirmed=await connect().reconcile(input);
     assert.equal(confirmed.synchronized,true,JSON.stringify(confirmed));
@@ -191,11 +191,11 @@ for(const via of cli?['simulation','CLI']:['simulation']) {
     if(via==='CLI') {
       write('openspec/changes/move-timer/proposal.md','# Change: Move timer\n\n## Why\nMove timer to the area responsible for the device timeout.\n\n## What Changes\n- Move timer\n\n## Impact\n- Session and device\n');
       write('openspec/changes/move-timer/tasks.md','## 1. Move\n- [x] 1.1 Move timer\n');
-      archive('move-timer',true);
+      await archive('move-timer',true);
       assert.equal((await connect().reconcile(move)).synchronized,false);
       const neighbor=timer.replaceAll(/timer/gi,'Retain');
       write(spec,read(spec)+'\n\n'+neighbor+'\n');
-      archive('move-timer');
+      await archive('move-timer');
       assert.ok(read(spec).includes(neighbor));
     } else {
       write(spec,prefix);
@@ -288,4 +288,192 @@ test('OpenSpec active rename rejects an occupied name until its original is abse
   assert.equal((await search()).reasons[0]?.code,'RULE_OCCUPIED');
   write(spec,prefix+timer+'\n');
   assert.equal((await search()).matches.find(row=>row.operation==='RENAMED').id,'R');
+});
+
+const area='identity/user-auth',other='device';
+const live=a=>'openspec/specs/'+a+'/spec.md';
+const change='openspec/changes/update-timer/';
+const file=a=>change+'specs/'+a+'/spec.md';
+const purpose=prefix.split('## Requirements')[0];
+const neighbor=block.replace('Session timeout','Neighbor');
+const modified='## MODIFIED Requirements\n\n'+proposed;
+const removed='## REMOVED Requirements\n\n### Requirement: Session timeout\n**Reason**: obsolete\n**Migration**: See device';
+const added=purpose+'## ADDED Requirements\n\n'+block;
+const proposal=areas=>'## Capabilities\n\n### Modified Capabilities\n'+areas.map(a=>'- `'+a+'`: change').join('\n');
+function comparison(areas=[area]) {
+  const contents=new Map([[live(area),prefix+block+'\n\n'+neighbor],[live(other),prefix+block],
+    [change+'proposal.md',proposal(areas)],[file(area),modified]]);
+  const row={id:'D',area,name:'Session timeout',rule:'timer',operation:'MODIFIED',units:['T'],checks:['C']};
+  const plan={id:'update-timer',preparation:{areas:areas.map(area=>({area}))},requirements:[row],checks:[{id:'C'}]};
+  const run=proof=>requirements.compareDeltas(plan,[...contents].map(([path,text])=>({path,sha256:sha256(text)})),contents,proof);
+  return {contents,plan,row,run};
+}
+function ready(result) {
+  assert.equal(result.status,'READY',JSON.stringify(result));
+  return result.value;
+}
+test('P19 P20 full area, sibling edits, conflict and strict CLI',async t=>{
+  const {contents,run}=comparison();
+  const {root,write}=fixture(t,'valid');
+  for(const [path,text] of contents) write(path,path===change+'proposal.md'?'# Change: Update timer\n\n## Why\nLong sessions expire.\n\n## What Changes\nRaise timeout.\n\n'+text:text);
+  ready(await validate(root,'update-timer'));
+  const [delta]=ready(run());
+  assert.equal(delta.area,"identity/user-auth");
+  assert.equal(delta.current,sha256(block));
+  contents.set('openspec/changes/other/specs/'+area+'/spec.md',modified.replace('60','70'));
+  contents.set(live(area),prefix+block+'\n\n'+neighbor.replace('30','45'));
+  assert.equal(ready(run({accepted:[delta]}))[0].overlaps[0].change,'other');
+  contents.set(live(area),prefix+block.replace('session ends','session continues'));
+  const conflict=run({accepted:[delta]});
+  assert.equal(conflict.status,'BLOCKED');
+  assert.equal(conflict.reasons[0].code,'RULE_CONFLICT');
+});
+test('P06 P15 bidirectional areas, skip and stray notes',()=>{
+  const {contents,plan,run}=comparison([area,other,'third']);
+  assert.deepEqual(run().reasons[0].missing,[other,'third']);
+  contents.delete(file(area));
+  contents.set(change+'proposal.md','No changes');
+  plan.requirements=[]; plan.preparation.areas=[]; plan.noDeltaReason='docs';
+  assert.equal(run().status,'BLOCKED');
+  contents.set(change+'.openspec.yaml','schema: spec-driven\nskip_specs: true');
+  assert.deepEqual(ready(run()),[]);
+  contents.set(change+'specs/notes.md','manual');
+  assert.match(run().reasons[0].message,/specs\/notes.md/);
+});
+test('P08 P22 missing scenarios and exact rename',()=>{
+  const {contents,plan,row,run}=comparison();
+  contents.set(file(area),modified.split('\n\n#### Scenario: Expired')[0].replace('Active session','Other'));
+  assert.deepEqual(run().reasons[0].scenarios,['Active session','Expired session']);
+  contents.set(file(area),'## RENAMED Requirements\n\n- FROM: `### Requirement: Session timeout`\n- TO: `### Requirement: Timer`');
+  Object.assign(row,{operation:'RENAMED',toName:'Timer'});
+  assert.equal(ready(run())[0].proposed,sha256(timer));
+  row.toName='Other'; assert.equal(run().status,'BLOCKED');
+  row.toName='Timer'; plan.preparation.areas=[]; assert.equal(run().status,'BLOCKED');
+});
+test('P24 P25 P26 confirmed move, new purpose and explicit retirement',()=>{
+  const {contents,plan,row,run}=comparison([area,other]);
+  row.operation='REMOVED';
+  contents.set(file(area),removed);
+  contents.delete(live(other));
+  contents.set(file(other),added);
+  plan.requirements.push({...row,id:'E',area:other,operation:'ADDED'});
+  const proof={moves:[{from:'D',to:'E'}]};
+  assert.equal(run().status,'BLOCKED');
+  assert.equal(ready(run(proof))[0].move,'E');
+  contents.set(file(other),added.replace(purpose,''));
+  assert.equal(run(proof).status,'BLOCKED');
+  contents.set(file(other),added);
+  contents.set(live(area),prefix+block);
+  assert.equal(run(proof).status,'BLOCKED');
+  contents.set(change+'.openspec.yaml','schema: spec-driven\nretire_capabilities: true');
+  assert.equal(run(proof).status,'BLOCKED');
+  const saved=change+'preserved.md';
+  contents.set(saved,prefix+block);
+  proof.retirements=[{path:live(area),sha256:sha256(prefix+block),consent:true,saved}];
+  ready(run(proof));
+  contents.set(saved,'lost'); assert.equal(run(proof).status,'BLOCKED');
+});
+test('P22 removal needs a bound absence check',()=>{
+  const {contents,row,run}=comparison();
+  contents.set(file(area),removed);
+  row.operation='REMOVED';
+  assert.equal(run().status,'BLOCKED');
+  row.absenceCheck='C';
+  ready(run());
+});
+
+test('P19 verified snapshot, full address search and strict CLI reject invalid SHALL',async t=>{
+  const {withVerifiedBinding}=await import('../../dist/application/core-root.mjs');
+  const {validateDeltas}=await import('../../dist/application/core-deltas.mjs');
+  const {contents,plan}=comparison();
+  const {root,write}=fixture(t,'valid');
+  for(const [path,text] of contents) write(path,path===change+'proposal.md'?'# Change: Update timer\n\n## Why\nLong sessions expire.\n\n## What Changes\nRaise timeout.\n\n'+text:text);
+  const check=()=>withVerifiedBinding({root},{id:plan.id,action:'status'},context=>validateDeltas(context,plan));
+  assert.equal(ready(await check())[0].area,area);
+  const found=ready(requirements.findSpecRules(contents,{name:'Session timeout'}));
+  assert.deepEqual(found.map(r=>r.area),[area,other]);
+  assert.equal(ready(requirements.findSpecRules(contents,{name:'Session timeout',area}))[0].block,block);
+  write(file(area),modified.replace('SHALL','may'));
+  const invalid=await check(); assert.equal(invalid.status,'BLOCKED',JSON.stringify(invalid));
+});
+
+test('missing input, ambiguous path, orphan bindings and same-area remove/add fail closed',()=>{
+  const {contents,plan,run}=comparison();
+  assert.equal(requirements.compareDeltas(plan,[{path:file(area),sha256:'bad'}],new Map()).status,'UNKNOWN');
+  contents.set(live('Identity/other'),prefix+neighbor);
+  assert.equal(run().status,'BLOCKED');
+  contents.delete(live('Identity/other'));
+  plan.requirements.push({...plan.requirements[0],id:'D2',name:'other'});
+  assert.equal(run().status,'BLOCKED');
+  plan.requirements.pop();
+  contents.set(file(area),removed+'\n\n'+added);
+  assert.equal(run().status,'BLOCKED');
+  contents.set(file(area),modified);
+  plan.requirements=[];
+  assert.equal(run().status,'BLOCKED');
+});
+
+test('P19 literal formatted names and several operations in one file',()=>{
+  const {contents,plan,run}=comparison();
+  const extra=block.replace('Session timeout','Use `session`');
+  contents.set(file(area),modified+'\n\n## ADDED Requirements\n\n'+extra);
+  plan.requirements.push({...plan.requirements[0],id:'E',name:'Use `session`',rule:'extra',operation:'ADDED'});
+  assert.equal(ready(run()).length,2);
+  contents.set(live(area),prefix+block+'\n\n'+extra);
+  assert.equal(run().status,'BLOCKED');
+});
+
+test('P06 verified skip including binary files and strict metadata',async t=>{
+  const {withVerifiedBinding}=await import('../../dist/application/core-root.mjs');
+  const {validateDeltas}=await import('../../dist/application/core-deltas.mjs');
+  const {root,write}=fixture(t,'valid');
+  const plan={id:'update-timer',requirements:[],noDeltaReason:'internal'};
+  write(change+'.openspec.yaml','schema: spec-driven\nskip_specs: true\n');
+  write(change+'proposal.md','# Change: Update timer\n\n## Why\nLong sessions expire.\n\n## What Changes\nRaise timeout.\n');
+  const check=()=>withVerifiedBinding({root},{id:plan.id,action:'status'},context=>validateDeltas(context,plan));
+  assert.deepEqual(ready(await check()),[]);
+  write(change+'specs/memo/file.bin',Buffer.from([255]));
+  assert.equal((await check()).status,'BLOCKED');
+});
+
+test('P22 P26 mixed REMOVED and RENAMED syntax cannot bypass binding',()=>{
+  const {contents,row,run}=comparison();
+  for(const marker of ['-','*','+','']) {
+    Object.assign(row,{operation:'REMOVED',absenceCheck:'C',toName:undefined});
+    contents.set(file(area),removed+'\n'+marker+' `### Requirement: Neighbor`');
+    if(marker) assert.equal(run().status,'BLOCKED',marker);
+    Object.assign(row,{operation:'RENAMED',toName:'Timer'});
+    contents.set(file(area),'## RENAMED Requirements\n\n- FROM: `### Requirement: Session timeout`\n- TO: `### Requirement: Timer`\n'+
+      marker+' FROM: ### Requirement: Neighbor\n'+marker+' TO: ### Requirement: Renamed');
+    assert.equal(run().status,'BLOCKED',marker);
+  }
+});
+
+test('P20 bad optional draft limits overview, bad required spec still blocks',async t=>{
+  const {withVerifiedBinding}=await import('../../dist/application/core-root.mjs');
+  const {validateDeltas}=await import('../../dist/application/core-deltas.mjs');
+  const {contents,plan,run}=comparison();
+  const {root,write}=fixture(t,'valid');
+  for(const [path,text] of contents) write(path,text);
+  const check=()=>withVerifiedBinding({root},{id:plan.id,action:'status'},context=>validateDeltas(context,plan));
+  contents.set('openspec/changes/other/specs/bad name/spec.md',modified);
+  assert.equal(ready(run())[0].partial,true);
+  write('openspec/changes/other/specs/other/spec.md',Buffer.from([255]));
+  write('openspec/changes/next/specs/'+area+'/spec.md',modified);
+  const [view]=ready(await check());
+  assert.equal(view.partial,true);
+  assert.equal(view.overlaps[0].change,'next');
+  write(file(area),Buffer.from([255]));
+  assert.notEqual((await check()).status,'READY');
+});
+
+test('P22 P26 mixed line endings cannot hide another removal',()=>{
+  const {contents,row,run}=comparison();
+  Object.assign(row,{operation:'REMOVED',absenceCheck:'C'});
+  for(const newline of ['\r','\n','\r\n']) {
+    contents.set(file(area),removed.replace('\n','\r\n')+newline+'- `### Requirement: Neighbor`');
+    const result=run();
+    assert.equal(result.status,'BLOCKED',JSON.stringify(newline));
+    assert.equal(result.reasons[0].code,'DELTA_AMBIGUOUS');
+  }
 });

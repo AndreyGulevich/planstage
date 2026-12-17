@@ -65,3 +65,27 @@ function exportSkill(directory,input,write) {
 
 export const preview=(root,input)=>exportSkill(root,input,false);
 export const apply=(root,input)=>exportSkill(root,input,true);
+
+// Сеанс удостоверяет клиент приложения. Часы и поколение принадлежат
+// источнику состояния, фоновый таймер между вызовами CLI не нужен.
+/**
+ * @param {import("./types.js").StateClient} state
+ * @param {import("./types.js").LeaseIdentity} identity
+ * @returns {import("./types.js").RegistryClient}
+ */
+export function createRegistryClient(state,identity) {
+  const registry=state.registry(identity);
+  return Object.freeze({...registry,
+    async maintain(command,activity) {
+      const current=await registry.read();
+      if(current.status!=="READY") return current;
+      const {entries,now}=current.value;
+      const held=entries.find(e=>e.leaseId===command.leaseId&&e.leaseGeneration===command.leaseGeneration&&
+        e.session===identity.session&&e.actor===identity.actor&&e.workspace===identity.workspace);
+      if(!held) return failure("LEASE_REQUIRED");
+      if(now<held.renewAt||!(activity?.working===true||activity?.checking===true))
+        return {status:"READY",value:held};
+      return registry.transition({...command,action:"renew"});
+    }
+  });
+}

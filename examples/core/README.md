@@ -22,7 +22,7 @@
 
 ## Быстрый запуск через CLI
 
-Нужны Git, Node.js от 22.12 и npm. В корне исходников один раз выполните `npm ci --ignore-scripts` и `npm run build`. Загрузите в текущую оболочку функции `planstage_preview` и `planstage_confirm` из [практикума](../../README.ru.md#проверьте-и-подтвердите-изменение). Начните с чистого каталога.
+Нужны Git, Node.js от 22.20.0 и npm. В корне исходников один раз выполните `npm ci --ignore-scripts` и `npm run build`. Загрузите в текущую оболочку функции `planstage_preview` и `planstage_confirm` из [практикума](../../README.ru.md#проверьте-и-подтвердите-изменение). Начните с чистого каталога.
 
 ```sh
 SOURCE="$PWD"

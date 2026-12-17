@@ -1,3 +1,6 @@
+import {bindTasks,executableUnits} from "../document.mjs";
+import {sha256} from "../hash.mjs";
+
 import {own,filled,same} from './common.mjs';
 
 export function templateFor(node,plan,policy) {
@@ -66,4 +69,72 @@ export function revisionImpact(before,after,impact,facts) {
     .map(({subject,id,type,decision})=>({subject,id,type,decision}));
   return {...impact,documents,dependencies:[...dependencies],checks,decisions,
     ...(before.goal!==after.goal&&{suggestion:{action:'follow-up',previous:before.id}})};
+}
+
+// Ранее указанные ID имеют приоритет над порядком новых пунктов.
+// Вставляем ID только в первую строку, не собирая Markdown из descriptions.
+export function proposeBindings(graph,tasks,files) {
+  const fail=message=>({status:"BLOCKED",reasons:[{code:"TASK_BINDING",message}]});
+  const format=tasks[0]?.taskFormat;
+  const layout=executableUnits(graph,format);
+  if(layout.status!=="READY") return layout;
+  const {units,executable,stages}=layout.value;
+  const available=new Set(executable),planned=[],lines=new Map();
+  for(const task of tasks) {
+    const words=task.description.split(/\s+/);
+    const candidates=format==="custom"?words:[words[format==="spec-driven"?1:0]];
+    const ids=candidates.filter(word=>units.has(word)||/^[A-Z]+-\d+$/.test(word));
+    if(ids.length>1 || ids.length && !available.delete(ids[0]))
+      return fail("Неоднозначный, лишний или повторный ID "+ids.join(", "));
+    planned.push({...task,unitId:ids[0]});
+  }
+  for(const task of planned) {
+    if(task.unitId) continue;
+    const {sourcePath,line}=task;
+    const id=[...available].find(id=>{
+      const path=format==="planstage"?"stages/"+(stages.get(id)??"root")+"/tasks.md":units.get(id).sourcePath;
+      return !path||path===sourcePath;
+    });
+    if(!id) return fail("Нет привязки для "+sourcePath+"#"+line);
+    available.delete(id);
+    task.unitId=id;
+    const bytes=files[sourcePath];
+    if(sha256(bytes)!==task.sha256) return fail("Изменился файл "+sourcePath);
+    if(!lines.has(sourcePath)) lines.set(sourcePath,bytes.toString("utf8").split("\n"));
+    const rows=lines.get(sourcePath);
+    const prefix=format==="spec-driven"?/^(\s*[-*+]\s+\[[ xX]\]\s+\d+\.\d+[^\S\r\n]+)/:
+      /^(\s*[-*+]\s+\[[ xX]\][^\S\r\n]+)/;
+    if(!prefix.test(rows[line-1])) return fail("Нельзя вставить ID в "+sourcePath+"#"+line);
+    rows[line-1]=rows[line-1].replace(prefix,"$1"+id+" ");
+    task.description=task.description.replace(format==="spec-driven"?/^(\d+\.\d+\s+)/:/^/,"$&"+id+" ");
+  }
+  const bound=bindTasks(planned,graph);
+  if(bound.status!=="READY") return bound;
+  const edits=Object.fromEntries([...lines].map(([path,rows])=>[path,Buffer.from(rows.join("\n"))]));
+  return {status:"READY",value:{tasks:bound.value,edits}};
+}
+
+import {fromMarkdown} from "mdast-util-from-markdown";
+import {parse} from "yaml";
+
+export function draftPreparation(contents) {
+  const rows={questions:[],decisions:[],areas:[]};
+  for(const [path,text] of contents) {
+    if(!path.endsWith(".md") || path.startsWith("specs/")) continue;
+    for(const node of fromMarkdown(text).children) {
+      if(node.type!=="code" || node.lang!=="yaml" || node.meta!=="planstage") continue;
+      const {preparation}=parse(node.value);
+      for(const key of Object.keys(rows)) rows[key].push(...(preparation[key]??[]));
+    }
+  }
+  return rows;
+}
+
+export function taskDestinations(binding,plan) {
+  const layout=executableUnits(plan,binding.taskFormat);
+  if(layout.status!=="READY") return layout;
+  const {executable,stages,units}=layout.value;
+  return {status:"READY",value:Object.fromEntries([...executable].map(id=>[id,
+    binding.taskFormat==="planstage"?"stages/"+(stages.get(id)??"root")+"/tasks.md":
+      units.get(id).sourcePath??binding.apply.tracks]))};
 }

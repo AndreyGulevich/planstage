@@ -311,3 +311,82 @@ function matchesPreview(receipt) {
     basis.approvals.every(r => r != null) && basis.exceptions.every(e => e != null) &&
     digest(basisSummary(basis)) === digest({ approvals: receipt.approvals, exceptions: receipt.exceptions })
 }
+
+// Адреса предметов различают одноимённые задачи, требования и проверки.
+// Следы старого графа нужны и после удаления связывавшего их решения.
+export function revisionBasis(plan) {
+  const {graph,materials,tasks,preparation,deltas,waits,effective}=plan
+  const values = new Map(), edges = []
+  const put = (address, value) => values.set(address, digest(value))
+  const link = (a,b) => edges.push([a,b])
+  const unit = id => graph.units.find(u => u.id === id)
+  const work = id => unit(id)?.kind + ':' + id
+  put('policy', [graph.settings,graph.type,graph.noDeltaReason,graph.preparation?.areas,plan.policy,plan.proof])
+  put('order', [graph.units.map(u=>u.id),tasks.map(t=>t.unitId)])
+  for (const row of graph.units) {
+    const id = work(row.id)
+    const task = tasks.find(t => t.unitId === row.id)
+    put(id,[row,task && [task.sourcePath,task.description]])
+    if (row.parent) {
+      link(id,work(row.parent))
+      link(work(row.parent),id)
+    }
+    for (const dep of row.dependsOn ?? []) link(work(dep.id ?? dep),id)
+  }
+  for (const row of effective.obligations.checks) {
+    const id = 'check:' + row.id
+    put(id,row)
+    if (row.unit) {
+      link(work(row.unit),id)
+      link(id,work(row.unit))
+    }
+  }
+  for (const row of graph.requirements ?? []) {
+    const id = 'requirement:' + row.id
+    const view = deltas?.find(d=>d.id===row.id)
+    put(id,[row,view?.base,view?.proposed,view?.move])
+    for (const scenario of view?.scenarios ?? []) {
+      const address = 'scenario:' + row.id + ':' + scenario.name
+      put(address,scenario)
+      link(id,address)
+      for (const check of row.checks ?? []) link(address,'check:' + check)
+    }
+    for (const u of row.units ?? []) link(id,work(u))
+    for (const c of row.checks ?? []) link(id,'check:' + c)
+  }
+  for (const row of graph.preparation?.questions ?? []) {
+    const id = 'question:' + row.id
+    put(id,[row,preparation?.experiments.find(e=>e.question===row.id)])
+    for (const u of row.units ?? []) link(id,work(u))
+    for (const c of row.checks ?? []) link(id,'check:' + c)
+    for (const node of row.before ?? []) link(id,'document:' + node)
+    link('file:' + row.section.split('#')[0],id)
+  }
+  for (const row of graph.preparation?.decisions ?? []) {
+    const id = 'decision:' + row.id
+    put(id,[row,preparation?.basis[row.id]])
+    for (const q of row.answers ?? []) link('question:' + q,id)
+    for (const ref of row.basis) {
+      const basis = ref.section ? 'file:' + ref.section.split('#')[0] : 'basis:' + digest(ref)
+      link(basis,id)
+    }
+    for (const ref of row.affects ?? []) link(id,revisionSubject(ref))
+  }
+  for (const {path,sha256} of materials ?? []) put('file:' + path,sha256)
+  for (const node of preparation?.nodes ?? []) {
+    const id = 'document:' + node.id
+    put(id,node.paths)
+    for (const path of node.paths) link('file:' + path,id)
+    for (const target of node.unlocks) link(id,'document:' + target)
+    for (const task of tasks) if (node.paths.includes(task.sourcePath)) link(work(task.unitId),id)
+  }
+  for (const {from,to} of waits?.edges ?? []) {
+    if (from.key.id !== plan.id || to.key.id !== plan.id) continue
+    link(revisionSubject(to),revisionSubject(from))
+  }
+  return {values,edges}
+}
+
+export function revisionSubject(ref) {
+  return !ref || ref.kind === 'plan' ? 'plan' : (ref.kind === 'delta' ? 'requirement' : ref.kind) + ':' + ref.id
+}

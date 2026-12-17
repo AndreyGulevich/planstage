@@ -1,3 +1,5 @@
+import {validDecisionLinks} from '../planning/preparation.mjs'
+import {revisionBasis,revisionSubject} from './basis.mjs'
 import { approvalTime, compareDecisionTimes, changeApproval, matchesChange, validApprovalFields, decisionPolicyDigest, acceptanceScope, sameScope, requestScope, current, scopeIds, outcome, own, publicApproval, publicEvidence, text } from './common.mjs'
 import { digest, failure, intentOf } from '../hash.mjs'
 import { resultRevision } from './result.mjs'
@@ -400,4 +402,159 @@ export function reviewChange(before, after, policy, facts) {
     selection, minimum: policy.review?.minimum })
   return { ...result, from: intentOf(before), to: intentOf(after), changed,
     ...(policy.review?.mode === 'manual' && { reason: selection?.reason }) }
+}
+
+
+function intentGroups(layers, actions, relevant, plan, basis) {
+  const groups = []
+  let applicable = false
+  const valid = subject => !subject || (subject.kind === 'plan' ?
+    ['plan',plan.id].includes(subject.id) : basis.values.has(revisionSubject(subject)))
+  for (const {source,review} of layers) {
+    const rows = [...(review.groups ?? [])]
+    for (const rule of review.rules ?? []) rows.push({rules:[rule]})
+    if (review.plan?.required) rows.push({rules:[{...review.plan,subject:{kind:'plan',id:plan.id}}]})
+    if (review.minimum?.some(s => !valid(s))) return failure('REVIEW_SUBJECT')
+    for (const row of rows) {
+      if (row.rules.some(rule => !valid(rule.subject) || rule.type && !types.includes(rule.type)))
+        return failure('REVIEW_SUBJECT')
+      const rules = row.rules.filter(rule => rule.required !== false && !byResult(rule.type) &&
+        (!rule.actions || rule.actions.some(a => actions.includes(a))))
+      if (!rules.length) continue
+      applicable = true
+      const minimum = row.minimum ?? 1
+      if (minimum > rules.length) return failure('REVIEW_POLICY')
+      // При затронутом предмете проверяем всю альтернативную группу.
+      if (relevant && !rules.some(rule => relevant.has(revisionSubject(rule.subject)))) continue
+      groups.push({source,minimum,rules})
+    }
+  }
+  if (layers.some(row=>row.review.required) && !applicable) return failure('REVIEW_POLICY')
+  return {status:'READY',value:groups}
+}
+
+function intentRule(rule, target, facts, now, planId) {
+  const people = new Map(), principals = new Map()
+  const authors = facts.authors
+  let unknown = !Array.isArray(facts.reviews) || facts.reviewsComplete !== true
+  const independent = rule.independent === true
+  if (independent && (!Array.isArray(authors) || !authors.length || !authors.every(text) || facts.authorsComplete !== true))
+    return {status:'UNKNOWN',code:'AUTHORS_UNKNOWN',votes:[]}
+  for (const vote of facts.reviews ?? []) {
+    if (vote.target !== target || !ruleSources(rule).includes(vote.source) ||
+        revisionSubject(vote.subject) !== revisionSubject(rule.subject) ||
+        vote.subject?.kind === 'plan' && ![planId,'plan'].includes(vote.subject.id) ||
+        !types.includes(vote.type) || byResult(vote.type) || rule.type && vote.type !== rule.type ||
+        vote.superseded || vote.revoked || vote.stale || vote.replaced || vote.authorized === false ||
+        vote.expiresAt && compareDecisionTimes(vote.expiresAt,now) <= 0) continue
+    if (vote.unavailable || !text(vote.id) || !text(vote.principal) || vote.authorized !== true ||
+        !text(vote.at) || !approvalTime(vote.at,now) ||
+        vote.expiresAt != null && !Number.isFinite(compareDecisionTimes(vote.expiresAt,now)) ||
+        vote.source === 'agent' && vote.reportVerified !== true) {
+      unknown = true
+      continue
+    }
+    if (independent && (authors.includes(vote.principal) || authors.includes(vote.id) || vote.independent === false)) continue
+    if (independent && vote.independent !== true) { unknown = true; continue }
+    if (vote.decision === 'rejected' || vote.remarks?.some(r=>r.required && !r.resolved))
+      return {status:'BLOCKED',code:'APPROVAL_REJECTED',votes:[]}
+    if (vote.decision === 'approved') {
+      const key = JSON.stringify([vote.source,vote.id])
+      if (principals.has(key) && principals.get(key)!==vote.principal)
+        return {status:'UNKNOWN',code:'APPROVER',votes:[]}
+      principals.set(key,vote.principal)
+      people.set(vote.principal,vote)
+    }
+  }
+  const votes = [...people.values()]
+  if (facts.reviewsComplete === true && votes.length >= (rule.quorum ?? 1)) return {status:'READY',votes}
+  return {status:unknown?'UNKNOWN':'BLOCKED',code:unknown?'APPROVAL_INCOMPLETE':'QUORUM_MISSING',votes}
+}
+
+// Доступно и при нехватке голосов для просмотра. Только admission READY
+// разрешает условный переход, согласование результата сюда не входит.
+export function revisionAdmission(scope,facts={},now,planId) {
+  const votes = [], reasons = []
+  for (const group of scope.groups) {
+    const rows = group.rules.map(rule=>intentRule(rule,scope.target,facts,now,planId))
+    const count = status => rows.filter(r=>r.status===status).length
+    votes.push(...rows.flatMap(row=>row.votes))
+    if (count('READY') >= group.minimum) continue
+    const status = count('READY') + count('UNKNOWN') >= group.minimum ? 'UNKNOWN' : 'BLOCKED'
+    const {code} = rows.find(row=>row.status===status)
+    reasons.push({status,code,message:code,source:group.source})
+  }
+  return {votes,reasons,status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':reasons.length?'UNKNOWN':'READY'}
+}
+
+/**
+ * @param {import('../types.js').RevisionPlan} current
+ * @param {import('../types.js').RevisionPlan} candidate
+ * @param {import('../types.js').Stamp} expected
+ * @returns {import('../types.js').CoreOperationResult<import('../types.js').ReviewScope>}
+ */
+export function reviewRevision(current,candidate,expected) {
+  if (!current.stamp || !expected || digest(current.stamp)!==digest(expected) || current.intent!==expected.intent ||
+      candidate.id!==expected.id || current.id!==expected.id) return failure('STALE_REVISION')
+  for (const plan of current.status==='draft'?[candidate]:[current,candidate]) {
+    const nodes = new Set(plan.preparation?.nodes?.map(row=>row.id))
+    if (!validDecisionLinks(plan.graph,plan.graph.preparation,nodes,plan.id)) return failure('DECISION_LINK')
+  }
+  const before = revisionBasis(current), after = revisionBasis(candidate)
+  const changed = [...new Set([...before.values.keys(),...after.values.keys()])]
+    .filter(id=>before.values.get(id)!==after.values.get(id))
+  const activation = candidate.action==='activate', draft = current.status==='draft'
+  const original = current.firstApproval ?? 'activate'
+  const actions = activation ? ['activate'] : [original,'revise']
+  const active = draft ? candidate : current
+  const review = active.graph.settings.review ?? {}
+  const layers = candidate.effective.obligations.review.filter(row=>row.source!=='plan')
+  const proposed = intentGroups(candidate.effective.obligations.review,actions,null,candidate,after)
+  if (proposed.status!=='READY' && (!draft || activation || proposed.reasons[0].code==='REVIEW_SUBJECT')) return proposed
+  if (active.graph.settings.review) layers.push({source:'plan',review})
+  const mode = review.mode ?? 'full'
+  const reasons = []
+  if (digest(current.links??[])!==digest(candidate.links??[])) reasons.push('WORKSPACE_LINKS')
+  if (activation) reasons.push('ACTIVATION')
+  if (draft) reasons.push('DRAFT')
+  if (mode==='full') reasons.push('FULL')
+  if (changed.includes('policy') || changed.includes('order')) reasons.push('COMMON_TERMS')
+  // Учитываем и старую границу влияния. Например, удаление affects
+  // или изменение основания решения без адресатов требует полного охвата.
+  const edges = [...before.edges,...after.edges]
+  const affected = new Set(changed)
+  for (const id of affected) for (const [from,to] of edges) if (id===from) affected.add(to)
+  const unknown = [current,candidate].some(plan=>plan.graph.preparation?.decisions?.some(row=>
+    affected.has('decision:'+row.id) && (!row.affects?.length || row.affects.some(ref=>ref.kind==='plan'))))
+  if (unknown || candidate.facts?.impactComplete===false || changed.some(s=>s.startsWith('file:')) ||
+      current.intent!==candidate.intent && !changed.length) reasons.push('IMPACT_UNKNOWN')
+  const mandatory = new Set((review.minimum ?? []).map(revisionSubject))
+  const selection = candidate.facts?.selection
+  const subjects = new Set([...mandatory,...changed])
+  if (!reasons.length && mode==='manual') {
+    if (selection?.authorized == null) return failure('SELECTION_REQUIRED','UNKNOWN')
+    if (!selection.authorized || !text(selection.reason) || !selection.subjects?.length ||
+        selection.subjects.some(s=>revisionSubject(s)!=='plan' && !before.values.has(revisionSubject(s)) &&
+          !after.values.has(revisionSubject(s)))) return failure('INVALID_SELECTION')
+    for (const ref of selection.subjects) subjects.add(revisionSubject(ref))
+    if (subjects.has('plan')) reasons.push('MANUAL_FULL')
+  }
+  if (mandatory.has('plan')) reasons.push('MINIMUM_FULL')
+  if (reasons.length) {
+    for (const id of [...before.values.keys(),...after.values.keys()]) subjects.add(id)
+  } else {
+    for (const id of subjects) for (const [from,to] of edges) if (id===from) subjects.add(to)
+    reasons.push(mode==='manual'?'MANUAL':'IMPACT')
+  }
+  subjects.add('plan')
+  const required = draft && !activation ? {status:'READY',value:[]} :
+    intentGroups(layers,actions,subjects,active,draft?after:before)
+  if (required.status!=='READY') return required
+  const groups = required.value
+  const target = digest({expected,action:candidate.action,intent:candidate.intent,policy:candidate.policy,
+    mapping:candidate.mapping,exclusions:candidate.exclusions,subjects:[...subjects],groups,selection,deltas:candidate.deltas?.map(
+      ({id,base,proposed,move})=>({id,base,proposed,move})),basis:candidate.preparation?.basis,
+    links:candidate.links,actor:candidate.actor})
+  const scope = {mode,changed,subjects:[...subjects],before:before.edges,after:after.edges,groups,reasons,target,selection}
+  return {status:'READY',value:{...scope,admission:revisionAdmission(scope,candidate.facts,candidate.now,candidate.id)}}
 }

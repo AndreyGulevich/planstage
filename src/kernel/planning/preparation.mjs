@@ -2,7 +2,7 @@ import {semanticPlan} from '../hash.mjs';
 import {templateFor} from './authoring.mjs';
 import {acceptanceScope,sameScope,descendants} from '../decision/common.mjs';
 import {deliveryTargets} from '../decision/delivery.mjs';
-import {cycles,decision,filled,hash,own,reason} from './common.mjs';
+import {cycles,decision,filled,hash,own,reason,same} from './common.mjs';
 
 const schemas={
   lightweight:{},
@@ -347,4 +347,204 @@ export function planningStatus({plan,policy={},facts={}}) {
   const nextNodes=next.map(id=>nodes.find(n=>n.id===id)??{id,role:id,ready:true,done:false,sections:docs.get(id),
     template:templateFor({id},plan,policy)});
   return decision([...errors,...pending],{structure:decision(errors),next,nextNodes,nodes,sync});
+}
+
+import {failure as refused} from "../hash.mjs";
+import {draftPreparation,taskDestinations} from "./authoring.mjs";
+import {anchoredText,materialContent} from "./sources.mjs";
+import {validId,bindTasks} from "../document.mjs";
+import {trackingArtifact} from "./tracking.mjs";
+import {matchesGlob} from "node:path";
+
+// Предметы имеют отдельные пространства ID. Совпадение строки с ID
+// другого вида или с именем файла не подтверждает связь.
+export function validDecisionLinks(plan,preparation,nodes,id) {
+  function valid(ref) {
+    if(!validId(ref?.id)) return false;
+    switch(ref.kind) {
+      case "plan": return ref.id===id || ref.id==="plan";
+      case "stage": case "task": case "group":
+        return plan.units?.some(u=>!u.retired && u.kind===ref.kind && u.id===ref.id);
+      case "check": return plan.checks?.some(c=>c.id===ref.id);
+      case "requirement": case "delta": return plan.requirements?.some(d=>d.id===ref.id);
+      case "decision": return preparation.decisions?.some(d=>d.id===ref.id);
+      case "question": return preparation.questions?.some(q=>q.id===ref.id);
+      case "document": return nodes.has(ref.id);
+      default: return false;
+    }
+  }
+  return (preparation?.decisions??[]).every(row=>row.affects===undefined ||
+    Array.isArray(row.affects) && row.affects.every(valid));
+}
+
+function decisionsFor(binding,plan,nodes,preparation,bound) {
+  const {contents,proofs={}}=binding.materials;
+  const {questions=[],decisions=[]}=preparation;
+  const byId=rows=>new Map(rows.map(row=>[row.id,row]));
+  const answers=byId(decisions),links=byId(questions);
+  if(![...questions,...decisions].every(q=>validId(q.id)) || answers.size!==decisions.length ||
+     links.size!==questions.length) return refused("PREPARATION_ID");
+  const replaced=new Set(decisions.map(a=>a.replaces).filter(Boolean));
+  if([...replaced].some(id=>!answers.has(id)) || cycles(new Map(decisions.map(a=>[a.id,a.replaces?[a.replaces]:[]]))).length)
+    return refused("DECISION_REPLACEMENT");
+  const missing=[],experiments=[],basis=Object.create(null),texts=new Map(),dependencies=new Map();
+  const ids=list=>Array.isArray(list)&&list.every(validId)&&new Set(list).size===list.length;
+  for(const q of questions) {
+    const text=anchoredText(contents,q.section);
+    if(!text || !filled(q.method) || !filled(q.criterion)) return refused("QUESTION_SECTION","BLOCKED",String(q.section));
+    texts.set(q.id,text);
+    if(q.before!==undefined) {
+      if(!ids(q.before) || !q.before.length || q.units!==undefined || q.checks!==undefined ||
+        q.before.some(id=>!nodes.has(id))) return refused("QUESTION_STEP");
+      const dependent=new Set(q.before);
+      for(const id of dependent) for(const next of nodes.get(id).unlocks) dependent.add(next);
+      dependencies.set(q.id,dependent);
+      if([...dependent].some(id=>matchesGlob(q.section.split("#")[0],nodes.get(id).output)))
+        return refused("QUESTION_CYCLE");
+      continue;
+    }
+    const units=q.units,checks=q.checks??[];
+    if(!ids(units)||!ids(checks)) return refused("QUESTION_EXPERIMENT");
+    if(!units.length && !contents.has("stages.yaml")) continue;
+    const work=units.map(id=>plan.units.find(u=>u.id===id&&!u.retired));
+    const controls=checks.map(id=>plan.checks?.find(c=>c.id===id));
+    if(!units.length || work.some(u=>!u || u.kind==="group") ||
+      controls.some(c=>!c || !units.includes(c.unit)) ||
+      !checks.length && (units.length!==1 || plan.checks?.some(c=>c.required!==false && units.includes(c.unit))))
+      return refused("QUESTION_EXPERIMENT");
+    if(controls.some(c=>c.scenarios!==undefined && (!ids(c.scenarios)||!c.scenarios.length))) return refused("QUESTION_CASES");
+    const cases=controls.flatMap(c=>(c.scenarios??[undefined]).map(scenario=>({scenario,check:c.id,unit:c.unit})));
+    if(!checks.length) cases.push({unit:units[0]});
+    if(!cases.length) return refused("QUESTION_CASES");
+    // В описании OpenSpec уже нет отметки. SHA-256 всего файла включил бы
+    // в редакцию опыта ещё и прогресс, а также несвязанные пункты.
+    const tasks=bound.status==="READY"?bound.value.filter(t=>units.includes(t.unitId))
+      .map(({unitId,sourcePath,description})=>({unitId,sourcePath,description})):null;
+    experiments.push({question:q.id,method:q.method,revision:hash({q,text,work,controls,tasks}),cases});
+  }
+  if(plan.type==="research" && !experiments.length && !questions.some(q=>q.units?.length===0))
+    return refused("RESEARCH_QUESTION");
+  if(!validDecisionLinks(plan,preparation,nodes,binding.id)) return refused("DECISION_LINK");
+  const answered=new Set(),active=new Set();
+  for(const a of decisions) {
+    if(!ids(a.answers??[]) || a.answers?.some(id=>!links.has(id)) || ![a.choice,a.reason].every(filled) ||
+      !Array.isArray(a.basis)||!a.basis.length) return refused("DECISION_LINK");
+    if(replaced.has(a.id)) continue;
+    const evidence=[];
+    for(const ref of a.basis) {
+      if(ref.section) {
+        const text=anchoredText(contents,ref.section);
+        if(!text) return refused("DECISION_SECTION");
+        evidence.push(text);
+      } else {
+        if(![ref.project,ref.plan,ref.kind,ref.id].every(validId) ||
+           ![ref.revision,ref.generation].every(n=>Number.isSafeInteger(n)&&n>0)) return refused("DECISION_BASIS");
+        const proof=proofs.sources?.find(item=>same(item.ref,ref)&&item.confirmed===true && /^[a-f0-9]{64}$/.test(item.sha256));
+        if(!proof) return refused("BASIS_UNAVAILABLE","UNKNOWN");
+        evidence.push(proof.sha256);
+      }
+    }
+    const inputs=(a.answers??[]).map(id=>[links.get(id),texts.get(id)]);
+    // Связь с будущей дельтой проверяется отдельно при составлении графа.
+    const {affects,...answer}=a;
+    basis[a.id]=hash({answer,inputs,evidence});
+    for(const id of a.answers??[]) {
+      const q=links.get(id);
+      if(active.has(id)) return refused("DECISION_CONFLICT");
+      active.add(id);
+      if(!q.before) continue;
+      const previous=own(proofs.decisions,a.id);
+      if([...dependencies.get(id)].some(step=>a.basis.some(ref=>ref.section && matchesGlob(ref.section.split("#")[0],nodes.get(step).output))))
+        return refused("DECISION_CYCLE");
+      // При уже существующем результате требуется сверка с принятым основанием.
+      if(previous!==undefined && previous!==basis[a.id] || !previous && q.before.some(step=>nodes.get(step).paths.length)) continue;
+      if(!contents.has("stages.yaml") && ![a.choice,a.reason].every(value=>texts.get(id).includes(value))) continue;
+      if(contents.has("stages.yaml") && q.before.includes("specs") &&
+        !affects?.some(ref=>ref.kind==="delta" && plan.requirements?.some(d=>d.id===ref.id))) continue;
+      answered.add(id);
+    }
+  }
+  for(const q of questions) if(q.before && !answered.has(q.id)) {
+    missing.push(q.id);
+    for(const id of q.before) nodes.get(id).waiting.push(q.id);
+  }
+  return {status:"READY",value:{missing,basis,experiments}};
+}
+
+// Наблюдения передаёт доверенный клиент, отдельно от авторского графа.
+export function experimentCoverage(view,observations) {
+  return view.experiments.flatMap(({question,method,revision,cases})=>cases.filter(c=>!observations.some(row=>
+    row.confirmed===true && row.question===question && row.revision===revision && row.check===c.check &&
+    row.scenario===c.scenario && (c.check || row.unit===c.unit && row.method===method) &&
+    [row.observation,row.basis,row.conclusion].every(filled))).map(c=>({...c,question,revision})));
+}
+
+// Чистое вычисление на проверенном снимке readPreparation.
+export function prepareMaterials(binding,plan) {
+  if(!binding.materials) return refused("MATERIALS_UNAVAILABLE","UNKNOWN");
+  const {contents,status,instructions,tracking,metadata}=binding.materials;
+  const tracked=trackingArtifact(binding);
+  if(tracked.status!=="READY") return tracked;
+  const tasks=tracked.value.id;
+  const destinations=taskDestinations(binding,{units:plan.units??[]});
+  if(destinations.status!=="READY") return destinations;
+  const nodes=new Map();
+  for(const {id,requires,outputPath:output} of status.artifacts) {
+    const info=instructions.get(id);
+    nodes.set(id,{id,requires,output,paths:info.paths,template:info.template,instruction:info.instruction,
+      waiting:[],unlocks:[],done:false});
+  }
+  const graphs=[...nodes.values()].filter(n=>n.output==="stages.yaml");
+  if(graphs.length>1 || !graphs.length && nodes.has("stages.yaml")) return refused("MATERIAL_GRAPH");
+  const [graph]=graphs;
+  if(!graph) nodes.set("stages.yaml",{id:"stages.yaml",requires:[tasks],output:"stages.yaml",
+    paths:contents.has("stages.yaml")?["stages.yaml"]:[],waiting:[],unlocks:[],done:false});
+  for(const node of nodes.values()) for(const dep of node.requires) nodes.get(dep).unlocks.push(node.id);
+  if(cycles(new Map([...nodes].map(([id,node])=>[id,node.requires]))).length) return refused("MATERIAL_CYCLE");
+  const bound=tracking.status==="READY" && tracking.value.tasks.length && plan.units?.length
+    ?bindTasks(tracking.value.tasks,plan):{status:"BLOCKED"};
+  let preparation,decisions;
+  try {
+    const draft=draftPreparation(contents);
+    preparation=contents.has("stages.yaml")?{questions:[],decisions:[],areas:[],...plan.preparation}:{...draft,...plan.preparation};
+    for(const key of ["questions","decisions","areas"]) {
+      for(const row of draft[key]) {
+        const match=preparation[key].some(r=>Object.keys(row).every(k=>{
+          if(key==="questions" && k==="units" && Array.isArray(row.units) && !row.units.length)
+            return Array.isArray(r.units);
+          return same(r[k],row[k]);
+        }));
+        if(!match) return refused("DRAFT_LINKS");
+      }
+    }
+    decisions=decisionsFor(binding,plan,nodes,preparation,bound);
+  } catch {return refused("PREPARATION_INVALID");}
+  if(decisions.status!=="READY") return decisions;
+  if(metadata.skip_specs===true) {
+    const path=[...contents.keys()].find(p=>p.startsWith("specs/"));
+    if(path || !filled(plan.noDeltaReason)) return refused("SKIP_SPECS","BLOCKED",path??"noDeltaReason");
+  }
+  const visited=new Set();
+  function evaluate(node) {
+    if(visited.has(node.id)) return node.done;
+    visited.add(node.id);
+    for(const id of node.requires) if(!evaluate(nodes.get(id))) node.waiting.push(id);
+    const state=status.artifacts.find(a=>a.id===node.id)?.status;
+    const skip=state==="skipped" && metadata.skip_specs===true && node.id==="specs";
+    let present=node.paths.length>0 && node.paths.every(path=>materialContent(contents.get(path),node.template));
+    if(node.output.startsWith("specs/") && !skip)
+      for(const {area} of preparation.areas) if(!node.paths.includes("specs/"+area+"/spec.md")) present=false;
+    if(node.id===tasks) {
+      present=present && tracking.status==="READY" && tracking.value.tasks.length>0;
+      if(present && contents.has("stages.yaml")) present=bound.status==="READY";
+    }
+    if(node.output==="stages.yaml") present=present && !!plan.units?.some(u=>u.kind==="stage");
+    node.done=!node.waiting.length && (skip || present && (!state || state==="done"));
+    return node.done;
+  }
+  const rows=[...nodes.values()];
+  for(const row of rows) evaluate(row);
+  const available=rows.filter(n=>!n.done&&!n.waiting.length).map(n=>n.id);
+  return {status:"READY",value:{...decisions.value,nodes:rows,available,destinations:destinations.value,
+    complete:rows.every(n=>n.done)&&!decisions.value.missing.length}};
 }

@@ -174,3 +174,5 @@ export async function workspaceTool({root,project,options,actor,mode,input,autho
   const updates=createWorkspaceUpdates({root,project,bindings,clients,authorize:recheck,policyDigest:expected});
   return updates[mode]({actor,operationId:input.operationId??randomUUID(),projects:participants,steps:input.steps,digest:input.digest});
 }
+
+export {prepareRevision,applyRevision} from "../../application/core-revise.mjs";

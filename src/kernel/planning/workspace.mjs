@@ -4,6 +4,7 @@ import {resolveAcceptanceSubject,withAncestors} from '../decision/obligations.mj
 import {realpathSync} from 'node:fs';
 import {stat,safe} from '../../config/roots.mjs';
 import {cycles,decision,filled,hash,own,reason,same} from './common.mjs';
+import {bindWaitLink,waitKey} from '../decision/links.mjs';
 
 const restrictedInputs=Symbol('restrictedInputs');
 const key=ref=>JSON.stringify([ref.project,ref.plan,ref.kind,ref.id]);
@@ -477,4 +478,25 @@ export async function attachWorkspace(ctx,options,request=ctx) {
     }
     ctx.workspace.incoming=incoming;
   }
+}
+
+// Клиент передаёт актуальные снимки связанной части пространства. Обратное
+// представление существует только для чтения и не дублирует ожидание.
+export function workspaceWaits(plan,links) {
+  const plans=new Map(),edges=[],blocks=[];
+  for(const snapshot of [plan,...(plan.workspacePlans??[])]) {
+    const id=waitKey(snapshot);
+    if(plans.has(id)) return {status:'BLOCKED',reasons:[{code:'WORKSPACE_DUPLICATE',message:'Два снимка '+snapshot.id}]};
+    plans.set(id,snapshot);
+  }
+  for(const link of links) {
+    if(['related-to','basis'].includes(link?.type)) continue;
+    if(link?.type!=='depends-on')
+      return {status:'BLOCKED',reasons:[{code:'WORKSPACE_LINK',message:'Неизвестный тип или обратная запись'}]};
+    const result=bindWaitLink(link,plans);
+    if(result.status!=='READY') return result;
+    edges.push(link);
+    blocks.push(result.value);
+  }
+  return {status:'READY',value:{plans,edges,blocks}};
 }

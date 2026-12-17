@@ -48,3 +48,28 @@ export function reserveOperation(area,{project,operationId,kind,fingerprint},own
     return digest(lookupOperation(area,row))===digest(row);
   } finally {unlinkSync(tmp);}
 }
+
+// Ключ регистрации переживает смену поколения. Остальные операции
+// принадлежат конкретному поколению и журналу плана либо реестра.
+export function operationKey({project,store,id,generation},operationId,domain) {
+  return digest([project,store,id,domain==="registration"?null:generation,operationId,domain]);
+}
+
+function normalized(path) {
+  return path.normalize("NFC").toLowerCase();
+}
+function overlaps(left,right) {
+  const a=normalized(left),b=normalized(right);
+  return a===b || a.startsWith(b+"/") || b.startsWith(a+"/");
+}
+
+// Неизвестная область не доказывает независимость. Общая запись одного
+// плана остаётся защищённой даже при разных путях его задач.
+export function pendingConflict(state,key,paths) {
+  for(const journal of [state.plan,state.lease]) for(const entry of Object.values(journal)) {
+    if(entry.phase==="done") continue;
+    if(entry.stamp.id===key.id || !paths?.length || !entry.paths?.length ||
+      paths.some(a=>entry.paths.some(b=>overlaps(a,b)))) return true;
+  }
+  return false;
+}

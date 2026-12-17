@@ -266,7 +266,7 @@ export const receiptPath=(plan,generation=plan.generation)=>".planstage/receipts
 
 // Проверяем имена в рабочей копии. Общий каталог Git может быть на другом томе.
 // lstat не переходит по ссылкам, а для чтения не нужен пробный файл.
-function caseSensitiveRoot(root) {
+export function caseSensitiveRoot(root) {
   for(const name of [".planstage","docs",".git"]) {
     const entry=stat(join(root,name));
     if(!entry) continue;
@@ -582,4 +582,106 @@ export async function context(root,options,input,actor,config,recoveryPlan,readS
   }
   return {...ok,...entry,automaticAcceptedAt,extensionGraph:trust?.graph,activeModules:trust?.active,providerData:supplied?.data,config,source,statePath,state,stateRaw,registryPath,registryRaw,checks,checkView,planning,
     planningFacts,requirements,syncIssues,syncViews,admission};
+}
+
+// Форматы OpenSpec. Авторитетная привязка и хеши приходят из подтверждённого снимка.
+import {realpathSync} from "node:fs";
+import {sha256} from "./hash.mjs";
+import {validateProjectConfig,validateStageGraph,registerDeclarations} from "./settings.mjs";
+
+function strictYaml(raw,path) {
+  const doc=parseDocument(raw,{stringKeys:true,uniqueKeys:true});
+  if(doc.errors.length||doc.warnings.length) throw Error(path+" "+(doc.errors[0]??doc.warnings[0]).message);
+  return doc.toJS({maxAliasCount:0});
+}
+function configError(path,error){
+  return failure(error.code??"CONFIG_INVALID",["EACCES","EIO","EPERM"].includes(error.code)?"UNKNOWN":"BLOCKED",
+    path+" — "+error.message);
+}
+
+export function parseProjectConfig(root,raw,inputs=new Map()){
+  const project=strictYaml(raw,configPath);
+  validateProjectConfig(project);
+  if(!project.declarations) return project;
+  const checks=new Map(),edges=new Map();
+  for(const [kind,paths] of Object.entries(project.declarations)) for(const file of paths){
+    const path=".planstage/"+file;
+    if(!file.startsWith(kind+"/")||!/[.]ya?ml$/.test(file)) throw Error(path);
+    const bytes=read(root,path);
+    if(bytes===null) throw Error(path);
+    inputs.set(path,bytes);
+    const row=strictYaml(bytes,path);
+    if(row?.version!==1||!validId(row.id)||edges.has(row.id)) throw Error(path);
+    const {id,version,...fields}=row;
+    if(kind==="checks"){
+      edges.set(id,[]);
+      for(const file of fields.files??[]) safe(root,file);
+      checks.set(id,{id,...fields});
+    }else{
+      if(Object.keys(fields).length!==1||!ids(fields.checks)||!fields.checks.length) throw Error(path);
+      edges.set(id,fields.checks);
+    }
+  }
+  if(cycles(edges).length) throw Object.assign(Error("declarations.rules"),{code:"DECLARATION_CYCLE"});
+  for(const refs of edges.values()) for(const id of refs){
+    if(!checks.has(id)) throw Object.assign(Error(id),{code:"DECLARATION_DEPENDENCY"});
+    checks.get(id).required=true;
+  }
+  registerDeclarations(project,[...checks.values()]);
+  return project;
+}
+
+export function readProjectConfig(root,expected,binding={root,store:root}){
+  try{
+    if(!expected?.projectHash||!expected.project||!expected.store) return failure("PROJECT_UNCONFIRMED","UNKNOWN",configPath);
+    if(root!==realpathSync(root)||binding.root!==root||expected.root!==root||binding.store!==expected.store||
+      binding.storeId!==expected.storeId||realpathSync(binding.store)!==binding.store)
+      return failure("PROJECT_BINDING","BLOCKED",configPath);
+    const raw=read(root,configPath);
+    if(raw===null) return failure("PROJECT_MISSING","UNKNOWN",configPath);
+    if(sha256(raw)!==expected.projectHash) return failure("PROJECT_CHANGED","BLOCKED",configPath);
+    const inputs=new Map();
+    const value=parseProjectConfig(root,raw,inputs);
+    if(value.project!==expected.project) return failure("PROJECT_BINDING","BLOCKED",configPath);
+    for(const [path,bytes] of inputs){
+      if(!expected.files?.[path]) return failure("DECLARATION_UNCONFIRMED","UNKNOWN",path);
+      if(sha256(bytes)!==expected.files[path]) return failure("DECLARATION_CHANGED","BLOCKED",path);
+    }
+    if(value.trustedPolicy&&value.trustedPolicy!==expected.trustedPolicy)
+      return failure("TRUSTED_POLICY_REQUIRED","UNKNOWN",configPath);
+    for(const id of value.extensions?.required??[]) if(!Array.isArray(expected.extensions)||!expected.extensions.includes(id))
+      return failure("EXTENSION_REQUIRED","UNKNOWN",id);
+    return {status:"READY",value};
+  }catch(error){ return configError(configPath,error); }
+}
+
+export function readStageGraph(binding,expected){
+  const path="openspec/changes/"+binding.id+"/stages.yaml";
+  try{
+    if(!expected?.graphHash||!expected.project||!expected.fingerprint) return failure("GRAPH_UNCONFIRMED","UNKNOWN",path);
+    if(!validId(binding.id)||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(binding.id)||["root","store","storeId","id","fingerprint"].some(k=>binding[k]!==expected[k])||
+      realpathSync(binding.store)!==binding.store||binding.changeDir!==join(binding.store,"openspec/changes",binding.id))
+      return failure("GRAPH_BINDING","BLOCKED",path);
+    const project=readProjectConfig(binding.root,expected,binding);
+    if(project.status!=="READY") return project;
+    const raw=read(binding.store,path);
+    if(raw===null) return failure("GRAPH_MISSING","UNKNOWN",path);
+    if(sha256(raw)!==expected.graphHash) return failure("GRAPH_CHANGED","BLOCKED",path);
+    const value=strictYaml(raw,path);
+    validateStageGraph(value);
+    return {status:"READY",value};
+  }catch(error){ return configError(path,error); }
+}
+
+// Единый отпечаток обязательных условий для доверенного StateClient и
+// проверки локальных входов. Общие ID не зависят от пути рабочей копии.
+/**
+ * @param {import("./types.js").CoreOptions} options
+ * @param {import("./types.js").ProjectConfig} project
+ */
+export function policyProof(options,project) {
+  const {defaults,language,...policy}=project;
+  return digest({policy,store:options.openSpec?.store?.id??"main",
+    definitions:options.projectBinding.files,client:options.projectBinding.trustedPolicy,
+    constraints:options.policy?.constraints});
 }

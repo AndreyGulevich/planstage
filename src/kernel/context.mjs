@@ -75,3 +75,58 @@ export function agentContext(ctx,input,unit,admission) {
   if(requirements.length!==plan.requirements.length) omitted.push("unrelatedRequirements");
   return {...details,omitted};
 }
+
+import {readdir,readFile} from "node:fs/promises";
+import {safe,stat} from "../config/roots.mjs";
+import {verifiedStore} from "../application/core-root.mjs";
+import {sha256} from "./hash.mjs";
+import {headings} from "./planning/specifications.mjs";
+
+/** @returns {Promise<import("./types.js").SearchResult>} */
+export async function exploreChanges(options,query="") {
+  const items=[],unavailable=[];
+  let store;
+  try {
+    ({store}=await verifiedStore(options));
+    const config=["yaml","yml"].map(ext=>safe(store,"openspec/config."+ext)).find(f=>stat(f));
+    if(config) {
+      const {parse}=await import("yaml");
+      if(parse(await readFile(config,"utf8"))?.store!==undefined) throw Error();
+    }
+  } catch { return {items,partial:true,unavailable:["openspec"]}; }
+  const needle=query.toLowerCase();
+  async function visit(path,kind,base) {
+    try {
+      const file=safe(store,path);
+      const info=stat(file);
+      if(!info && path===base) return;
+      if(info?.isDirectory()) {
+        for(const name of (await readdir(file)).sort()) {
+          if(path==="openspec/changes" && name==="archive") continue;
+          await visit(path+"/"+name,kind,base);
+        }
+        return;
+      }
+      if(!info?.isFile()) throw Error();
+      const parts=path.slice(base.length+1).split("/");
+      const change=kind==="rule"?undefined:parts.shift();
+      if(kind==="rule" && parts.at(-1)!=="spec.md" || !path.endsWith(".md")) return;
+      const area=kind==="rule"?parts.slice(0,-1).join("/"):
+        parts[0]==="specs"?parts.slice(1,-1).join("/"):undefined;
+      if(options.area!==undefined && area!==options.area) return;
+      const bytes=await readFile(file);
+      const text=new TextDecoder("utf8",{fatal:true}).decode(bytes);
+      const revision=sha256(bytes);
+      const sections=headings(text);
+      if(!sections.length) sections.push({title:parts.at(-1),from:0});
+      for(const [i,h] of sections.entries()) {
+        const part=text.slice(h.from,sections[i+1]?.from);
+        if(!part.toLowerCase().includes(needle) && !path.toLowerCase().includes(needle)) continue;
+        items.push({kind,path,change,area,title:h.title,revision,...(options.area?{text:text.slice(h.from,h.end)}:{})});
+      }
+    } catch { unavailable.push(path); }
+  }
+  for(const [kind,path] of [["rule","openspec/specs"],["change","openspec/changes"],["history","openspec/changes/archive"]])
+    await visit(path,kind,path);
+  return {items,partial:!!unavailable.length,unavailable};
+}

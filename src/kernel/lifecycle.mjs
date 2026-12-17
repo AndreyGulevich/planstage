@@ -1,9 +1,10 @@
 import {digest,intentOf,failure,semanticPlan} from "./hash.mjs";
 import {validatePlan,validId,planPaths} from "./document.mjs";
-import {outcome,requiredWork} from "./decision/common.mjs";
+import {outcome,requiredWork,scopeIds} from "./decision/common.mjs";
 import {evidenceStatus} from "./decision/clients.mjs";
-import {coverage} from "./decision/delivery.mjs";
-import {checkWaits,hasExecutionWaits} from "./decision/waits.mjs";
+import {coverage,deliveryParts} from "./decision/delivery.mjs";
+import {measureSize} from "./settings.mjs";
+import {checkWaits,hasExecutionWaits,buildWaits,compareSplitWaits} from "./decision/waits.mjs";
 
 export const actions=Object.freeze(["propose","create","activate","revise","layout","begin","finish","block","resume",
   "claim","release","assign","review","verify","deliver","link","accept","complete","archive","restore","cancel","reopen","retire",
@@ -286,4 +287,163 @@ export function archiveSelection(plans,{action,when="manual",ageDays},now) {
     row.status=row.reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":row.reasons.length?"UNKNOWN":"READY";
   }
   return result;
+}
+// Ожидаемые случаи из OpenSpec. Проверки фактических наблюдений пользуются
+// теми же парами, но при согласовании никаких фактов выполнения ещё нет.
+export function expectedScenarios(graph,deltas,checks) {
+  const cases=[],bindings=new Map();
+  for(const delta of deltas) {
+    const row=graph.requirements?.find(r=>r.id===delta.id);
+    if(!row?.units?.length || !row.checks?.length ||
+      !row.units.every(id=>graph.units.some(u=>u.id===id && u.kind!=="group")) ||
+      !row.checks.every(id=>graph.checks?.some(c=>c.id===id)))
+      return failure("DELTA_COVERAGE","BLOCKED",delta.id);
+    for(const id of row.checks) {
+      if(!bindings.has(id)) bindings.set(id,[]);
+      bindings.get(id).push(delta);
+    }
+    const absence=delta.operation==="REMOVED" && !delta.move;
+    for(const {name} of absence?delta.baseScenarios:delta.scenarios)
+      cases.push({delta:row.id,scenario:name,checks:[],...(absence && {absence:true})});
+  }
+  for(const check of checks) {
+    const bound=bindings.get(check.id)??[];
+    const applicable=cases.filter(pair=>{
+      if(!bound.some(d=>d.id===pair.delta)) return false;
+      const row=graph.requirements.find(d=>d.id===pair.delta);
+      return !pair.absence || row.absenceCheck===check.id;
+    });
+    const covered=new Set();
+    if(!check.scenarios?.length) {
+      for(const row of applicable) if(graph.requirements.find(d=>d.id===row.delta).checks.length===1)
+        covered.add(row);
+    }
+    for(const ref of check.scenarios??[]) {
+      if(!bound.length && typeof ref==="string") continue;
+      const matches=applicable.filter(row=>typeof ref==="string"?row.scenario===ref:
+        row.delta===ref.delta && row.scenario===ref.scenario);
+      if(matches.length!==1) return failure("SCENARIO_REFERENCE","BLOCKED",check.id+" "+JSON.stringify(ref));
+      covered.add(matches[0]);
+    }
+    for(const pair of covered) {
+      const row=graph.requirements.find(d=>d.id===pair.delta);
+      if(check.unit && !row.units.some(id=>scopeIds(graph,id).has(check.unit)))
+        return failure("CHECK_UNREACHABLE","BLOCKED",check.id);
+      if(check.required) pair.checks.push(check.id);
+    }
+  }
+  const missing=cases.filter(row=>!row.checks.length);
+  if(missing.length) return failure("SCENARIO_COVERAGE","BLOCKED",JSON.stringify(missing));
+  return {status:"READY",value:cases};
+}
+
+export function revisionReadiness(candidate) {
+  const {graph,stamp,effective,facts,links,deltas}=candidate;
+  const plan={...graph,...stamp,workspacePlans:facts.workspacePlans,contracts:facts.contracts};
+  if(!graph.units.some(u=>u.kind==="stage") || !candidate.tasks.length) return failure("STAGE_REQUIRED");
+  if(requiredWork(graph).emptyGroups.length) return failure("GROUP_EMPTY");
+  const warnings=[];
+  for(const u of graph.units) {
+    if(u.kind==="task" && graph.units.some(child=>child.parent===u.id)) return failure("TASK_PARENT");
+    const size=facts.sizes?.[u.id];
+    const result=measureSize(effective,u.kind,size?.actual,size?.allowed);
+    if(result.status!=="READY") return result;
+    for(const code of result.value.warnings) warnings.push({code,unit:u.id});
+  }
+  const routes=buildWaits(plan,links);
+  if(routes.status!=="READY") return routes;
+  const incoming=routes.value.edges.filter(edge=>edge.condition==="delivered" &&
+    ["project","store","generation","id"].every(key=>edge.to.key[key]===stamp[key])).map(edge=>edge.to.id);
+  const parts=deliveryParts(plan,"plan",incoming);
+  if(parts.status!=="READY") return parts;
+  const expected=expectedScenarios(graph,deltas,effective.obligations.checks);
+  if(expected.status!=="READY") return expected;
+  return {status:"READY",value:{waits:routes.value,parts:parts.value,warnings,coverage:expected.value}};
+}
+
+function resultRules(plan,id) {
+  const {review={}}=plan.graph.settings;
+  return [...review.rules??[],...(review.groups??[]).flatMap(g=>g.rules)].filter(r=>
+    r.required!==false && (!r.subject || r.subject.kind==="plan" || r.subject.id===id) &&
+    (r.type==="code" || r.actions?.some(a=>["accept","complete"].includes(a))));
+}
+
+// Исключение не создаёт преемника и не является фиктивным завершением.
+// Проверяем и прежних потребителей, даже если новое предложение уже
+// удалило все их ссылки на этот пункт.
+function excludedDependency(plan,id,excluded) {
+  const {graph,stamp}=plan;
+  return graph.units.some(u=>!Object.hasOwn(excluded,u.id) &&
+      (u.parent===id || u.dependsOn?.some(d=>(d.id??d)===id))) ||
+    graph.requirements?.some(d=>d.units?.includes(id)) ||
+    graph.preparation?.questions?.some(q=>q.units?.includes(id)) ||
+    plan.effective.obligations.checks.some(c=>c.required && c.unit===id) ||
+    plan.links?.some(link=>link.type==="depends-on" && link.to.id===id &&
+      ["id","generation","project","store"].every(k=>stamp[k]===link.to.key[k]));
+}
+
+export function revisionHistory(current,candidate,scope) {
+  const {mapping,graph}=candidate;
+  const old=new Set(current.tasks.map(t=>t.unitId)),next=new Set(candidate.tasks.map(t=>t.unitId));
+  const sources=new Map(),history=[],exclusions=[];
+  const excluded=candidate.exclusions??{};
+  for(const [id,reason] of Object.entries(excluded)) {
+    const unit=current.graph.units.find(u=>u.id===id);
+    if(current.status!=="active" || !old.has(id) || unit?.required!==false || graph.units.some(u=>u.id===id) ||
+      Object.hasOwn(mapping,id) || typeof reason!=="string" || !reason.trim())
+      return failure("EXCLUSION_INVALID","BLOCKED",id);
+    if(excludedDependency(current,id,excluded) || excludedDependency(candidate,id,excluded))
+      return failure("EXCLUSION_DEPENDENCY","BLOCKED",id);
+    exclusions.push({from:id,reason,before:unit.paths??[],criterion:unit.criterion,
+      fromRevision:current.stamp.revision,toRevision:current.stamp.revision+1});
+  }
+  if(current.status==="active") {
+    for(const id of old) if(!next.has(id) && !Object.hasOwn(mapping,id) && !Object.hasOwn(excluded,id))
+      return failure("REVISION_MAP","BLOCKED",id);
+    for(const [id,targets] of Object.entries(mapping)) {
+      if(!old.has(id) || !Array.isArray(targets) || !targets.length || new Set(targets).size!==targets.length ||
+        next.has(id) && !targets.includes(id)) return failure("REVISION_MAP","BLOCKED",id);
+      const from=current.graph.units.find(u=>u.id===id);
+      const parts=targets.map(target=>graph.units.find(u=>u.id===target));
+      if(targets.some(t=>!next.has(t)) || from.required!==false && parts.every(p=>p.required===false) ||
+        from.paths?.some(path=>!parts.some(part=>part.paths?.includes(path))))
+        return failure("REVISION_COVERAGE","BLOCKED",id);
+      for(const part of parts) {
+        if(!sources.has(part.id)) sources.set(part.id,[]);
+        sources.get(part.id).push(id);
+        const rules=resultRules(candidate,part.id);
+        for(const rule of resultRules(current,id)) {
+          if(!rule.independent) continue;
+          const sources=rule.sources??[rule.source];
+          if(!rules.some(r=>r.independent && r.type===rule.type && (r.quorum??1)>=(rule.quorum??1) &&
+            (r.sources??[r.source]).every(source=>sources.includes(source)) &&
+            (!r.actions || (rule.actions??["accept","complete"]).every(a=>r.actions.includes(a)))))
+            return failure("SPLIT_REVIEW","BLOCKED",part.id);
+        }
+        history.push({from:id,to:part.id,fromRevision:current.stamp.revision,toRevision:current.stamp.revision+1,
+          before:from.paths??[],after:part.paths??[],criterion:from.criterion,nextCriterion:part.criterion});
+      }
+      for(const row of current.graph.requirements??[]) if(row.units.includes(id) &&
+        !targets.every(target=>graph.requirements?.some(r=>r.id===row.id && r.units.includes(target))))
+        return failure("REVISION_COVERAGE","BLOCKED",row.id);
+      for(const c of current.effective.obligations.checks) if(c.unit===id && c.required &&
+        !targets.every(target=>candidate.effective.obligations.checks.some(r=>r.required && r.type===c.type &&
+          (!r.unit || scopeIds(graph,target).has(r.unit))))) return failure("REVISION_COVERAGE","BLOCKED",c.id);
+    }
+    if(history.length) {
+      const merge=[...sources.values()].some(list=>list.length>1);
+      const checked=merge?compareSplitWaits(graph,current.graph,Object.fromEntries(sources)):
+        compareSplitWaits(current.graph,graph,mapping);
+      if(checked.status!=="READY") return checked;
+    }
+  }
+  const touched=new Set(scope.subjects);
+  const units=new Set(history.flatMap(row=>[row.from,row.to])),checks=new Set(),delivery=new Set();
+  for(const plan of [current,candidate]) {
+    for(const u of plan.graph.units) if(touched.has(u.kind+":"+u.id)) units.add(u.id);
+    for(const c of plan.effective.obligations.checks) if(!c.unit || units.has(c.unit) || touched.has("check:"+c.id)) checks.add(c.id);
+    for(const part of plan.parts??[]) if(part.results.some(id=>units.has(id))) delivery.add(part.id);
+  }
+  return {status:"READY",value:{history,exclusions,invalidated:{units:[...units],checks:[...checks],delivery:[...delivery],
+    reviews:scope.subjects}}};
 }

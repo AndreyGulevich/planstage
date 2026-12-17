@@ -70,3 +70,18 @@ export function transitionEvents(before,after,request,history,extensions,transit
   const [pre,post]=transitions[action]??[];
   return {before:pre,after:decision==="rejected"?null:post};
 }
+
+// Событие фиксирует основание перехода и автора, независимо от участника,
+// который позже подтвердит исход. Поля привязки не заменяются через details.
+/**
+ * @param {import("./types.js").Request} request
+ * @param {string} type
+ * @param {string} actor
+ * @param {Record<string,unknown>} [details]
+ * @returns {import("./types.js").CoreEvent}
+ */
+export function coreEvent(request,type,actor,details={}) {
+  const {expected,operationId}=request;
+  const event={...details,type,actor,subject:expected.id,expected,operationId};
+  return {...event,digest:digest(event)};
+}

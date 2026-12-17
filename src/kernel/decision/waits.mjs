@@ -1,6 +1,10 @@
 import { requiredWork } from './common.mjs'
 import { dependencyRule, ordersNext } from './execution.mjs'
 import { withAncestors } from './obligations.mjs'
+import { executionLinks } from './execution.mjs'
+import { waitSubject, waitKey, waitUnits } from './links.mjs'
+import { deliveryParts } from './delivery.mjs'
+import { workspaceWaits } from '../planning/workspace.mjs'
 
 // Ребро направлено от события к его предпосылке. Обходим без рекурсии:
 // цепочка последовательных соседей может быть длиннее стека вызовов.
@@ -120,4 +124,157 @@ export function checkWaits({ plan, policy }, out, { groups = [], scopes, results
   if (!cycle) return
   const code = cycle.some(e => !e.unit) ? 'DELIVERY_CYCLE' : 'ORDER_CYCLE'
   out.block(code, 'Цикл ожидания — ' + cycle.map(e => e.label).join(' → '), cycle.find(e => e.unit).unit)
+}
+
+const blockedWait = (code,message,details={}) => ({status:'BLOCKED',reasons:[{code,message,...details}]})
+const subjectId = ref => JSON.stringify([waitKey(ref.key),ref.revision,ref.kind,ref.id])
+
+function cycleFailure(cycle) {
+  // Убираем соседние начало и завершение из короткого пути. Полные адреса
+  // вместе с условиями сохраняем для одинаковых ID в разных проектах.
+  const trail = cycle.slice(0,-1)
+  const first = trail.findIndex(node => node.local)
+  if (first > 0) trail.push(...trail.splice(0,first))
+  trail.push(trail[0])
+  const events = trail.map(({ref,event}) => ({...ref,event}))
+  const path = events.filter((row,i) => !i || subjectId(row) !== subjectId(events[i-1]))
+    .map(row => row.key.id + '/' + row.id)
+  if (path.length === 1) path.push(path[0])
+  return blockedWait('WAIT_CYCLE','Цикл ожидания ' + events.map(row =>
+    row.key.project + '/' + row.key.id + '/' + row.id + ' (' + row.event + ')').join(' → '),{path,events})
+}
+
+export function buildWaits(plan,links=[]) {
+  const workspace = workspaceWaits(plan,links)
+  if (workspace.status !== 'READY') return workspace
+  const {plans,blocks} = workspace.value
+  const incoming = new Map()
+  for (const {to,condition} of workspace.value.edges) {
+    if (condition !== 'delivered' || to.kind === 'plan') continue
+    const key = waitKey(to.key)
+    if (!incoming.has(key)) incoming.set(key,new Set())
+    incoming.get(key).add(to.id)
+  }
+  const partsFor = (snapshot,id) => deliveryParts(snapshot,id,incoming.get(waitKey(snapshot)))
+  const nodes = new Map(), local = new Set(), edges = []
+  function event(ref,name) {
+    const id = subjectId(ref) + ':' + name
+    if (!nodes.has(id)) nodes.set(id,{ref,event:name,waits:new Set()})
+    return nodes.get(id)
+  }
+  for (const snapshot of plans.values()) {
+    const dependencies = executionLinks(snapshot,waitSubject)
+    if (dependencies.status !== 'READY') return dependencies
+    for (const edge of dependencies.value) local.add(edge)
+    const delivery = partsFor(snapshot)
+    if (delivery.status !== 'READY') return delivery
+    const root = waitSubject(snapshot)
+    const index = new Map(snapshot.units.map(item => [item.id,item]))
+    const required = withAncestors(snapshot,requiredWork(snapshot).required.map(item => item.id))
+    for (const item of [undefined,...snapshot.units]) {
+      const ref = waitSubject(snapshot,item)
+      const start = event(ref,'start'), finish = event(ref,'done')
+      finish.waits.add(start)
+      event(ref,'accepted').waits.add(finish)
+      if (!item) continue
+      const parent = waitSubject(snapshot,index.get(item.parent))
+      start.waits.add(event(parent,'start'))
+      if (required.has(item.id)) event(parent,'done').waits.add(finish)
+    }
+    event(root,'closed').waits.add(event(root,'accepted'))
+  }
+
+  for (const link of [...local,...workspace.value.edges]) {
+    const {from,to,condition} = link
+    const supplier = plans.get(waitKey(to.key))
+    const waitFor = to.kind === 'specification' ? 'closed' : condition
+    const consumers = waitUnits(plans.get(waitKey(from.key)),from)
+    const start = event(from,'start')
+    if (local.has(link)) start.local = true
+    if (to.kind === 'group' && !requiredWork(supplier,to.id).required.length)
+      return blockedWait('GROUP_EMPTY','Нет обязательных результатов ' + to.id)
+    for (const consumer of consumers) if (consumer !== from) event(consumer,'start').waits.add(start)
+    const target = event(to,condition)
+    if (to.kind === 'specification') target.waits.add(event(waitSubject(supplier),'closed'))
+    if (to.kind === 'contract' || to.kind === 'requirement') {
+      for (const unit of waitUnits(supplier,to)) target.waits.add(event(unit,'done'))
+    }
+    start.waits.add(target)
+    const edge = {...link,waitFor}
+    if (condition === 'delivered') {
+      const result = partsFor(supplier,to.kind === 'plan' ? 'plan' : to.id)
+      if (result.status !== 'READY') return result
+      if (!result.value.length) return blockedWait('DELIVERY_DISABLED','Поставка отключена')
+      edge.parts = result.value
+      target.waits.add(event(to,'done'))
+      const index = new Map(supplier.units.map(item => [item.id,item]))
+      for (const part of edge.parts) {
+        for (const id of [...part.units,...part.results]) {
+          if (id !== 'plan') target.waits.add(event(waitSubject(supplier,index.get(id)),'done'))
+        }
+      }
+      // Даже необязательный потребитель не может ждать собственную часть.
+      for (const consumer of consumers) {
+        if (waitKey(consumer.key) !== waitKey(to.key) || consumer.kind === 'plan') continue
+        const own = partsFor(supplier,consumer.id)
+        if (own.status !== 'READY') return own
+        if (own.value.some(p => edge.parts.some(part => part.id === p.id)))
+          target.waits.add(event(consumer,'done'))
+      }
+    }
+    edges.push(edge)
+  }
+  const cycle = findCycle(nodes.values())
+  return cycle ? cycleFailure(cycle) : {status:'READY',value:{edges,blocks}}
+}
+
+// Проверяем внешние входы и выходы после свёртки, включая условия после
+// применения настроек именно той редакции, в которой объявлена связь.
+export function compareSplitWaits(before,after,mapping) {
+  const inverse = new Map()
+  for (const [id,parts] of Object.entries(mapping)) {
+    if (!before.units.some(item => item.id === id) || !Array.isArray(parts) || !parts.length)
+      return blockedWait('SPLIT_MAP','Неверное разбиение ' + id)
+    for (const part of parts) {
+      if (inverse.has(part) || !after.units.some(item => item.id === part))
+        return blockedWait('SPLIT_MAP','Неоднозначная часть ' + part)
+      inverse.set(part,id)
+    }
+  }
+  function collapse(edges,project) {
+    const result = new Set()
+    for (const {from,to,condition} of edges) {
+      const a = project(from.id), b = project(to.id)
+      if (a !== b) result.add(JSON.stringify([a,b,condition]))
+    }
+    return result
+  }
+  const old = executionLinks(before,waitSubject), next = executionLinks(after,waitSubject)
+  if (old.status !== 'READY') return old
+  if (next.status !== 'READY') return next
+  const a = collapse(old.value,id => id)
+  const b = collapse(next.value,id => inverse.get(id) ?? id)
+  for (const [expected,actual] of [[a,b],[b,a]]) for (const edge of expected) {
+    if (!actual.has(edge)) return blockedWait('SPLIT_EDGE','Изменена зависимость ' + edge)
+  }
+  // Свёртка скрывает потерю входа у одной из параллельных частей.
+  // Между двумя разбиениями каждый вход ждёт все конечные части.
+  const inputs = new Set(inverse.keys()), outputs = new Set(inputs), actual = new Set()
+  for (const {from,to,condition} of next.value) {
+    if (inverse.has(from.id) && inverse.get(from.id) === inverse.get(to.id)) {
+      inputs.delete(from.id)
+      outputs.delete(to.id)
+    }
+    actual.add(JSON.stringify([from.id,to.id,condition]))
+  }
+  const ends = (id,set) => Object.hasOwn(mapping,id) ? mapping[id].filter(part => set.has(part)) : [id]
+  for (const {from,to,condition} of old.value) {
+    const consumers = ends(from.id,inputs), suppliers = ends(to.id,outputs)
+    if (!consumers.length || !suppliers.length) return blockedWait('SPLIT_MAP','Нет начала или конца разбиения')
+    for (const consumer of consumers) for (const supplier of suppliers) {
+      if (!actual.has(JSON.stringify([consumer,supplier,condition])))
+        return blockedWait('SPLIT_EDGE','Потеряна зависимость ' + consumer + ' → ' + supplier)
+    }
+  }
+  return {status:'READY',value:[...a].map(row => JSON.parse(row))}
 }

@@ -1,3 +1,4 @@
+import { validateDeliverySettings } from '../settings.mjs'
 import { descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
 import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
 import { branchRef } from './git.mjs'
@@ -234,4 +235,103 @@ function selectDeliveries(input, rule, records, groups, out) {
     }
   }
   return chosen
+}
+
+
+const invalidPart = (code, message) => ({status:'BLOCKED', reasons:[{code,message}]})
+
+// Части считаются по обязательным результатам. Выбор отдельной необязательной
+// работы добавляет её ровно к одному запросу доказательств, не к приёмке плана.
+export function deliveryParts(plan, unit = 'plan', incoming = []) {
+  const rule = plan.settings?.delivery ?? {strategy:'none'}
+  try { validateDeliverySettings(rule) } catch (error) {
+    return invalidPart('DELIVERY_POLICY', 'Некорректный маршрут ' + error.message)
+  }
+  const all = unit === 'plan'
+  const items = descendants(plan)
+  const index = new Map(items.map(item => [item.id,item]))
+  const subject = index.get(unit)
+  if (index.has('plan') || !all && !subject) return invalidPart('UNIT_INVALID','Неоднозначный предмет ' + unit)
+  if (rule.strategy === 'none') return all ? {status:'READY',value:[]} :
+    invalidPart('DELIVERY_DISABLED','Поставка отключена')
+  const {required, emptyGroups} = requiredWork(plan)
+  if (!items.some(item => item.kind === 'stage') || emptyGroups.length)
+    return invalidPart('GROUP_EMPTY','Нет этапа или есть пустая обязательная группа')
+
+  const scopes = new Map()
+  const scope = item => {
+    const seen = new Set()
+    while (item && !(item.kind === 'stage' && item.required !== false)) {
+      if (seen.has(item)) return undefined
+      seen.add(item)
+      item = index.get(item.parent)
+    }
+    return item?.id ?? 'plan'
+  }
+  for (const item of items) {
+    if (item.kind === 'stage' && item.required !== false) scopes.set(item.id,[])
+  }
+  const selected = new Set()
+  const include = item => {
+    const id = scope(item)
+    if (!scopes.has(id)) scopes.set(id,[])
+    scopes.get(id).push(item.id)
+  }
+  for (const item of required) include(item)
+  if (!all) {
+    const subset = descendants(plan,unit)
+    for (const item of subset) {
+      if (item.required !== false && item.kind !== 'group') selected.add(scope(item))
+    }
+    if (!selected.size) {
+      if (subject.kind === 'group') return invalidPart('GROUP_EMPTY','Нет результатов группы ' + unit)
+      include(subject)
+      selected.add(scope(subject))
+    }
+  }
+  if (scopes.has(undefined)) return invalidPart('UNIT_INVALID','Цикл вложенности')
+  // Отдельная группа plan для явно ожидаемой необязательной работы не
+  // становится обязательной частью приёмки остальных этапов.
+  function waitsForOptionalPlan() {
+    const awaited = new Set(incoming)
+    for (const consumer of items) for (const dep of consumer.dependsOn ?? []) {
+      if ((dep?.condition ?? plan.settings.execution?.dependency) === 'delivered') awaited.add(dep?.id ?? dep)
+    }
+    for (const id of awaited) {
+      const item = index.get(id)
+      if (item?.required === false && item.kind !== 'group' && scope(item) === 'plan' &&
+          !requiredWork(plan,item.id).required.length) return true
+    }
+    return false
+  }
+  const ids = [...scopes.keys()]
+  if (!ids.length) return invalidPart('DELIVERY_EMPTY','Нет обязательных частей поставки')
+  const targets = deliveryTargets(rule).filter(Boolean)
+  const parts = []
+  function add(id, units, position) {
+    if (!all && !units.some(key => selected.has(key))) return
+    const results = [...new Set(units.flatMap(key => scopes.get(key)))]
+    parts.push({id,units,results,provider:rule.provider,targets,...(position === undefined ? {} : {position})})
+  }
+  switch (rule.strategy) {
+    case 'group': {
+      const optionalPlan = !scopes.has('plan') && waitsForOptionalPlan()
+      const groups = rule.groups.filter(group => !(optionalPlan && group.length === 1 && group[0] === 'plan'))
+      const keys = groups.flat()
+      if (keys.length !== ids.length || new Set(keys).size !== ids.length || keys.some(key => !scopes.has(key)))
+        return invalidPart('GROUP_COVERAGE','Нужно точное разбиение частей поставки')
+      for (const group of groups) add(group.join('+'),group)
+      break
+    }
+    case 'incremental':
+      rule.parts.forEach((id,position) => add(id,ids,position))
+      break
+    case 'plan': add('plan',ids); break
+    default: for (const id of ids) add(id,[id])
+  }
+  if (all && rule.epic && rule.epicMerge !== 'none') {
+    parts.push({id:'@integration',units:ids,results:required.map(item => item.id),
+      provider:rule.epicMerge,targets:[rule.target],from:rule.stageTarget})
+  }
+  return {status:'READY',value:parts}
 }
