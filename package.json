@@ -18,6 +18,7 @@
     }
   },
   "files": [
+    "dist/providers/gitlab-delivery.{js,d.ts}",
     "dist/kernel/**/*.{mjs,d.mts}",
     "dist/kernel/types.{js,d.ts}",
     "dist/kernel/extension-types.{js,d.ts}",
