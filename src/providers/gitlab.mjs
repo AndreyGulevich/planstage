@@ -18,8 +18,37 @@ function same(actual, expected, reason) {
   requireEvidence(actual === expected, reason);
 }
 
+// Сохраняем контракт get и не доверяем полям JSON как признаку продолжения.
+const pagination = new WeakMap();
+export const pageInfo = rows => pagination.get(rows);
+function countHeader(headers, name) {
+  const value = headers.get(name);
+  if (value == null) return undefined;
+  known(/^\d+$/.test(value) && Number.isSafeInteger(Number(value)));
+  return Number(value);
+}
+function pageBody(rows, headers, page) {
+  const current = countHeader(headers, 'x-page');
+  known(current === undefined || current === page);
+  const totalRows = countHeader(headers, 'x-total');
+  const next = headers.get('x-next-page');
+  const totalPages = countHeader(headers, 'x-total-pages');
+  if (next) {
+    known(next === String(page + 1));
+    known(totalPages === undefined || totalPages > page);
+  } else {
+    // Без номера следующей страницы не используем адрес из Link.
+    known(!/\brel\s*=\s*(?:"[^"]*\bnext\b|next\b)/i.test(headers.get('link') ?? ''));
+    known(totalPages === undefined || totalPages <= page);
+  }
+  pagination.set(rows, {continued: Boolean(next), totalPages, totalRows});
+  return rows;
+}
+
 // Адрес и способ авторизации выбирает вызывающая сторона, не содержимое checkout.
-/** @param {{project:string, jobToken?:string, readToken?:string, fetch?:typeof globalThis.fetch,
+/** Пользовательский get обязан возвращать полные страницы до последней
+ * либо отклонять запрос, если полнота не подтверждена.
+ * @param {{project:string, jobToken?:string, readToken?:string, fetch?:typeof globalThis.fetch,
  * timeout?:number, get?:(path:string, query:any, options:any)=>Promise<any>,
  * currentUser?:()=>Promise<{id:number}>}} options */
 export function createGitlabProvider({
@@ -42,7 +71,7 @@ export function createGitlabProvider({
   )
     throw Error('Проверьте параметры GitLab.');
   const scope = 'projects/' + encodeURIComponent(url.pathname.slice(1));
-  async function request(endpoint, raw = false) {
+  async function request(endpoint, raw = false, page = 0) {
     try {
       if (jobToken !== undefined || readToken !== undefined) {
         const response = await fetch(url.origin + '/api/v4/' + endpoint, {
@@ -51,14 +80,27 @@ export function createGitlabProvider({
           redirect: 'error',
           signal: AbortSignal.timeout(timeout),
         });
-        if (!response.ok) throw Error();
+        if (!response.ok || (page && response.status !== 200)) throw Error();
+        if (page) return pageBody(await response.json(), response.headers, page);
         return await (raw ? response.text() : response.json());
       }
       const { stdout } = await exec(
         'glab',
-        ['api', '--method', 'GET', '--hostname', url.host, endpoint],
+        ['api', '--method', 'GET', '--hostname', url.host, ...(page ? ['--include'] : []), endpoint],
         { timeout, maxBuffer: 8 * 1024 * 1024 },
       );
+      if (page) {
+        const parts = stdout.split(/\r?\n\r?\n/);
+        const [status, ...lines] = parts.shift().split(/\r?\n/);
+        known(/^HTTP\/\S+ 200\b/.test(status));
+        const headers = new Headers();
+        for (const line of lines) {
+          const colon = line.indexOf(':');
+          known(colon > 0);
+          headers.append(line.slice(0, colon), line.slice(colon + 1));
+        }
+        return pageBody(JSON.parse(parts.join('\n\n')), headers, page);
+      }
       return raw ? stdout : JSON.parse(stdout);
     } catch {
       throw Error('GitLab API недоступен или вернул неполный ответ.');
@@ -70,7 +112,8 @@ export function createGitlabProvider({
       const params = new URLSearchParams();
       for (const [key, values] of Object.entries(query))
         for (const value of [values].flat()) params.append(key, value);
-      return await request(scope + path + (params.size ? '?' + params : ''), raw);
+      const page = !raw && id(query.page) && /\/(jobs|notes)$/.test(path) ? query.page : 0;
+      return await request(scope + path + (params.size ? '?' + params : ''), raw, page);
     } catch {
       throw Error('GitLab API недоступен или вернул неполный ответ.');
     }

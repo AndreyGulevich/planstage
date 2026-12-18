@@ -54,14 +54,23 @@ export async function clientOutcome(options,plan,evidence,action) {
 // Берём прогресс из проверенного состояния, а критерии из того же
 // источника, что у finish. Внешние факты не могут убрать известное
 // расхождение отметок со снимком или журналом.
-export function outcomeSnapshot({plan,events},options,subject) {
+export function outcomeSnapshot({plan,events},options,subject,currentAuthor) {
   const {outcomeFacts={},finishFacts={},revisionFacts={}}=options;
   const facts={...plan.facts,...outcomeFacts,criteria:finishFacts.criteria,
     stale:plan.facts.stale};
   const authors=outcomeFacts.authors;
-  if(Array.isArray(authors)&&authors.length) {
-    const contributors=events.filter(e=>e.type==="finish" && e.result===plan.results[e.unit]).map(e=>e.actor);
-    facts.authors=[...new Set([...authors,...contributors])];
+  if(Array.isArray(authors)&&(authors.length||currentAuthor)) {
+    const contributors=events.filter(e=>e.type==="finish" && e.result===plan.results[e.unit])
+      .map(e=>({actor:e.actor,principal:e.identity?.principal}));
+    if(currentAuthor) contributors.push(currentAuthor);
+    const externalRequired=options.identitySource && options.identitySource!=="local";
+    const known=new Set(authors);
+    for(const {actor,principal} of contributors) {
+      known.add(actor);
+      if(principal===null || principal===undefined && externalRequired) facts.authorsComplete=false;
+      else if(principal!==undefined) known.add(principal);
+    }
+    facts.authors=[...known];
   }
   return {...plan,subject,facts,intentFacts:revisionFacts};
 }

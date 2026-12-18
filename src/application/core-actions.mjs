@@ -12,7 +12,7 @@ import {coreEvent} from "../kernel/revisions.mjs";
 import {readBoundProject,policyProof} from "../kernel/project.mjs";
 import {resolveSettings,writtenFinishSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
-import {workIdentity,holdsLease} from "../kernel/decision/authority.mjs";
+import {workIdentity,finishIdentity,holdsLease} from "../kernel/decision/authority.mjs";
 import {activeScope,beginAdmissions,finishReviews} from "../kernel/decision/review.mjs";
 import {selectWork,nextReserved,resumeContext} from "../kernel/context.mjs";
 import {inspectAttempts,releasedLease,localDisposition,relevantAttempts,recoveryBasis,verificationKeys} from "../kernel/recovery.mjs";
@@ -463,14 +463,13 @@ function finishFiles(work) {
   return {saved:{before:snapshot.before,after:encoded,choice},manifest:snapshotEntries({before,after}),marks};
 }
 
-function reviewedFinish(options,work,result,author=work.plan.identity.actor) {
+function reviewedFinish(options,work,result,author=finishIdentity(work.plan.identity,options.actor)) {
   const {unit}=work.plan;
   // Берём известных авторов уже подтверждённых результатов из журнала,
   // в том числе если при восстановлении работает другой участник.
-  const snapshot=outcomeSnapshot(work,options);
+  const snapshot=outcomeSnapshot(work,options,undefined,author);
   const {facts}=snapshot;
   facts.result??=result;
-  if(Array.isArray(facts.authors)) facts.authors=[...new Set([...facts.authors,author])];
   snapshot.results={...snapshot.results,[unit]:result};
   const reviews=unwrap(finishReviews(snapshot,options.evidence??[],unit));
   // В одной группе альтернативы могут относиться и к замыслу, и к
@@ -530,7 +529,7 @@ async function persistFinish(options,work,preview,files,lock,confirmed) {
     work:{action:"finish",actor:preview.actor},
     ...(releaseLease && view.coordination.registry==="shared" && {separateRelease:true}),
     effect:{external:false,origin,snapshot,identities,...files.manifest}};
-  const event=coreEvent(request,"finish",plan.identity.actor,{unit,identity:plan.identity,origin,mark,begin,lease,
+  const event=coreEvent(request,"finish",plan.identity.actor,{unit,identity:finishIdentity(plan.identity,options.actor),origin,mark,begin,lease,
     pending:preview.pending,warnings:preview.warnings,resolvedAttempts,doneUnits,measurements,checks,reviews:preview.reviews,reviewBasis:preview.reviewBasis,checkProofs:preview.checkProofs,result:preview.result});
   const verify=phase=>{
     try {
@@ -741,7 +740,7 @@ export async function recoverFinish(options,row,identity,authorize) {
         requireChange(event.result===unitFingerprint(binding,plan,unit),"RESULT_CHANGED");
         // Исходный голос мог быть отозван или дополнен. Перед подтверждением
         // закрепляем отдельно действующий кворум за тот же результат.
-        const {reviews,reviewBasis}=reviewedFinish(options,work,event.result,event.actor);
+        const {reviews,reviewBasis}=reviewedFinish(options,work,event.result,event.identity);
         requireChange(event.reviewBasis===reviewBasis,"RESULT_CHANGED");
         if(proof.reconciledReviews) requireChange(same(reviews,proof.reconciledReviews),"APPROVAL_CHANGED");
         else if(reviews.length) proof.reconciledReviews=reviews;

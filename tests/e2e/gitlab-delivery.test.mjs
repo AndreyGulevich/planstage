@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coreDecision, snapshotDigest, createGitlabProvider, gitlabDelivery as delivery } from "planstage";
 
-function fixture(t) {
+function fixture(t, respond) {
   const root = mkdtempSync(join(tmpdir(), "delivery-"));
   t.after(() => rmSync(root, {recursive:true, force:true}));
   const git = (...args) => execFileSync("git", args, {cwd:root, encoding:"utf8"}).trim();
@@ -43,7 +43,7 @@ function fixture(t) {
     const path = new URL(url).pathname.split("group%2Fdemo")[1];
     const data = {"/merge_requests/2":mr,"/merge_requests/2/notes":notes,"/pipelines/3/jobs":jobs}[path];
     assert.ok(data, path);
-    return Response.json(data);
+    return respond?.(new URL(url), data) ?? Response.json(data);
   }});
   const epic = {root, projectId:1, branch:"epic", base, head:merged, targetHead:base, stages:[request]};
   return {api, request, notes, jobs, mr, date, git, commit, base, epic, head};
@@ -171,4 +171,216 @@ test("Новая редакция следующего этапа сохраня
   for (const change of [{plan:"Q"},{stage:"ST-02"},{definition:"c".repeat(64)},{result:"d".repeat(64)},
       {result:undefined}]) await assert.rejects(verify({...first,...change}),/этапа/);
   await assert.rejects(verify(undefined),/этапа/);
+});
+
+test("Замена задания при чтении событий не меняет свидетельство fast-forward", async t => {
+  const {api,request,mr} = fixture(t);
+  mr.squash_commit_sha = null;
+  request.merged = mr.sha;
+  const get = api.get;
+  api.get = async (path,query) => {
+    if (path.endsWith("/notes")) request.jobs[0] = "deploy";
+    return get(path,query);
+  };
+  const proof = await delivery.reviewedMerge(api,request);
+  assert.deepEqual(proof.jobs,[{name:"test",id:10,revision:mr.sha,passed:true}]);
+  await assert.rejects(delivery.reviewedMerge(api,request),/Нет обязательных заданий/);
+});
+
+test("Удаление отсутствующего задания после начала проверки не снимает требование", async t => {
+  const {api,request} = fixture(t);
+  request.jobs.push("deploy");
+  const pending = delivery.reviewedMerge(api,request);
+  request.jobs.pop();
+  await assert.rejects(pending,error => {
+    assert.equal(error.constructor.name,"Blocked");
+    assert.match(error.message,/Нет обязательных заданий/);
+    return true;
+  });
+});
+
+test("Эпик проверяет параметры всех этапов до первого запроса", async t => {
+  const {api,epic,request} = fixture(t);
+  epic.stages.unshift({...request,iid:1,jobs:["test","test"]});
+  api.get = async () => assert.fail("Преждевременный запрос");
+  await assert.rejects(delivery.verifyEpic(api,epic),/параметры MR/);
+});
+
+test("Эпик сохраняет параметры и задания ещё не прочитанного этапа", async t => {
+  const {api,epic,request,mr,jobs} = fixture(t);
+  const earlier = {...request,iid:1,jobs:["test","deploy"]};
+  epic.stages.unshift(earlier);
+  const run = {...mr.head_pipeline,ref:"refs/merge-requests/1/head"};
+  const get = api.get;
+  let first = false;
+  api.get = async (path,query) => {
+    if (path === "/merge_requests/1") {
+      first = true;
+      return {...mr,iid:1,web_url:api.project+"/-/merge_requests/1",head_pipeline:run};
+    }
+    if (first && path.endsWith("/jobs")) return [{...jobs[0],pipeline:run}];
+    return get(path,query);
+  };
+  const pending = delivery.verifyEpic(api,epic);
+  earlier.source = "other";
+  earlier.jobs.pop();
+  await assert.rejects(pending,/Нет обязательных заданий/);
+});
+
+test("Обновление ответа MR не переносит свидетельство CI на SHA после squash", async t => {
+  const {api,request,mr,head,base} = fixture(t);
+  const get = api.get;
+  let response;
+  api.get = async (path,query) => {
+    if (path === "/merge_requests/2") return response = await get(path,query);
+    if (path.endsWith("/jobs")) response.head_pipeline.sha = request.merged;
+    if (path.endsWith("/notes")) {
+      response.sha = request.merged;
+      response.diff_refs.start_sha = head;
+      response.head_pipeline.id = 42;
+    }
+    return get(path,query);
+  };
+  const proof = await delivery.reviewedMerge(api,request);
+  assert.deepEqual(proof.jobs,[{name:"test",id:10,revision:head,passed:true}]);
+  assert.equal(proof.head,head);
+  assert.equal(proof.start,base);
+  assert.equal(proof.pipeline,mr.head_pipeline.id);
+});
+
+for (const stream of ["jobs","notes"]) {
+  test("Короткая страница с продолжением истории " + stream, async t => {
+    let scenario;
+    const pages = [];
+    const {api,request} = fixture(t,(url,data)=>{
+      if (!url.pathname.endsWith("/"+stream)) return;
+      const page = Number(url.searchParams.get("page"));
+      pages.push(page);
+      const headers = {"X-Next-Page":String(page+1)};
+      if (page === 1) return Response.json(data,{headers});
+      if (scenario === "repeat") return Response.json(data);
+      const row = {...data[0],id:100+page,name:"extra",system:false};
+      if (scenario === "limit") return Response.json([row],{headers});
+      return Response.json([stream === "jobs" ? {...row,name:"test",status:"failed"} :
+        {...row,system:true,body:"added 1 commit"}]);
+    });
+    const verify = () => delivery.reviewedMerge(api,request);
+    await assert.rejects(verify,stream === "jobs" ? /задание CI/ : /неизменность/);
+    assert.deepEqual(pages,[1,2]);
+    scenario = "repeat";
+    await assert.rejects(verify,/Неоднозначная история/);
+    scenario = "limit";
+    pages.length = 0;
+    await assert.rejects(verify,/получена не полностью/);
+    assert.deepEqual(pages,Array.from({length:100},(_,i)=>i+1));
+  });
+}
+
+test("Не переходим по Link и не пропускаем страницы GitLab",async t=>{
+  let headers;
+  const {api,request} = fixture(t,(url,data)=>{
+    if (url.pathname.endsWith("/jobs")) return Response.json(data,{headers});
+  });
+  for (headers of [{Link:'<https://other.invalid/>; rel="next"'},{"X-Next-Page":"3"},{"X-Total-Pages":"2"}])
+    await assert.rejects(delivery.reviewedMerge(api,request),/GitLab API/);
+});
+
+test("glab передаёт продолжение в заголовках и сохраняет формат get",async t=>{
+  const {api,request,jobs,mr,notes} = fixture(t);
+  const proof = JSON.parse(execFileSync(process.execPath,["--input-type=module","-e",`
+    import child from "node:child_process";
+    import {syncBuiltinESMExports} from "node:module";
+    import {promisify} from "node:util";
+    const [project,request,jobs,mr,notes] = JSON.parse(process.argv[1]);
+    child.execFile = ()=>{throw Error()};
+    child.execFile[promisify.custom] = async (file,args)=>{
+      if (file !== "glab") throw Error();
+      const url = new URL(args.at(-1),"https://example.test");
+      if (url.pathname.endsWith("/merge_requests/2")) return {stdout:JSON.stringify(mr)};
+      if (!args.includes("--include")) throw Error();
+      const first = url.pathname.endsWith("/jobs") && url.searchParams.get("page")==="1";
+      const rows = first ? [{id:15,name:"extra"}] : url.pathname.endsWith("/jobs") ? jobs : notes;
+      return {stdout:"HTTP/2.0 200 OK\\r\\nX-Next-Page: "+(first ? "2" : "")+"\\r\\n\\r\\n"+JSON.stringify(rows)};
+    };
+    syncBuiltinESMExports();
+    const {createGitlabProvider,gitlabDelivery} = await import("planstage");
+    console.log(JSON.stringify(await gitlabDelivery.reviewedMerge(createGitlabProvider({project}),request)));
+  `,JSON.stringify([api.project,request,jobs,mr,notes])],{encoding:"utf8"}));
+  assert.equal(proof.jobs[0].id,jobs[0].id);
+});
+
+for (const stream of ["jobs","notes"]) {
+  for (const header of ["X-Page","X-Total"]) {
+    test(header + " противоречит ответу " + stream,async t=>{
+      const {api,request} = fixture(t,(url,data)=>{
+        if (url.pathname.endsWith("/"+stream)) return Response.json(data,{headers:{[header]:"2"}});
+      });
+      await assert.rejects(delivery.reviewedMerge(api,request),/GitLab/);
+    });
+  }
+
+  test("X-Total исчерпан до обещанного продолжения " + stream,async t=>{
+    const {api,request} = fixture(t,(url,data)=>{
+      if (!url.pathname.endsWith("/"+stream)) return;
+      if (url.searchParams.get("page") === "1")
+        return Response.json(data,{headers:{"X-Total":"1","X-Next-Page":"2"}});
+      return Response.json([]);
+    });
+    await assert.rejects(delivery.reviewedMerge(api,request),/GitLab/);
+  });
+
+  test("X-Total сохраняется между страницами " + stream,async t=>{
+    let first = "3", second;
+    const {api,request} = fixture(t,(url,data)=>{
+      if (!url.pathname.endsWith("/"+stream)) return;
+      if (url.searchParams.get("page") === "1")
+        return Response.json(data,{headers:{"X-Page":"1","X-Total":first,"X-Next-Page":"2"}});
+      const headers = {"X-Page":"2"};
+      if (second !== undefined) headers["X-Total"] = second;
+      return Response.json([{...data[0],id:99,name:"extra",system:false}],{headers});
+    });
+    const verify = () => delivery.reviewedMerge(api,request);
+    await assert.rejects(verify,/GitLab/);
+    second = "2";
+    await assert.rejects(verify,/GitLab/);
+    first = "0";
+    await assert.rejects(verify,/GitLab/);
+    first = "2";
+    await verify();
+  });
+
+  test("Не теряем ранее объявленное число страниц " + stream,async t=>{
+    const {api,request} = fixture(t,(url,data)=>{
+      if (!url.pathname.endsWith("/"+stream)) return;
+      if (url.searchParams.get("page") === "1")
+        return Response.json(data,{headers:{"X-Total-Pages":"3","X-Next-Page":"2"}});
+      return Response.json([]);
+    });
+    await assert.rejects(delivery.reviewedMerge(api,request),/получена не полностью/);
+  });
+
+  test("HTTP 206 не подтверждает историю " + stream,async t=>{
+    const {api,request} = fixture(t,(url,data)=>{
+      if (url.pathname.endsWith("/"+stream)) return Response.json(data,{status:206});
+    });
+    await assert.rejects(delivery.reviewedMerge(api,request),/GitLab API/);
+  });
+}
+
+test("CI, голос и слияние требуют существующего календарного дня и часового пояса", async t => {
+  const {api,request,mr,notes} = fixture(t);
+  const review = (start, vote, end) => {
+    mr.head_pipeline.created_at = start;
+    notes[0].created_at = vote;
+    mr.merged_at = end;
+    return delivery.reviewedMerge(api,request);
+  };
+  const start = "2025-03-02T00:00:00Z", vote = "2025-03-02T00:00:01Z", end = "2025-03-02T00:00:05Z";
+  await assert.rejects(review(start,"2025-02-30T00:00:01Z",end), /история событий/);
+  await assert.rejects(review("2025-02-29T04:00:00+04:00",vote,end), /успешного CI/);
+  await assert.rejects(review(start,vote,"2025-02-30T00:00:05Z"), /успешного CI/);
+  await assert.rejects(review(start,"2025-03-02T00:00:01",end), /история событий/);
+  await assert.rejects(review(start,"2025-03-02T00:00:01+24:00",end), /история событий/);
+  const proof = await review("2024-02-29T23:59:59.999Z","2024-02-29T19:00:00-05:00","2024-03-01T03:00:01+03:00");
+  assert.equal(proof.approval,11);
 });

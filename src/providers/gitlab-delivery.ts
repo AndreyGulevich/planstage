@@ -1,5 +1,5 @@
 import { git } from "../git/snapshot.mjs";
-import { requireEvidence as check } from "./gitlab.mjs";
+import { Blocked, pageInfo, requireEvidence as check } from "./gitlab.mjs";
 
 type Provider = {project: string; get(path: string, query?: Record<string, unknown>): Promise<any>};
 type Merge = {
@@ -8,11 +8,20 @@ type Merge = {
 };
 const id = (n: number) => Number.isSafeInteger(n) && n > 0;
 const sha = (s: string) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
-const time = (s: string) => typeof s === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(s) ? Date.parse(s) : NaN;
+function time(s: string) {
+  if (typeof s !== "string") return NaN;
+  const day = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(s)?.[1];
+  if (!day) return NaN;
+  const instant = Date.parse(s);
+  // Сверяем локальную дату отдельно, поскольку смещение может изменить день в UTC.
+  return Number.isFinite(instant) && new Date(day).toISOString().startsWith(day) ? instant : NaN;
+}
 const read = (root: string, ...args: string[]) => git(root, args).toString().trim();
 
 async function* pages(api: Provider, path: string, query = {}) {
   const seen = new Set<number>();
+  let expectedPages: number | undefined;
+  let expectedRows: number | undefined;
   for (let page = 1; page <= 100; page++) {
     const rows = await api.get(path, {...query, page, per_page: 100});
     check(Array.isArray(rows) && rows.length <= 100, "Неполный ответ GitLab.");
@@ -21,7 +30,24 @@ async function* pages(api: Provider, path: string, query = {}) {
       seen.add(row.id);
       yield row;
     }
-    if (rows.length < 100) return;
+    const info = pageInfo(rows);
+    expectedPages ??= info?.totalPages;
+    expectedRows ??= info?.totalRows;
+    if (expectedPages !== undefined) {
+      check((info?.totalPages ?? expectedPages) === expectedPages &&
+        (page <= expectedPages || !rows.length) && (!info?.continued || page < expectedPages),
+        "Противоречивое число страниц GitLab.");
+    }
+    if (expectedRows !== undefined) {
+      check((info?.totalRows ?? expectedRows) === expectedRows &&
+        (info?.continued ? seen.size < expectedRows : seen.size <= expectedRows),
+        "Противоречивое число записей GitLab.");
+    }
+    if (rows.length < 100 && !info?.continued) {
+      check(page >= (expectedPages ?? 0) && (expectedRows === undefined || seen.size === expectedRows),
+        "История GitLab получена не полностью.");
+      return;
+    }
   }
   throw Error("История GitLab получена не полностью.");
 }
@@ -40,10 +66,20 @@ function metadata(body: string) {
 // Только явно выбранная политика для уже слитых MR. При ошибке штатной
 // проверки approvals не переключаемся на события автоматически.
 export async function reviewedMerge(api: Provider, request: Merge) {
-  const {root, projectId, iid, source, target, merged, jobs} = request;
+  return verifyMerge(api, mergeSnapshot(request));
+}
+
+function mergeSnapshot(request: Merge): Merge {
+  const {root, projectId, iid, source, target, merged, jobs:required} = request;
+  const jobs = Array.isArray(required) ? [...required] : [];
   check(id(projectId) && id(iid) && sha(merged) && source && target && source !== target &&
-    Array.isArray(jobs) && jobs.length && jobs.every(j => typeof j === "string" && j.trim()) &&
+    jobs.length && jobs.every(j => typeof j === "string" && j.trim()) &&
     new Set(jobs).size === jobs.length, "Проверьте параметры MR и обязательных заданий.");
+  return {root, projectId, iid, source, target, merged, jobs};
+}
+
+async function verifyMerge(api: Provider, request: Merge) {
+  const {root, projectId, iid, source, target, merged, jobs} = request;
   const path = "/merge_requests/" + iid;
   const mr = await api.get(path);
   const run = mr?.head_pipeline;
@@ -58,25 +94,31 @@ export async function reviewedMerge(api: Provider, request: Merge) {
   check(start < end && id(run.id) && run.project_id === projectId && run.ref === ref &&
     run.source === "merge_request_event" && run.sha === mr.sha && run.status === "success",
     "Нет успешного CI последней редакции MR.");
+  const head = String(mr.sha), startSha = String(mr.diff_refs.start_sha);
+  const pipeline = Number(run.id), mrId = Number(mr.id), authorId = Number(mr.author.id);
   const tree = (commit: string) => read(root, "rev-parse", commit + "^{tree}");
-  check(tree(merged) === tree(mr.sha), "После слияния изменилось дерево MR.");
+  check(tree(merged) === tree(head), "После слияния изменилось дерево MR.");
 
   const results = new Map<string, number>();
-  for await (const job of pages(api, "/pipelines/" + run.id + "/jobs")) {
+  for await (const job of pages(api, "/pipelines/" + pipeline + "/jobs")) {
     if (!jobs.includes(job.name)) continue;
-    check(!results.has(job.name) && job.allow_failure === false && job.status === "success" && job.commit?.id === mr.sha &&
-      job.pipeline?.id === run.id && job.pipeline.project_id === projectId &&
-      job.pipeline.ref === ref && job.pipeline.sha === mr.sha, "Не подтверждено задание CI.");
+    check(!results.has(job.name) && job.allow_failure === false && job.status === "success" && job.commit?.id === head &&
+      job.pipeline?.id === pipeline && job.pipeline.project_id === projectId &&
+      job.pipeline.ref === ref && job.pipeline.sha === head, "Не подтверждено задание CI.");
     results.set(job.name, job.id);
   }
-  check(results.size === jobs.length, "Нет обязательных заданий CI.");
+  const verifiedJobs = jobs.map(name => {
+    const jobId = results.get(name);
+    if (jobId === undefined || !id(jobId)) throw new Blocked("Нет обязательных заданий CI.");
+    return {name, id:jobId, revision:head, passed:true};
+  });
 
   const votes = new Map<number, {at: number; approval: number | null}>();
   let last = Infinity;
   for await (const note of pages(api, path + "/notes", {order_by:"created_at", sort:"desc"})) {
     const at = time(note.created_at);
     check(at <= last && note.project_id === projectId && note.noteable_type === "MergeRequest" &&
-      note.noteable_id === mr.id && note.noteable_iid === iid && typeof note.system === "boolean",
+      note.noteable_id === mrId && note.noteable_iid === iid && typeof note.system === "boolean",
       "Неполная история событий MR.");
     last = at;
     if (!note.system || at <= start) continue;
@@ -88,16 +130,16 @@ export async function reviewedMerge(api: Provider, request: Merge) {
       check(id(user) && (!approved || at < end) && votes.get(user)?.at !== at, "Неоднозначное одобрение.");
       if (!votes.has(user)) votes.set(user, {at, approval: approved ? note.id : null});
     } else {
-      check(metadata(body) || body === "enabled an automatic merge when all merge checks for " + mr.sha + " pass" ||
+      check(metadata(body) || body === "enabled an automatic merge when all merge checks for " + head + " pass" ||
         /^(?:assigned to|requested review from|removed review request for) @[\w.-]+$/.test(body) ||
         /^(?:resolved all threads|canceled the automatic merge|marked this merge request as \*\*(?:draft|ready)\*\*|changed the description|mentioned in merge request !\d+|mentioned in issue #\d+|mentioned in commit [a-f0-9]{40})$/.test(body),
         "Не подтверждена неизменность редакции MR.");
     }
   }
   for (const [reviewer, vote] of votes) {
-    if (reviewer !== mr.author.id && vote.approval) {
-      return {project:projectId, mr:iid, source, target, input:merged, start:String(mr.diff_refs.start_sha), head:String(mr.sha),
-        pipeline:Number(run.id), jobs:jobs.map(name => ({name, id:results.get(name)!, revision:String(run.sha), passed:true})),
+    if (reviewer !== authorId && vote.approval) {
+      return {project:projectId, mr:iid, source, target, input:merged, start:startSha, head,
+        pipeline, jobs:verifiedJobs,
         reviewer, approval:vote.approval};
     }
   }
@@ -151,7 +193,10 @@ async function verifyStage(epic: Epic, iid: number, merged: string, syncs: strin
 
 /** base — доверенное начало истории, stages — от первого MR к последнему. */
 export async function verifyEpic(api: Provider, epic: Epic) {
-  const {root, projectId, branch, base, head, targetHead, stages} = epic;
+  const {root, projectId, branch, base, head, targetHead} = epic;
+  const stages = Array.from(epic.stages, stage => mergeSnapshot({...stage, root, projectId, target:branch}));
+  const snapshot = {...epic, stages, stageAt:epic.stageAt?.bind(epic),
+    resolutions:epic.resolutions?.map(rule => ({...rule}))};
   check([base, head, targetHead].every(sha) && stages.length &&
     new Set(stages.map(s => s.iid)).size === stages.length, "Проверьте границы и список MR эпика.");
   const ancestor = (a:string, b:string) => read(root, "merge-base", "--is-ancestor", a, b);
@@ -159,13 +204,13 @@ export async function verifyEpic(api: Provider, epic: Epic) {
   const proofs = [];
   const syncs: string[] = [];
   let cursor = head;
-  for (const stage of [...stages].reverse()) {
-    const proof = await reviewedMerge(api, {...stage, root, projectId, target:branch});
+  for (const stage of stages.reverse()) {
+    const proof = await verifyMerge(api, stage);
     while (cursor !== proof.input) {
       const [parent, incoming, extra] = read(root, "show", "-s", "--format=%P", cursor).split(" ");
       check(parent && incoming && !extra, "Посторонний коммит в эпике.");
       ancestor(incoming!, targetHead);
-      verifySync(epic, cursor, parent!, incoming!);
+      verifySync(snapshot, cursor, parent!, incoming!);
       syncs.push(cursor);
       cursor = parent!;
     }
@@ -180,7 +225,7 @@ export async function verifyEpic(api: Provider, epic: Epic) {
       check(parents.length === 1 || (parents.length === 2 && parents[1] === proof.head),
         "Неизвестный родитель слияния.");
     }
-    await verifyStage(epic, stage.iid, proof.input, syncs);
+    await verifyStage(snapshot, stage.iid, proof.input, syncs);
     cursor = before;
     proofs.unshift(proof);
   }

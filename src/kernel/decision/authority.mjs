@@ -196,6 +196,15 @@ export function workIdentity(actor, plan, action='begin') {
   return {status:'READY',value:{actor:actor.id,session:actor.session,workspace:actor.workspace}}
 }
 
+// Дополняем запись об авторе результата, сохраняя прежнюю привязку резерва.
+export function finishIdentity(identity,actor) {
+  // Локальная учётная запись может быть единственным идентификатором.
+  // Для внешнего источника сохраняем и отсутствие подтверждённой личности.
+  const local=!actor.source || actor.source==='local'
+  if (local && actor.principal===undefined) return identity
+  return {...identity,principal:text(actor.principal)?actor.principal:null}
+}
+
 export function holdsLease(entry, identity) {
   return !entry.recoveryOf && !entry.cleanupOf && entry.session === identity.session && entry.actor === identity.actor &&
     entry.workspace === identity.workspace

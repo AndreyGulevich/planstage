@@ -206,11 +206,11 @@ test("Н. Файл вне списка материалов OpenSpec тоже т
 
 for(const replace of [false,true]) test("Н. Восстановление finish повторно сверяет кворум и сохраняет исходные голоса · замена "+replace,async t=>{
   const {id,unit,request,open,path,root}=await catalog(t);
-  request.graph.settings={review:{rules:[code]}};
+  request.graph.settings={review:{rules:[{...code,independent:true}]}};
   const evidence=[];
   const file=join(root,path+"tasks.md");
   let lost=true;
-  const api=open({evidence,outcomeFacts:{...facts(),result},observe:({action})=>{
+  const api=open({actor:{id:"alice",principal:"person-1",session:"a",workspace:"one"},evidence,outcomeFacts:{...facts(),result},observe:({action})=>{
     if(lost && action==="finish" && readFileSync(file,"utf8").includes("[x]")) throw Error("offline");
     return {};
   }});
@@ -226,9 +226,12 @@ for(const replace of [false,true]) test("Н. Восстановление finish
   const key={expected,operationId:req.operationId,digest:req.digest};
   evidence[0].revoked=true;
   denied(await api.recover(key),"QUORUM_MISSING");
+  const recovery=open({actor:{id:"dave",session:"b",workspace:"one"},evidence,outcomeFacts:{...facts(),result}});
+  evidence.push({...codeVote(id,target,"alias"),principal:"person-1"});
+  denied(await recovery.recover(key),"QUORUM_MISSING");
   evidence[0].revoked=replace;
   evidence.push(codeVote(id,target,"carol"));
-  ready(await api.recover(key));
+  ready(await recovery.recover(key));
   const history=ready(await api.read({id,action:"history"}));
   const events=history.events.filter(row=>row.type==="finish");
   assert.equal(events.length,1);
@@ -244,17 +247,28 @@ test("Н. Голос автора уже завершённого этапа н�
   request.graph.settings={review:{rules:[{...code,independent:true}]}};
   options.finishFacts.criteria["T-02"]=true;
   const evidence=[],outcomeFacts={...facts(),result};
-  const alice=open({evidence,outcomeFacts});
+  const alice=open({actor:{...options.actor,principal:"person-1"},evidence,outcomeFacts});
   const active=await activate(alice,request);
   const first={action:"finish",id,unit,expected:active};
   const one=denied(await alice.preview(first),"QUORUM_MISSING");
-  evidence.push(codeVote(id,one.target,"carol"));
+  evidence.push({...codeVote(id,one.target,"alias"),principal:"person-1"});
+  denied(await alice.preview(first),"QUORUM_MISSING");
+  evidence[0]=codeVote(id,one.target,"carol");
+  const external=open({actor:{...options.actor,source:"gitlab",project:"store",server:"git.example.invalid",
+    authorized:true},evidence,outcomeFacts});
+  denied(await external.preview(first),"AUTHORS_UNKNOWN","UNKNOWN");
+  const input=await inputs(alice,first);
+  evidence[0].principal="person-1";
+  denied(await alice.apply(input),"QUORUM_MISSING");
+  evidence[0].principal="carol";
   const {stamp:expected}=await call(alice,first);
   outcomeFacts.authors=["bob"];
   const bob=open({evidence,outcomeFacts,actor:{id:"bob",session:"b",workspace:"one"}});
   const second={...first,unit:"T-02",expected};
   const two=denied(await bob.preview(second),"QUORUM_MISSING");
   evidence.push(codeVote(id,two.target,"alice"));
+  denied(await bob.preview(second),"QUORUM_MISSING");
+  evidence.push({...codeVote(id,two.target,"alias"),principal:"person-1"});
   denied(await bob.preview(second),"QUORUM_MISSING");
   evidence.push(codeVote(id,two.target,"carol"));
   await call(bob,second);
@@ -304,4 +318,35 @@ for(const [alternative,title] of [
   assert.equal(events.length,1);
   assert.deepEqual(events[0].reviews.map(v=>[v.id,v.target]),[["bob",initial]]);
   assert.deepEqual(events[0].reconciledReviews.map(v=>[v.id,v.target]),[["dave",old]]);
+});
+
+test("Обязательный внешний источник требует principal прежнего автора при восстановлении и чтении журнала",async t=>{
+  const {id,unit,request,open,options,put,path,root}=await catalog(t);
+  put(path+"tasks.md","## 1. Каталог\n- [ ] 1.1 T-01 API\n- [ ] 1.2 T-02 UI\n");
+  request.graph.units.push({...request.graph.units[0],id:"T-02",paths:["src/b"]});
+  request.graph.settings={review:{rules:[{...code,independent:true}]}};
+  options.finishFacts.criteria["T-02"]=true;
+  const evidence=[],outcomeFacts={...facts(),result};
+  // Локальная запись без principal воспроизводит формат прежнего журнала.
+  const local=open({evidence,outcomeFacts,observe:({action})=>{
+    if(action==="finish" && readFileSync(join(root,path+"tasks.md"),"utf8").includes("[x]")) throw Error("offline");
+    return {};
+  }});
+  const expected=await activate(local,request);
+  const first={action:"finish",id,unit,expected};
+  const {target}=denied(await local.preview(first),"QUORUM_MISSING");
+  evidence.push(codeVote(id,target,"carol"));
+  const input=await inputs(local,first);
+  assert.equal((await local.apply(input)).status,"UNKNOWN");
+  const key={expected,operationId:input.operationId,digest:input.digest};
+  const external=open({identitySource:"gitlab",actor:{...options.actor,id:"bob",principal:"person-2",source:"gitlab",
+    project:"store",server:"git.example.invalid",authorized:true},evidence,outcomeFacts});
+  denied(await external.recover(key),"AUTHORS_UNKNOWN","UNKNOWN");
+  const compatible=open({evidence,outcomeFacts});
+  const recovered=ready(await compatible.recover(key));
+  const second={...first,unit:"T-02",expected:recovered.stamp};
+  const next=denied(await compatible.preview(second),"QUORUM_MISSING");
+  evidence.push(codeVote(id,next.target,"carol"));
+  ready(await compatible.preview(second));
+  denied(await external.preview(second),"AUTHORS_UNKNOWN","UNKNOWN");
 });
