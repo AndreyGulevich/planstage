@@ -133,7 +133,7 @@ async function savedStatus(options,record,action) {
   const snapshot=valueOf(await options.state.snapshot(event.snapshot));
   const choice=status==="active"?reviewedChoice(snapshot):snapshot.choice;
   const {graph}=choice.effective;
-  const current=resolveSettings(options.config,graph,{},options.policy?.constraints);
+  const current=resolveSettings(options.config,graph,{},options.policy?.constraints,id);
   // Заголовок и цель определены при регистрации. Последующие команды
   // подготовки и изменения графа их не передают.
   const first=snapshots[0];

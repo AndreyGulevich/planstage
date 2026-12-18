@@ -126,8 +126,8 @@ async function propose(options,input,operationId,context) {
   const before=changeFiles(change);
   requireChange(before["stages.yaml"],"GRAPH_REQUIRED");
   const saved=unwrap(readStageGraph(binding,{...options.projectBinding,id,fingerprint:binding.fingerprint,
-    graphHash:sha256(before["stages.yaml"])},options.policy?.declarations));
-  const effective=unwrap(resolveSettings(project,saved,input.graph,options.policy?.constraints));
+    graphHash:sha256(before["stages.yaml"])},options.policy?.declarations,{forRevision:true}));
+  const effective=unwrap(resolveSettings(project,saved,input.graph,options.policy?.constraints,id));
   const {graph}=effective;
   const bytes=patchBytes(before["stages.yaml"],saved,graph);
   const after={...before,"stages.yaml":bytes};

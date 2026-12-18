@@ -783,3 +783,46 @@ test("N04 две готовые копии кеша требуют подтве�
   assert.equal(missing.status,"UNKNOWN");
   assert.equal(missing.reasons[0].code,"OPENSPEC_COLLECTION");
 });
+
+test("F2 attach сохраняет прежний снимок и не регистрирует неверную область",async t=>{
+  const {dir,options}=setup(t);
+  const before=files(dir);
+  const input=scope=>({...attach,graph:{...graph,settings:{acceptance:{mode:"manual",scope}}}});
+  await preview(options,input({kind:"plan",id}));
+  for(const scope of [{kind:"task",id:"missing"},{kind:"plan",id:"other"}]){
+    const result=await prepareChange(options,input(scope));
+    assert.equal(result.status,"BLOCKED");
+    assert.deepEqual(result.reasons,[{code:"INVALID_SETTINGS",message:"settings.acceptance.scope"}]);
+    assert.deepEqual(files(dir),before);
+    assert.equal(ready(await options.state.lookup(key)).lastGeneration,0);
+  }
+});
+
+for(const scope of [{kind:"plan",id:"other"},{kind:"task",id:"missing"}])
+  test("F2 prepare-graph исправляет только неверную ссылку старого черновика "+scope.kind,async t=>{
+    const {options,put}=setup(t,undefined,true);
+    const input={action:"propose",id,goal:"Каталог"};
+    const {stamp}=ready(await confirm(options,input,await preview(options,input)));
+    const {state}=options;
+    const initial=ready(await state.inspect(stamp)).events[0].snapshot;
+    // Имитируем чтение сохранённого до исправления выбора через StateClient.
+    const legacy={...options,state:{...state,snapshot:async ref=>{
+      const result=await state.snapshot(ref);
+      if(ref.sha256===initial.sha256){
+        const {effective}=ready(result).choice;
+        effective.settings.acceptance.scope=effective.graph.settings.acceptance.scope=scope;
+      }
+      return result;
+    }}};
+    put("tasks.md",spec);
+    const next={action:"prepare-graph",id,expected:stamp,graph};
+    const settings={acceptance:{scope:{kind:scope.kind,id:scope.kind==="plan"?id:"T-01"}}};
+    const fixed={...next,settings};
+    assert.equal((await prepareChange(legacy,next)).reasons[0].code,"INVALID_SETTINGS");
+    assert.equal((await prepareChange(options,fixed)).reasons[0].code,"SAVED_CHOICE");
+    const changed={...next,settings:{acceptance:{...settings.acceptance,mode:"none"}}};
+    assert.equal((await prepareChange(legacy,changed)).reasons[0].code,"SAVED_CHOICE");
+    const result=ready(await confirm(legacy,fixed,await preview(legacy,fixed)));
+    assert.deepEqual(result.effective.settings.acceptance,{mode:"manual",scope:settings.acceptance.scope});
+    assert.equal(result.stamp.revision,2);
+  });

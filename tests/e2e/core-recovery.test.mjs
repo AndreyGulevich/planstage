@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {statSync} from "node:fs";
+import {statSync,writeFileSync,renameSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
 import {installedModule} from "../helpers/openspec.mjs";
@@ -47,6 +47,124 @@ async function interrupt(t,when,config={exclusivity:"task"}) {
   fail(lost,"UNKNOWN");
   return {...f,b,held:lease,req:key(p),lost,effects:()=>effectCount};
 }
+
+function twoLists() {
+  const schema={name:"team",version:1,description:"Work",artifacts:[{
+    id:"worklist",description:"Work",generates:"work/*.md",template:"list.md",requires:[]}],
+    apply:{tracks:"work/*.md",requires:["worklist"]}};
+  const units=[stage,task("T-01",{sourcePath:"work/api.md"}),task("T-02",{sourcePath:"work/ui.md"})];
+  return {units,schema};
+}
+
+// Имитация записи alpha.5. Воспроизводим старый граф и намерение через
+// журнал, поскольку новая версия не позволит активировать такую ссылку.
+async function oldFinish(t,partial=false) {
+  const {changeIntent,fileIdentities}=await installedModule("application/core-change-files");
+  const {snapshotEntries}=await installedModule("kernel/revisions");
+  const {sha256}=await installedModule("kernel/hash");
+  const scope={kind:"task",id:"T-01"};
+  const f=await activeFinish(t,{...partial&&twoLists(),settings:{acceptance:{mode:"manual",scope}}});
+  const {state,client,changeDir,put}=f;
+  const a=client("a");
+  let {stamp}=f;
+  if(partial) {
+    const b=f.clone("b");
+    stamp=ready(await applyFinish(b,await preview(b,stamp,"T-02"))).stamp;
+  }
+  let pending;
+  const p=await preview(a,stamp);
+  fail(await applyFinish({...a,state:{...state,start(request,[event],verify,saved){
+    pending={request,event,saved};
+    throw Error("offline");
+  }}},p),"UNKNOWN");
+
+  const active=ready(await state.inspect(stamp)).events.findLast(e=>e.type==="activate");
+  const {choice,after}=ready(await state.snapshot(active.snapshot));
+  const decode=files=>Object.fromEntries(Object.entries(files).map(([k,v])=>[k,Buffer.from(v,"base64")]));
+  const files=decode(after);
+  const {graph,settings}=choice.effective;
+  settings.acceptance.scope.id=graph.settings.acceptance.scope.id="missing";
+  choice.input.action="revise";
+  const bytes=files["stages.yaml"]=Buffer.from(JSON.stringify(graph));
+  put("stages.yaml",bytes);
+  const intent=changeIntent(choice.proof,graph,files,choice.tasks);
+  const snapshot=ready(await state.saveSnapshot({before:decode(after),after:files,choice}));
+  const revision={expected:stamp,digest:digest(snapshot),operationId:"old-revision"};
+  const expected=ready(await state.commit(revision,[coreEvent(revision,"revise","alice",{
+    intent,snapshot,graphHash:sha256(bytes),scope:choice.scope
+  })]));
+
+  const {request,saved,event:{digest:ignored,...details}}=pending;
+  saved.before["stages.yaml"]=saved.after["stages.yaml"]=bytes.toString("base64");
+  const hash=digest(saved);
+  request.expected=request.confirmedExpected=expected;
+  request.projectVersion=ready(await state.project()).version;
+  request.digest=digest({...p,expected});
+  Object.assign(request.effect,snapshotEntries({before:decode(saved.before),after:decode(saved.after)}),
+    {snapshot:{sha256:hash,ref:"sha256:"+hash}});
+  ready(await state.start(request,[coreEvent(request,"finish","alice",details)],undefined,saved));
+  const [first,...rest]=saved.choice.writes;
+  assert.equal(rest.length,partial?1:0);
+  const path=join(changeDir,first);
+  const result=await state.writeFinish(request,undefined,()=>({status:"READY"}),()=>{
+    const identities={};
+    for(const file of saved.choice.writes) {
+      const tmp=file+".tmp";
+      writeFileSync(join(changeDir,tmp),decode(saved.after)[file]);
+      identities[file]=fileIdentities({changeDir},[tmp],true)[tmp];
+    }
+    return identities;
+  },guard=>{
+    guard();
+    renameSync(path+".tmp",path);
+    if(partial) throw Error("offline");
+    return true;
+  });
+  if(partial) {
+    fail(result,"UNKNOWN");
+    renameSync(join(changeDir,rest[0]+".tmp"),join(f.root,"interrupted.tmp"));
+  } else ready(result);
+  return {...f,a,path,req:key(request),scope};
+}
+
+test("F2 сверка записанного finish на старом графе до исправления области",async t=>{
+  const {a,path,req,state,scope,read,put,original}=await oldFinish(t);
+  const {prepareRevision,applyRevision}=await installedModule("kernel/planning/updates");
+  const revise=expected=>prepareRevision(a,{action:"revise",id:expected.id,expected,graph:{settings:{acceptance:{scope}}}});
+  const inode=statSync(path).ino;
+  assert.deepEqual(read(a),Buffer.from(original.replace("[ ]","[x]")));
+  fail(await revise(req.expected),"UNKNOWN","RECOVERY_REQUIRED");
+  const graph=read(a,"stages.yaml");
+  put("stages.yaml",Buffer.concat([graph,Buffer.from(" ")]));
+  fail(await reconcile(req,a),"BLOCKED","CHANGE_CHANGED");
+  put("stages.yaml",graph);
+  a.finishFacts.criteria["T-01"]=false;
+  fail(await reconcile(req,a),"BLOCKED","CRITERION_REQUIRED");
+  assert.equal(ready(await state.inspect(req.expected)).pending.length,1);
+  a.finishFacts.criteria["T-01"]=true;
+  const result=ready(await reconcile(req,a));
+  assert.equal(result.status,"READY");
+  assert.deepEqual(ready(await reconcile(req,a)),result);
+  assert.equal(statSync(path).ino,inode);
+  assert.deepEqual(read(a),Buffer.from(original.replace("[ ]","[x]")));
+  const current=ready(await state.inspect(req.expected));
+  assert.deepEqual(current.pending,[]);
+  assert.equal(current.events.filter(e=>e.type==="finish").length,1);
+  fail(await prepareFinish(a,{expected:current.stamp,unit:"T-02"}),"BLOCKED","INVALID_SETTINGS");
+  const p=ready(await revise(current.stamp));
+  ready(await applyRevision(a,{...p.input,digest:p.digest,operationId:p.operationId}));
+  assert.deepEqual(p.effective.settings.acceptance.scope,scope);
+});
+
+test("F2 сверка старого графа не дописывает частичную отметку",async t=>{
+  const {a,req,state,read}=await oldFinish(t,true);
+  const before=read(a,"work/ui.md");
+  assert.ok(read(a,"work/api.md").includes("[x]"));
+  assert.ok(before.includes("[ ]"));
+  fail(await reconcile(req,a),"BLOCKED","INVALID_SETTINGS");
+  assert.deepEqual(read(a,"work/ui.md"),before);
+  assert.equal(ready(await state.inspect(req.expected)).pending.length,1);
+});
 
 test("R29 R24 finish после эффекта и до ответа сверяет преемник без повторного эффекта",async t=>{
   const {b,held,req,state,registry,changeDir,effects,control,source}=await interrupt(t,"effect");
@@ -132,11 +250,7 @@ test("R29 R33 потеря фиксации, смена поколения до 
 });
 
 test("R03 R29 посреди двух файлов доступна только исходная копия и проверенные байты",async t=>{
-  const schema={name:"team",version:1,description:"Work",artifacts:[{
-    id:"worklist",description:"Work",generates:"work/*.md",template:"list.md",requires:[]}],
-    apply:{tracks:"work/*.md",requires:["worklist"]}};
-  const units=[stage,task("T-01",{sourcePath:"work/api.md"}),task("T-02",{sourcePath:"work/ui.md"})];
-  const {client,clone,stamp,read,changeDir,state}=await activeFinish(t,{units,schema});
+  const {client,clone,stamp,read,changeDir,state}=await activeFinish(t,twoLists());
   const a=client("a"),b=clone("b");
   const first=ready(await applyFinish(b,await preview(b,stamp,"T-02")));
   const p=await preview(a,first.stamp);

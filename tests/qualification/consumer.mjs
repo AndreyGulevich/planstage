@@ -70,7 +70,7 @@ export async function runConsumerTrial(trial={}) {
         const previous=old.createPlanStage({root,provider:providers[role]});
         const document=previous.locate(plan);
         const decision=await previous.eligibility(plan,"ST-01",undefined,{actor:actors[role].id});
-        baseline[role]={status:decision.status,revision:document.revision,
+        baseline[role]={status:decision.status,reasons:decision.reasons,revision:document.revision,
           references:document.text.match(/\b(?:[a-f0-9]{64}|[a-f0-9]{40})\b/gi)??[]};
       }
       return baseline;
@@ -81,8 +81,12 @@ export async function runConsumerTrial(trial={}) {
       const baseline=await inspect(copy);
       if(baseline.error) return stop(baseline.error,"BLOCKED");
       for(const role of roles) {
-        const expected=role==="owner"?"READY":"BLOCKED",actual=baseline[role].status;
-        record(name+"baseline."+role,actual,actual!==expected?"ADMISSION_UNPROVEN":null,{expected,actorRole:role});
+        const expected=role==="owner"?"READY":"BLOCKED";
+        const {status,reasons}=baseline[role];
+        const actual=role==="other" && status==="BLOCKED" && !isDeepStrictEqual(reasons,["NOT_PLAN_OWNER"])
+          ?"MISMATCH":status;
+        record(name+"baseline."+role,actual,actual!==expected?"ADMISSION_UNPROVEN":
+          actual==="BLOCKED"?"NOT_PLAN_OWNER":null,{expected,actorRole:role});
       }
       prepared.push({name,before,baseline,copy});
     }
@@ -102,7 +106,7 @@ export async function runConsumerTrial(trial={}) {
               }
               const reply=await core[method]({id,action,...(method==="apply"&&{digest:"a".repeat(64),operationId:"old"})});
               const valid=reply.status==="BLOCKED"&&reply.reasons.some(r=>r.code===code)&&!reply.stamp&&!reply.digest;
-              record(name+effect+"."+method,valid?"BLOCKED":reply.status==="BLOCKED"?"MISMATCH":reply.status,
+              record(name+effect+"."+method+"."+actorRole,valid?"BLOCKED":reply.status==="BLOCKED"?"MISMATCH":reply.status,
                 valid?code:"REFUSAL_UNPROVEN",{actorRole,expected:"BLOCKED"});
             }
           }

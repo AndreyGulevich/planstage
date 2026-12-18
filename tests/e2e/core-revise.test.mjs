@@ -620,3 +620,38 @@ test("N14 ручная поставка с проверкой вершины и�
   }
   assert.deepEqual(ready(await o.state.read(stamp)),stamp);
 });
+
+const acceptanceSettings=scope=>({acceptance:{mode:"manual",scope}});
+const target={kind:"task",id:"T-01"};
+
+test("F2 revise сохраняет прежний снимок при удалении цели или чужом плане",async t=>{
+  const {o,stamp,put,changeDir}=await draft(t);
+  const task={...target,required:false,criterion:"Document",paths:["docs"]};
+  put("tasks.md","## 1. Catalog\n- [ ] 1.1 S Implement API\n- [ ] 1.2 T-01 Docs\n");
+  const first=await preview(o,request(stamp,"activate",{graph:{units:[stage,task],settings:acceptanceSettings(target)}}));
+  const active=ready(await confirm(o,first)).stamp;
+  put("tasks.md","## 1. Catalog\n- [ ] 1.1 S Implement API\n");
+  const bytes=()=>["tasks.md","stages.yaml"].map(file=>readFileSync(join(changeDir,file)));
+  const before=bytes();
+  for(const graph of [{units:[stage]},{units:[stage],settings:acceptanceSettings({kind:"plan",id:"other"})}]){
+    const input=request(active,"revise",{graph,exclusions:{"T-01":"Separate documentation plan"}});
+    const result=await prepareRevision(o,input);
+    fail(result,"INVALID_SETTINGS");
+    assert.equal(result.reasons[0].message,"settings.acceptance.scope");
+    assert.deepEqual(bytes(),before);
+    assert.deepEqual(ready(await o.state.read(active)),active);
+  }
+});
+
+test("F2 исправление старой ссылки через revise",async t=>{
+  const {o,stamp,put,read}=await draft(t);
+  const saved=read();
+  saved.settings= {...saved.settings,...acceptanceSettings({...target,id:"missing"})};
+  saved.units.push({...target,criterion:"Document"});
+  put("stages.yaml",JSON.stringify(saved));
+  put("tasks.md","## 1. Catalog\n- [ ] 1.1 S Implement API\n- [ ] 1.2 T-01 Docs\n");
+  fail(await prepareRevision(o,request(stamp)),"INVALID_SETTINGS");
+  const p=await preview(o,request(stamp,"revise",{graph:{settings:acceptanceSettings(target)}}));
+  ready(await confirm(o,p));
+  assert.deepEqual(read().settings.acceptance.scope,target);
+});

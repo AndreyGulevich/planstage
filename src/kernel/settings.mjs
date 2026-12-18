@@ -3,6 +3,7 @@ import {validId} from "./document.mjs";
 import {cycles} from "./planning/common.mjs";
 import {checkTypes,planChecks} from "./checks.mjs";
 import {digest} from "./hash.mjs";
+import {acceptanceScope} from "./decision/common.mjs";
 import {reviewTypes,supportsReview} from "./decision/review-action.mjs";
 
 function need(ok,path,code="INVALID_SETTINGS") {
@@ -93,7 +94,17 @@ const graphShape={version:one(6),type:workType,settings:fields(settings),checks,
 export function validateProjectConfig(project) {
   need(projectShape(project,"project"),"project");
 }
-export function validateStageGraph(graph) {
+export function validateStageGraph(graph,planId) {
+  validateSavedGraph(graph);
+  const {scope}=graph.settings.acceptance;
+  // Идентификатор change известен только после привязки к проекту.
+  if(record(scope) && !(scope.kind==="plan" && planId===undefined))
+    need(acceptanceScope({...graph,id:planId},scope),"settings.acceptance.scope");
+}
+
+// Прежняя редакция может содержать ошибочную ссылку. Проверяем её цель
+// после применения правок, сохраняя все структурные проверки до слияния.
+export function validateSavedGraph(graph) {
   need(fields(graphShape,["version","type","settings","units"])(graph,"graph"),"graph");
   need(graph.settings.execution?.dependency && graph.settings.checks?.policy && graph.settings.delivery?.strategy &&
     graph.settings.acceptance?.mode,"graph.settings");
@@ -177,7 +188,6 @@ function compose(saved,defaults,patch){
   }
   need(fields(graphShape)(patch,"request"),"request");
   overlay(graph,patch,sources,"author");
-  validateStageGraph(graph);
   return {graph,sources};
 }
 
@@ -240,14 +250,26 @@ export function registerDeclarations(project,declared){
  * @param {import("./types.js").StageGraph|undefined} saved
  * @param {import("./types.js").StageGraphPatch} [patch]
  * @param {import("./types.js").Constraints} [client]
+ * @param {string} [planId]
  * @returns {import("./types.js").CoreOperationResult<import("./types.js").EffectiveSettings>}
  */
-export function resolveSettings(project,saved,patch={},client={}){
+export function resolveSettings(project,saved,patch={},client={},planId){
+  return resolve(project,saved,patch,client,graph=>validateStageGraph(graph,planId));
+}
+
+// В старой редакции могла остаться ссылка на удалённый предмет приёмки.
+// Сверка готовой отметки finish не принимает план и не меняет его настройки.
+export function writtenFinishSettings(project,saved,client={}){
+  return resolve(project,saved,{},client,validateSavedGraph);
+}
+
+function resolve(project,saved,patch,client,validate){
   try{
     validateProjectConfig(project);
     need(constraints(client,"client.constraints"),"client.constraints");
-    if(saved!==undefined) validateStageGraph(saved);
+    if(saved!==undefined) validateSavedGraph(saved);
     const {graph,sources}=compose(saved,project.defaults??{},patch);
+    validate(graph);
     const definitionsForProject=definitions.get(project);
     if(project.declarations&&definitionsForProject?.digest!==digest(project.declarations))
       return {status:"UNKNOWN",reasons:[{code:"DECLARATION_REQUIRED",message:"project.declarations"}]};

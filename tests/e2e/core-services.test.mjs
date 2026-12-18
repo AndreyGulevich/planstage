@@ -11,6 +11,15 @@ import { seedRegistry } from "../helpers/coordination.mjs";
 import { fill } from "../helpers/enterprise-plan.mjs";
 import { join,resolve } from "node:path";
 
+async function checkProtocol(rows,clients) {
+  const {requiredCases}=await import("../qualification/required.mjs");
+  const {qualificationExitCode}=await import("../qualification/run.mjs");
+  const required=requiredCases.filter(row=>clients.includes(row.client)).map(row=>({...row,environment:"simulation"}));
+  assert.equal(qualificationExitCode(rows,required,rows[0].packageDigest),0,JSON.stringify(rows));
+  for(let i=0;i<rows.length;i++)
+    assert.equal(qualificationExitCode(rows.toSpliced(i,1),required,rows[0].packageDigest),2);
+}
+
 async function pair() {
   const sources = [new MemoryRegistry("a"), new MemoryRegistry("b")];
   const clones = [];
@@ -106,6 +115,8 @@ test("Стенд служб через CLI проверяет гонки, вер
     assert.equal(row.effects,open.includes(row.scenario)?0:expected[row.scenario]);
   }
   assert.equal(result.status,open.length?2:0);
+  if(!open.length) await checkProtocol(cases,["registry-v6","publication-v6","legacy-native",
+    "legacy-markdown","openspec-2.4.1","receipt-v6","legacy-registry","workspace-v6"]);
 });
 
 test("Стенд служб не открывает хранилище с пропуском в списке целей",async()=>{
@@ -215,6 +226,7 @@ test('Поставка. Один архив и одинаковые случаи
     const falseDenials = rows.filter(r => r.expected === 'READY' && r.actual !== 'READY').length
     assert.equal(falseAllows + falseDenials, 0, JSON.stringify(rows.filter(r => r.expected !== r.actual)))
     assert.equal(trialExitCode(rows), 0, JSON.stringify(rows.filter(r => r.limitations.length || r.expected !== r.actual)))
+    await checkProtocol(rows,[source])
     assert.deepEqual(run(0, trial), rows)
     const summary = rows.map(r => [r.scenario, r.actorRole, r.actual, r.reasons])
     if (previous) assert.deepEqual(previous, summary)
@@ -301,6 +313,23 @@ test(process.env.PLANSTAGE_0150_ARCHIVE
   const trial={copies,allow,actors,environment:"simulation",packageDigest:createHash("sha256")
     .update(readFileSync(join(temp,manifest.filename))).digest("hex"),
     previous:join(temp,"previous-0150/node_modules/planstage"),candidate:join(temp,"node_modules/planstage")};
+  const altered=join(temp,"altered-client");
+  mkdirSync(join(altered,"dist"),{recursive:true});
+  writeFileSync(join(altered,"package.json"),'{"type":"module"}');
+  const previousURL=pathToFileURL(join(trial.previous,"dist/index.js")).href;
+  writeFileSync(join(altered,"dist/index.js"),`
+    import * as old from ${JSON.stringify(previousURL)};
+    export const version=old.version;
+    export function createPlanStage(options) {
+      const api=old.createPlanStage(options);
+      return {locate:id=>api.locate(id),async eligibility(...args) {
+        const decision=await api.eligibility(...args);
+        return decision.status==="BLOCKED"?{...decision,reasons:["PLAN_INACTIVE"]}:decision;
+      }};
+    }`);
+  const alteredRows=(await runConsumerTrial({...trial,previous:altered})).cases;
+  assert.equal(trialExitCode(alteredRows),1);
+  assert.equal(alteredRows.find(row=>row.scenario==="copy-1.baseline.other").actual,"MISMATCH");
   const peer=join(temp,"linked-copy");
   for(const bad of [copies[0],{...copies[1],registry:{source:"production"}},{...copies[1],root:peer}]) {
     if(bad.root===peer) projects[0].git("worktree","add","--quiet","--detach",peer);
@@ -331,6 +360,7 @@ test(process.env.PLANSTAGE_0150_ARCHIVE
   assert.equal(trialExitCode(cases),0,JSON.stringify(cases.filter(r=>r.actual!==r.expected)));
   assert.equal(cases.filter(c=>c.scenario.endsWith("preservation") && c.actual==="READY").length,2);
   assert.equal(cases.filter(c=>c.actorRole==="other" && c.actual==="BLOCKED").length,14);
+  await checkProtocol(cases,["core-v6"]);
   assert.ok(cases.every(c=>!c.manualShaEdits&&!c.effects));
   assert.ok(!JSON.stringify({cases,differences}).includes(temp));
 });
@@ -391,4 +421,118 @@ test("Стенд служб не подтверждает публикацию �
     assert.deepEqual(rows.map(row=>row.actual),["UNKNOWN","UNKNOWN"]);
     assert.ok(rows.every(row=>row.limitations.includes("SERVICE_UNAVAILABLE")));
   });
+});
+
+test("v6 комплект доказательств",async()=>{
+  const {caseResult,qualificationExitCode}=await import("../qualification/run.mjs");
+  const hash="a".repeat(64);
+  const required=["plan","offline","cancelled"].map(scenario=>({scenario,client:"github",environment:"real"}));
+  const rows=required.map(({scenario,client,environment},i)=>{
+    const expected=["READY","UNKNOWN","BLOCKED"][i];
+    return caseResult({environment,packageDigest:hash},{scenario,client,expected,actual:expected,
+      actorRole:"owner",policy:"plan",reasons:[[],["DELIVERY_MISSING"],["JOB_REQUIRED"]][i]});
+  });
+  assert.equal(qualificationExitCode([],required,hash),2);
+  assert.equal(qualificationExitCode(rows,required,hash),0);
+  assert.equal(qualificationExitCode(rows.slice(1),required,hash),2);
+  assert.equal(qualificationExitCode(rows,required,"b".repeat(64)),1);
+  assert.equal(qualificationExitCode(rows,[],hash),2);
+  for(const [index,patch,status] of [
+    [0,{manualShaEdits:1},1],[0,{environment:"simulation"},2],[0,{environment:"local"},2],
+    [0,{expected:"UNKNOWN",actual:"UNKNOWN",reasons:["OFFLINE"]},1],
+    [1,{reasons:[]},2],[1,{reasons:["OFFLINE"]},1],[1,{limitations:["NO_CLIENT"]},2],
+    [2,{expected:"READY",actual:"READY"},1],[2,{reasons:[]},2],
+  ]) assert.equal(qualificationExitCode(rows.with(index,{...rows[index],...patch}),required,hash),status);
+  const summary=join(temp,"summary.json"),manifestPath=join(temp,"required.json");
+  const {requiredCases}=await import("../qualification/required.mjs");
+  const targets=JSON.parse(execFileSync(process.execPath,["tests/qualification/required.mjs"],{encoding:"utf8"}));
+  const all=requiredCases.map(row=>caseResult({...row,packageDigest:hash},{...row,actorRole:row.actorRole??"owner",
+    policy:row.policy??"plan",actual:row.expected,reasons:row.reason?[row.reason]:[],effects:row.effects??row.minEffects??0}));
+  const run=(cases,list)=>{
+    writeFileSync(manifestPath,JSON.stringify(list));
+    writeFileSync(summary,JSON.stringify(cases));
+    return spawnSync(process.execPath,["tests/qualification/summary.mjs",summary,manifestPath,hash]).status;
+  };
+  assert.equal(run(all,targets),0);
+  for(const [client,scenario,patch] of [
+    ["registry-v6","lost-reply",{effects:0}],
+    ["registry-v6","slot",{effects:2}],
+    ["publication-v6","external",{actorRole:"owner"}],
+    ["receipt-v6","closure",{policy:"registry-1-clients"}],
+    ["openspec-2.4.1","openspec",{effects:4}],
+    ["github","delegate",{actorRole:"owner"}],
+    ["gitlab","epic",{policy:"plan"}],
+    ["github","plan",{effects:1}],
+    ["core-v6","copy-1.baseline.other",{actorRole:"owner"}],
+    ["core-v6","copy-2.baseline.other",{reasons:["NOT_PLAN_OWNER","PLAN_INACTIVE"]}],
+    ["core-v6","copy-2.probe.attach.apply.other",{effects:1}],
+    ["core-v6","copy-1.preservation",{reasons:["RESTORE_MISMATCH"]}],
+  ]) {
+    const i=all.findIndex(row=>row.client===client && row.scenario===scenario);
+    assert.ok(i>=0);
+    assert.equal(qualificationExitCode(all.with(i,{...all[i],...patch}),targets,hash),1,scenario);
+  }
+  assert.equal(run([],targets),2);
+  assert.equal(run(all.slice(1),targets),2);
+  assert.equal(run(all.concat(all),targets),1);
+  assert.equal(run(rows,required),2);
+  assert.equal(run(all.slice(1),targets.slice(1)),2);
+  assert.equal(run(all.with(0,{...all[0],environment:"simulation"}),
+    targets.with(0,{...targets[0],environment:"simulation"})),1);
+});
+
+test("v6 чтение списка без записей и отдельный пилот с общим реестром",async()=>{
+  const {caseResult,qualificationExitCode}=await import("../qualification/run.mjs");
+  const {requiredCases}=await import("../qualification/required.mjs");
+  const hash="a".repeat(64);
+  const check=(target,fields)=>qualificationExitCode([caseResult({...target,packageDigest:hash},{
+    ...target,expected:"READY",actual:"READY",actorRole:"owner",policy:"read",...fields
+  })],[target],hash);
+  const reads=requiredCases.filter(row=>row.group==="10.discovery-execution");
+  assert.equal(reads.length,14);
+  for(const target of reads) {
+    assert.equal(check(target,{effects:0}),0);
+    assert.equal(check(target,{effects:1}),1,target.client+"/"+target.scenario);
+  }
+  const pilot={client:"vinteo-v6",scenario:"14.consumer",environment:"real"};
+  const trial={policy:"shared-registry",effects:8};
+  assert.equal(check(pilot,trial),0);
+  for(const patch of [{policy:"legacy-refusal",effects:0},{policy:"legacy-refusal"},{effects:0},
+    {actorRole:"other"},{reasons:["NOT_PLAN_OWNER"]}])
+    assert.equal(check(pilot,{...trial,...patch}),1,JSON.stringify(patch));
+  assert.equal(check(pilot,{...trial,actual:"UNKNOWN",effects:0,reasons:["OFFLINE"]}),2);
+});
+
+test("v6 Desktop проверяет число отправок",async()=>{
+  const {caseResult,qualificationExitCode}=await import("../qualification/run.mjs");
+  const hash="a".repeat(64);
+  for(const [scenario,actual,reasons,effects] of [
+    ["missing-intent","UNKNOWN",["DESKTOP_INTENT_REQUIRED"],0],["lost-reply","READY",[],1]
+  ]) {
+    const target={scenario,environment:"real",client:"codex-desktop"};
+    const row=caseResult({...target,packageDigest:hash},{...target,actorRole:"owner",policy:"desktop",
+      expected:actual,actual,reasons,effects});
+    for(const n of [0,1,2])
+      assert.equal(qualificationExitCode([{...row,effects:n}],[target],hash),n===effects?0:1);
+  }
+});
+
+test("v6 новый change проходит attach, activate, claim, begin, finish и complete",async()=>{
+  const {project,change,apply,startWork,sha}=await import("../qualification/project.mjs");
+  const candidate=join(temp,"node_modules/planstage");
+  const {createPlanStageCore}=await import(pathToFileURL(join(candidate,"dist/index.js")));
+  const root=join(temp,"new-change");
+  mkdirSync(root);
+  const {options,put}=project(root,{registry:"local",exclusivity:"task"});
+  const resultHash=sha("60");
+  const core=createPlanStageCore({...options,finishFacts:{criteria:{S:true}},archiveFacts:{required:true},
+    outcomeFacts:{result:resultHash},publication:{authorize:(_,route)=>route.mode==="local",
+      assess:()=>({result:sha(readFileSync(join(root,"src/timer")))})}});
+  const request=change(put,"trial",[{id:"S",kind:"stage",criterion:"Works",paths:["src/timer"]}]);
+  const begun=await startWork(core,request,"S");
+  assert.equal(begun.canEdit,true);
+  put("src/timer","60");
+  const done=await apply(core,{id:"trial",action:"finish",unit:"S",expected:begun.stamp});
+  const result=await apply(core,{id:"trial",action:"complete",expected:done.stamp});
+  assert.ok(result.receipt);
 });

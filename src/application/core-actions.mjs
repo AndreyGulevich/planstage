@@ -10,7 +10,7 @@ import {sha256} from "../kernel/hash.mjs";
 import {latestVerification} from "../kernel/events.mjs";
 import {coreEvent} from "../kernel/revisions.mjs";
 import {readBoundProject,policyProof} from "../kernel/project.mjs";
-import {resolveSettings} from "../kernel/settings.mjs";
+import {resolveSettings,writtenFinishSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
 import {workIdentity,holdsLease} from "../kernel/decision/authority.mjs";
 import {activeScope,beginAdmissions,finishReviews} from "../kernel/decision/review.mjs";
@@ -143,7 +143,11 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   if(!active?.snapshot) unwrap(failure("REVISION_SNAPSHOT","UNKNOWN"));
   const choice=reviewedChoice(unwrap(await state.snapshot(active.snapshot)));
   const {graph}=choice.effective;
-  const effective=unwrap(resolveSettings(project,graph,{},options.policy?.constraints));
+  // Только полностью записанный finish допускает старую ссылку. Даже для
+  // одной недостающей отметки нужен граф, пригодный для новой записи.
+  const effective=unwrap(recovery?.disposition==="after"
+    ? writtenFinishSettings(project,graph,options.policy?.constraints)
+    : resolveSettings(project,graph,{},options.policy?.constraints,stamp.id));
   const proof=bindingProof(binding,schemaHash);
   requireChange(same(proof,choice.proof),"OPENSPEC_CHANGED");
   const files=changeFiles(change);
@@ -722,7 +726,7 @@ export async function recoverFinish(options,row,identity,authorize) {
       });
     }
     if(!["writing","written"].includes(row.localPhase)) return failure("OUTCOME_UNKNOWN","UNKNOWN");
-    const work=await activeWork(options,{expected,unit},context,{row,saved});
+    const work=await activeWork(options,{expected,unit},context,{row,saved,disposition});
     const {plan,view}=work;
     const files=finishFiles(work);
     requireChange(same(files.saved,saved) && confirmedFinish(work.events,event,expected) &&

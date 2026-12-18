@@ -61,7 +61,7 @@ export async function prepareVerified(context,plan,proofs) {
   if(files["stages.yaml"]) {
     try {
       const graph=parse(contents.get("stages.yaml"));
-      validateStageGraph(graph);
+      validateStageGraph(graph,id);
       if(digest(graph)!==digest(plan)) return failure("GRAPH_MISMATCH");
     } catch {return failure("GRAPH_INVALID");}
   }

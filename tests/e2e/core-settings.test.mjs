@@ -270,3 +270,24 @@ test("R06 R08 R10 новый YAML исключает permissions, настрой
   for(const patch of [{permissions:{}},{units:[{...unit,permissions:{}}]},{coordination:null},
     {settings:{...graph.settings,coordination:{registry:"none"}}}]) blocked(load(patch));
 });
+
+test("F2 область соответствует графу",async()=>{
+  const {acceptanceScope}=await installedModule("kernel/decision/common");
+  const task={kind:"task",id:"T-01"};
+  const graph={units:[{kind:"stage",id:"S-1",criterion:"OK"},{...task,criterion:"OK"}],
+    requirements:[{id:"D1",area:"api",name:"Query",rule:"query",operation:"ADDED"}]};
+  const checkScope=scope=>resolveSettings(project,undefined,{...graph,settings:{acceptance:{mode:"manual",scope}}});
+  for(const scope of [task,{kind:"requirement",id:"D1"},{kind:"plan",id:"plan"},
+    "task","stage","group","requirement","plan"]) ready(checkScope(scope));
+  for(const scope of [{kind:"task",id:"missing"},{kind:"bogus",id:"S-1"},{kind:"task",id:"S-1"},
+    {kind:"requirement",id:"T-01"}]){
+    const result=checkScope(scope);
+    blocked(result,"INVALID_SETTINGS");
+    assert.equal(result.reasons[0].message,"settings.acceptance.scope");
+  }
+  // retired существует в истории решений, в stages.yaml задача выводится удалением.
+  assert.equal(acceptanceScope({units:[{...task,retired:true}]},task),undefined);
+  const retired=resolveSettings(project,ready(checkScope(task)).graph,{units:graph.units.slice(0,1)});
+  blocked(retired,"INVALID_SETTINGS");
+  assert.equal(retired.reasons[0].message,"settings.acceptance.scope");
+});

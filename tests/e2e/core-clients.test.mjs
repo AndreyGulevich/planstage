@@ -977,6 +977,192 @@ test("R12. Одинаковый ID в двух планах, истечение,
   assert.deepEqual(events.filter(e=>e.type==="begin"||e.type==="finish").map(e=>e.actor),["alice","bob","bob"]);
 });
 
+async function monitoredLease(t,activity,extra={}) {
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,control,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("worker");
+  const api=createCoreClient({...options,activity,...extra});
+  t.after(()=>api.close());
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const step={id:stamp.id,unit:"T-01",expected:stamp};
+  const {lease}=await call(api,{...step,action:"claim"});
+  const tick=async delta=>{
+    control.now+=delta;
+    t.mock.timers.tick(delta);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  const entry=async()=>ready(await registry(options).read()).value.entries.find(row=>row.unit===step.unit);
+  return {api,step,lease,tick,entry};
+}
+
+test("F3 begin на 19-й минуте сохраняет опрос на 20-й",async t=>{
+  const sign=t.mock.fn(()=>({working:false}));
+  const {api,step,lease,tick,entry}=await monitoredLease(t,sign);
+  await tick(600000);
+  assert.equal((await entry()).expiresAt,lease.expiresAt);
+  sign.mock.mockImplementation(()=>({checking:true}));
+  await tick(540000);
+  await call(api,{...step,action:"begin"});
+  await tick(60000);
+  assert.equal(sign.mock.callCount(),2);
+  assert.equal((await entry()).expiresAt,lease.expiresAt+1200000);
+});
+
+test("F3 параллельная задача и смена поколения во время опроса",async t=>{
+  let answer=Promise.withResolvers();
+  const sign=t.mock.fn(()=>answer.promise);
+  const {api,step,lease,tick,entry}=await monitoredLease(t,input=>input.unit==="T-01"?sign():{});
+  await tick(600000);
+  assert.equal(sign.mock.callCount(),1);
+  const neighbor={...step,unit:"T-02"};
+  await call(api,{...neighbor,action:"claim"});
+  const {stamp}=await call(api,{...neighbor,action:"begin"});
+  const version=ready(await api.read({id:step.id,action:"registry"})).registry.version;
+  answer.resolve({checking:true});
+  await tick(0);
+  assert.equal((await entry()).registryVersion,version+1);
+  assert.equal((await entry()).expiresAt,lease.expiresAt+600000);
+  assert.deepEqual((await entry()).expected,stamp);
+  assert.equal(sign.mock.callCount(),1);
+
+  answer=Promise.withResolvers();
+  await tick(600000);
+  assert.equal(sign.mock.callCount(),2);
+  const current={...step,expected:stamp};
+  await call(api,{...current,action:"release"});
+  const next=await call(api,{...current,action:"claim"});
+  assert.notEqual(next.lease.leaseGeneration,lease.leaseGeneration);
+  answer.resolve({checking:true});
+  await tick(599999);
+  assert.deepEqual(await entry(),next.lease);
+  assert.equal(sign.mock.callCount(),2);
+  await tick(1);
+  assert.equal(sign.mock.callCount(),3);
+  assert.equal((await entry()).expiresAt,next.lease.expiresAt+600000);
+});
+
+for(const concurrent of ["begin","revise"])
+test("F3 "+concurrent+" между чтением реестра и preview renew",async t=>{
+  const started=Promise.withResolvers(),answer=Promise.withResolvers();
+  const pauses=[],versions=[];
+  const sign=t.mock.fn(()=>({working:true}));
+  const {api,step,lease,tick,entry}=await monitoredLease(t,input=>input.unit==="T-01"?sign():{},{
+    onPause:result=>pauses.push(result),
+    observe:async({action,phase,stamp,unit})=>{
+      if(action==="renew"&&phase==="preview"&&unit==="T-01") {
+        versions.push(stamp.stateVersion);
+        if(versions.length===1) {
+          started.resolve();
+          await answer.promise;
+        }
+      }
+      return {};
+    }
+  });
+  const neighbor={...step,unit:"T-02"};
+  if(concurrent==="begin") await call(api,{...neighbor,action:"claim"});
+  await tick(600000);
+  await started.promise;
+  if(concurrent==="revise") {
+    const {stamp}=await call(api,{id:step.id,expected:step.expected,action:"revise",
+      graph:{noDeltaReason:"Changed assumptions"}});
+    assert.notEqual(stamp.revision,step.expected.revision);
+    answer.resolve();
+    await tick(0);
+    await tick(600000);
+    assert.deepEqual(pauses.map(row=>row.reasons[0].code),["STALE_REVISION"]);
+    assert.deepEqual(versions,[step.expected.stateVersion]);
+    assert.equal(sign.mock.callCount(),1);
+    assert.equal((await entry()).expiresAt,lease.expiresAt);
+    return;
+  }
+  const {stamp}=await call(api,{...neighbor,action:"begin"});
+  const version=ready(await api.read({id:step.id,action:"registry"})).registry.version;
+  answer.resolve();
+  await tick(0);
+  assert.deepEqual(pauses,[]);
+  assert.deepEqual(versions,[step.expected.stateVersion,stamp.stateVersion]);
+  assert.equal((await entry()).registryVersion,version+1);
+  assert.deepEqual((await entry()).expected,stamp);
+  assert.equal((await entry()).expiresAt,lease.expiresAt+600000);
+  assert.equal(sign.mock.callCount(),1);
+  await tick(600000);
+  assert.equal(sign.mock.callCount(),2);
+  assert.equal((await entry()).expiresAt,lease.expiresAt+1200000);
+});
+
+test("F3 ручной renew задаёт новый срок опроса, закрытие отменяет ожидающий ответ",async t=>{
+  const answer=Promise.withResolvers();
+  const sign=t.mock.fn(()=>answer.promise);
+  const {api,step,tick,entry}=await monitoredLease(t,sign);
+  await tick(540000);
+  const {lease}=await call(api,{...step,action:"renew"});
+  await tick(599999);
+  assert.equal(sign.mock.callCount(),0);
+  await tick(1);
+  assert.equal(sign.mock.callCount(),1);
+  api.close();
+  answer.resolve({working:true});
+  await tick(0);
+  assert.deepEqual(await entry(),lease);
+});
+
+test("F3 ручной renew во время опроса исключает параллельный запрос активности",async t=>{
+  const answer=Promise.withResolvers();
+  const sign=t.mock.fn(()=>answer.promise);
+  const {api,step,tick,entry}=await monitoredLease(t,sign);
+  await tick(600000);
+  assert.equal(sign.mock.callCount(),1);
+  const {lease}=await call(api,{...step,action:"renew"});
+  await tick(600000);
+  assert.equal(sign.mock.callCount(),1);
+  assert.deepEqual(await entry(),lease);
+  answer.resolve({working:true});
+  await tick(0);
+  assert.equal(sign.mock.callCount(),2);
+  assert.equal((await entry()).expiresAt,lease.expiresAt+600000);
+});
+
+test("F3 запоздалый UNKNOWN при просмотре renew сохраняет ключ потерянного release",async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,state,stamp}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const started=Promise.withResolvers(),answer=Promise.withResolvers();
+  const lost={status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
+  let reads;
+  const api=createCoreClient({...client("worker"),state:{...state,registry:identity=>{
+    const real=state.registry(identity);
+    return {...real,read:()=>{
+      // Первое чтение в maintain получает состояние, второе проверяет renew.
+      if(reads!==undefined&&++reads===2) {
+        started.resolve();
+        return answer.promise;
+      }
+      return real.read();
+    },transition:async(...args)=>{
+      const result=await real.transition(...args);
+      return args[0].action==="release"?lost:result;
+    }};
+  }}});
+  t.after(()=>api.close());
+  const step={id:stamp.id,unit:"T-01",expected:stamp};
+  await call(api,{...step,action:"claim"});
+  const neighbor={...step,unit:"T-02"};
+  await call(api,{...neighbor,action:"claim"});
+  const release={...neighbor,action:"release"};
+  const {digest,operationId}=ready(await api.preview(release));
+  reads=0;
+  const pending=api.maintain(step,{working:true});
+  await started.promise;
+  assert.equal((await api.apply({...release,digest,operationId})).status,"UNKNOWN");
+  answer.resolve(lost);
+  assert.equal((await pending).status,"UNKNOWN");
+  const resumed=ready(await api.resumeLease());
+  assert.equal(resumed.lease.operationId,operationId);
+  assert.equal(resumed.lease.action,"release");
+});
+
 test("R23 R33. Таймер ждёт треть срока, без активности не продлевает, после закрытия не остаётся",async t=>{
   const {activeFinish}=await import("../helpers/core-finish.mjs");
   const {client,stamp,control,registry}=await activeFinish(t,{exclusivity:"task"});

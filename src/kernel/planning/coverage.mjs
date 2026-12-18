@@ -130,7 +130,9 @@ function contradicts(report,item) {
 function verdict(row,pair,check,exact) {
   const {report}=row;
   const matches=(report.cases??[]).filter(c=>pairMatches(pair,c));
-  if(!pair.scenario&&!pair.question&&!report.cases && pair.local) matches.push(report);
+  if(!pair.scenario&&!pair.question&&!report.cases&&pair.local&&
+    (report.environment===undefined||report.environment===pair.environment)&&
+    (report.platform===undefined||report.platform===pair.platform)) matches.push(report);
   const applied=c=>!c.revoked&&!c.skipped&&(!exact||filled(pair.build)&&(c.build??report.build)===pair.build);
   const current=matches.filter(applied);
   for(const c of current) if(filled(c.observed)&&(c.passed===false||

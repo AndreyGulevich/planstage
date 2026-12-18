@@ -5,6 +5,7 @@ import {parse,stringify} from "yaml";
 import {safe,stat} from "../config/roots.mjs";
 import {proposeBindings} from "../kernel/planning/authoring.mjs";
 import {readBoundProject,readStageGraph} from "../kernel/project.mjs";
+import {acceptanceScope} from "../kernel/decision/common.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
 import {trackVerified,withVerifiedBinding} from "./core-root.mjs";
@@ -101,12 +102,20 @@ async function buildPreview(options,input,operationId) {
       requireChange(same(proof,original.choice.proof) &&
         files[".openspec.yaml"]?.toString("base64")===original.after[".openspec.yaml"],"OPENSPEC_CHANGED");
       requireChange(!files["stages.yaml"],"GRAPH_EXISTS");
-      requireChange(!Object.hasOwn(patch,"type")&&!Object.hasOwn(patch,"settings"),"SAVED_CHOICE");
+      requireChange(!Object.hasOwn(patch,"type"),"SAVED_CHOICE");
+      if(Object.hasOwn(patch,"settings")) {
+        // У старого черновика без stages.yaml ещё нет пути через revise.
+        // Можно заменить лишь ошибочную ссылку, остальные настройки заморожены.
+        const prior=saved.settings.acceptance.scope;
+        const scope=patch.settings?.acceptance?.scope;
+        requireChange(prior && typeof prior==="object" && !acceptanceScope({...saved,id},prior) &&
+          scope && typeof scope==="object" && same(patch.settings,{acceptance:{scope}}),"SAVED_CHOICE");
+      }
     }
     const before=create?{}:files;
     if(before["stages.yaml"]) saved=unwrap(readStageGraph(binding,{...projectBinding,id,
       fingerprint:binding.fingerprint,graphHash:sha256(before["stages.yaml"])},options.policy?.declarations));
-    const effective=unwrap(resolveSettings(project,saved,patch,options.policy?.constraints));
+    const effective=unwrap(resolveSettings(project,saved,patch,options.policy?.constraints,id));
     if(before["stages.yaml"]) requireChange(same(saved,effective.graph),"GRAPH_MISMATCH");
     let tasks=[],after=files;
     if(create) {

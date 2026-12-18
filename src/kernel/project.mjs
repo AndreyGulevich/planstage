@@ -118,7 +118,7 @@ export function singleObserver(options) {
 // Форматы OpenSpec. Авторитетная привязка и хеши приходят из подтверждённого снимка.
 import {realpathSync} from "node:fs";
 import {sha256} from "./hash.mjs";
-import {validateProjectConfig,validateStageGraph,registerDeclarations} from "./settings.mjs";
+import {validateProjectConfig,validateSavedGraph,validateStageGraph,registerDeclarations} from "./settings.mjs";
 
 function strictYaml(raw,path) {
   const doc=parseDocument(raw,{stringKeys:true,uniqueKeys:true});
@@ -206,7 +206,7 @@ export function readBoundProject(options,binding=options.projectBinding) {
   return readProjectConfig(options.root,options.projectBinding,binding,options.policy?.declarations);
 }
 
-export function readStageGraph(binding,expected,client){
+export function readStageGraph(binding,expected,client,{forRevision=false}={}){
   const path="openspec/changes/"+binding.id+"/stages.yaml";
   try{
     if(!expected?.graphHash||!expected.project||!expected.fingerprint) return failure("GRAPH_UNCONFIRMED","UNKNOWN",path);
@@ -219,7 +219,8 @@ export function readStageGraph(binding,expected,client){
     if(raw===null) return failure("GRAPH_MISSING","UNKNOWN",path);
     if(sha256(raw)!==expected.graphHash) return failure("GRAPH_CHANGED","BLOCKED",path);
     const value=strictYaml(raw,path);
-    validateStageGraph(value);
+    if(forRevision) validateSavedGraph(value);
+    else validateStageGraph(value,binding.id);
     return {status:"READY",value};
   }catch(error){ return configError(path,error); }
 }

@@ -76,23 +76,43 @@ async function observations(n) {
     execFileSync("git",["init","-q"],{cwd:root,env:isolated(root)});
     const {id,first}=await active(root,n,true);
     let calls=0,groups=0,rows=0;
-    const observe=()=>{calls++;return {};};
+    const trace=[];
+    const observe=request=>{calls++;trace.push(request);return {};};
     const observeMany=async ({revision,requests})=>{
       groups++;
+      assert.equal(requests.length,1);
+      assert.equal(requests[0].revision,revision);
+      trace.push(...requests);
       rows+=requests.length;
       return {revision,results:Object.fromEntries(requests.map(({key})=>[key,{key,revision}]))};
     };
     for(const options of [{observe},{observeMany}]) {
       const api=createPlanStageCore({root,...options});
       for(const action of ["status","next","context"]) {
-        calls=groups=rows=bytes=0;
+        calls=groups=rows=bytes=trace.length=0;
         const start=performance.now();
         const result=ready(await api.read({id,action}));
         const ms=+(performance.now()-start).toFixed(2);
         if(action==="status") assert.equal(result.plan.units.length,n);
         else assert.equal(result.choice.id,first);
-        const expected=action==="status"?2:3;
+        // До чтения плана проверяется доступ без снимка, затем по его редакции.
+        const {stamp}=result;
+        assert.equal(stamp.id,id);
+        const sequence=[["read",action,undefined,undefined],["read",action,undefined,stamp]];
+        if(action!=="status") sequence.push(["preview","begin",first,stamp]);
+        if(action==="context") sequence.push(["read","history",undefined,stamp],["read","checks",undefined,stamp]);
+        const expected=sequence.length;
         assert.deepEqual([calls,groups,rows],options.observe?[expected,0,0]:[0,expected,expected]);
+        assert.deepEqual(trace.map(q=>[q.phase,q.action,q.unit,q.stamp]),sequence);
+        assert.notEqual(trace[0].revision,trace[1].revision);
+        for(const [index,q] of trace.entries()) {
+          assert.equal(q.project,"bench");
+          assert.equal(q.id,id);
+          assert.match(q.revision,/^[a-f0-9]{64}$/);
+          if(index) assert.equal(q.revision,trace[1].revision);
+          if(options.observeMany) assert.match(q.key,/^[a-f0-9]{64}$/);
+        }
+        if(options.observeMany) assert.equal(new Set(trace.map(q=>q.key)).size,expected);
         console.log(JSON.stringify({version,node:process.version,n,action,calls,groups,rows,ms,bytes}));
       }
     }
@@ -109,7 +129,7 @@ if(process.argv[3]==="--observations") {
     run("git","-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","init","--allow-empty");
     const id="PLAN-20261215-TIMER";
     const path=(...p)=>join(root,"docs/plans",...p);
-    let list,next,context;
+    let list,status,explore,next,context;
     if(legacy) {
       installLegacy(root,{schema:"strict"});
       const api=createPlanStage({root});
@@ -132,6 +152,14 @@ if(process.argv[3]==="--observations") {
       list=async()=>{
         const result=ready(await api.read());
         assert.deepEqual(result.plans.map(row=>row.id),[id]);
+      };
+      status=async()=>{
+        const result=ready(await api.read({action:"status",id}));
+        assert.equal(result.stamp.id,id);
+        assert.equal(result.plan.units.length,stages);
+        assert.equal(result.plan.units[0].id,first);
+      };
+      explore=async()=>{
         const archive=ready(await api.read({action:"explore",query:"Таймер"}));
         assert.equal(archive.partial,false);
         assert.equal(archive.items.filter(row=>row.kind==="history").length,count);
@@ -140,7 +168,11 @@ if(process.argv[3]==="--observations") {
       context=async()=>assert.equal(ready(await api.read({action:"context",unit:first,id})).choice.id,first);
     }
     await measure("startup",count,()=>run(process.execPath,cli,"--version"));
-    await measure("catalog",count,list);
+    await measure("list",count,list);
+    if(!legacy) {
+      await measure("status",count,status);
+      await measure("explore",count,explore);
+    }
     await measure("next",count,next);
     await measure("context",count,context);
   } finally {fs.rmSync(root,{recursive:true,force:true});}

@@ -1,3 +1,4 @@
+import {requiredCases} from "./required.mjs";
 import {isAbsolute} from "node:path";
 import {pathToFileURL} from "node:url";
 
@@ -38,6 +39,40 @@ export function trialExitCode(cases) {
     if(row.limitations.length || row.actual!==row.expected || row.actual==="UNKNOWN"&&!row.reasons.length) unknown=true;
   }
   return unknown?2:0;
+}
+
+const key=row=>row.client+"/"+row.scenario;
+const reference=new Map(requiredCases.map(row=>[key(row),row]));
+const validTarget=row=>row && code(row.client) && code(row.scenario) &&
+  ["local","simulation","real"].includes(row.environment);
+
+export function qualificationExitCode(cases,required,packageDigest) {
+  if(typeof packageDigest!=="string" || !/^[a-f0-9]{64}$/.test(packageDigest)) return 1;
+  if(!Array.isArray(required) || !required.length || !Array.isArray(cases)) return 2;
+  const targets=new Map();
+  for(const row of required) {
+    if(!validTarget(row) || targets.has(key(row))) return 1;
+    targets.set(key(row),row.environment);
+  }
+  const seen=new Set();
+  let missing=false;
+  for(const row of cases) {
+    if(row?.packageDigest!=null && row.packageDigest!==packageDigest || row?.manualShaEdits) return 1;
+    if(!validTarget(row) || !complete(row)) {missing=true;continue;}
+    const id=key(row);
+    if(!targets.has(id) || seen.has(id)) return 1;
+    seen.add(id);
+    if(targets.get(id)!==row.environment) {missing=true;continue;}
+    const {expected="READY",reason,effects,minEffects,actorRole,policy,exactReasons}=reference.get(id)??{};
+    if(actorRole && actorRole!==row.actorRole || policy && policy!==row.policy) return 1;
+    if(effects!==undefined && (row.effects>effects || row.actual===expected && row.effects!==effects)) return 1;
+    if(minEffects!==undefined && row.actual===expected && row.effects<minEffects) return 1;
+    if(row.expected!==expected || row.actual!==expected && row.actual!=="UNKNOWN") return 1;
+    if(row.limitations.length || row.actual!==expected || reason && !row.reasons.length) missing=true;
+    else if(reason && !row.reasons.includes(reason)) return 1;
+    else if(exactReasons && row.reasons.length!==(reason?1:0)) return 1;
+  }
+  return missing || seen.size!==targets.size?2:0;
 }
 
 function unavailable(reason) {

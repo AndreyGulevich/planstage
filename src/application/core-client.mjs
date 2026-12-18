@@ -50,23 +50,44 @@ export function createCoreClient(options) {
     if(fence && monitors.get(fence.leaseId)?.lease.leaseGeneration===fence.leaseGeneration) stop(fence.leaseId);
     return result;
   }
-  function watch(lease,now=lease?.now,resuming=false) {
+  function watch(lease,now=lease?.now,resuming=false,retry=false) {
     if(!options.activity||!lease||closed||uncertain) return;
-    const {leaseId:key,unit,expected}=lease;
-    const step={id:expected.id,unit,expected};
+    const key=lease.leaseId;
+    const current=monitors.get(key);
+    // Новая отметка состояния не меняет ни срок опроса, ни уже запрошенный
+    // ответ. Подтверждённое продление имеет собственный operationId.
+    const sameLease=current&&current.lease.leaseGeneration===lease.leaseGeneration;
+    if(sameLease&&!resuming&&current.lease.operationId===lease.operationId) {
+      current.lease=lease;
+      return;
+    }
     stop(key);
-    const interval=Math.max(1,lease.renewAt>now?lease.renewAt-now:resuming?1:Math.min(lease.expiresAt-now,lease.renewAt-lease.now));
-    const timer=setTimeout(async()=>{
-      if(monitors.get(key)?.timer!==timer||closed||uncertain) return;
+    const interval=retry?100:lease.renewAt>now?lease.renewAt-now:resuming?1:
+      Math.min(lease.expiresAt-now,lease.renewAt-lease.now);
+    // Ручное продление меняет срок, но не отменяет вызванную activity.
+    // Дожидаемся её завершения, не используя устаревшие признаки работы.
+    const monitor={lease,pollAt:now+Math.max(1,interval),pending:sameLease?current.pending:undefined};
+    const active=()=>monitors.get(key)===monitor&&!closed&&!uncertain;
+    const step=()=>{
+      const {unit,expected}=monitor.lease;
+      return {id:expected.id,unit,expected};
+    };
+    monitor.timer=setTimeout(async()=>{
+      if(!active()) return;
+      if(monitor.pending) await monitor.pending;
+      if(!active()) return;
       let signs;
-      try {signs=await options.activity(structuredClone(step));}
+      const done=Promise.withResolvers();
+      monitor.pending=done.promise;
+      try {signs=await options.activity(structuredClone(step()));}
       catch {signs={};}
-      if(monitors.get(key)?.timer!==timer||closed||uncertain) return;
+      finally {monitor.pending=undefined;done.resolve();}
+      if(!active()) return;
 
       while(inFlight) await registryIdle;
-      if(monitors.get(key)?.timer!==timer||closed||uncertain) return;
-      const result=await maintain(step,signs,key);
-      if(monitors.get(key)?.timer!==timer) return;
+      if(!active()) return;
+      const result=await maintain(step(),signs,monitor);
+      if(monitors.get(key)!==monitor) return;
       if(uncertain) {
         options.onPause?.(result);
         return;
@@ -74,12 +95,12 @@ export function createCoreClient(options) {
       stop(key);
       if(result.status!=="READY"&&!closed&&!uncertain&&
         (inFlight||["REGISTRY_CONFLICT","STALE_PREVIEW","LEASE_UNCONFIRMED"].includes(result.reasons[0]?.code))) {
-        watch({...lease,renewAt:now+100},now);
+        watch(monitor.lease,monitor.pollAt,false,true);
       } else if(result.status!=="READY") options.onPause?.(result);
       else if(result.lease.leaseId===key) watch(result.lease,result.registryNow);
-    },Math.min(interval,2147483647));
-    timer.unref();
-    monitors.set(key,{timer,lease});
+    },Math.min(monitor.pollAt-now,2147483647));
+    monitor.timer.unref();
+    monitors.set(key,monitor);
   }
   async function queueAfter(input,result) {
     // Читаем общую очередь, но никогда не запускаем предложенного соседа.
@@ -144,8 +165,12 @@ export function createCoreClient(options) {
     if(result.status==="READY"&&["begin","finish","progress"].includes(action)&&monitors.size) {
       const current=await api.read({action:"registry",id});
       if(current.status!=="READY") return {...current,canEdit:false};
-      for(const row of current.registry.entries) if(monitors.has(row.leaseId))
-        watch({...row,expected:current.stamp},current.registry.now);
+      for(const row of current.registry.entries) {
+        const monitor=monitors.get(row.leaseId);
+        if(!monitor) continue;
+        if(monitor.lease.leaseGeneration!==row.leaseGeneration) stop(row.leaseId);
+        else watch({...row,expected:current.stamp},current.registry.now);
+      }
     }
     if(result.status==="READY"&&action==="finish") {
       const queue=await api.read({id,action:"next"});
@@ -202,9 +227,9 @@ export function createCoreClient(options) {
     for(const [key,{lease}] of [...monitors]) {
       const current=views.get(lease.expected.id);
       const live=current.registry.entries.find(row=>row.leaseId===key&&row.leaseGeneration===lease.leaseGeneration);
-      stop(key);
       if(live&&sameRevision(lease.expected,current.stamp))
         watch({...live,expected:current.stamp},current.registry.now,true);
+      else stop(key);
     }
     return true;
   }
@@ -250,23 +275,38 @@ export function createCoreClient(options) {
       return {...result,lease:live,canEdit:false,nextActions:["context"]};
     } finally {inFlight=false;unlock();}
   }
-  async function maintain({id,unit,expected},activity,key=undefined) {
-    if(uncertain||closed||inFlight) return paused();
-    const view=await api.read({id,action:"registry"});
-    // Самостоятельно учитываем только соседние записи состояния в той
-    // же редакции. Новое поколение или замысел требуют новой сверки.
-    const stamp=view.status==="READY"&&sameRevision(expected,view.stamp)?view.stamp:expected;
-    const input={id,unit,expected:stamp,action:"renew"};
-    const preview=view.status==="READY"?await api.preview(input):view;
-    if(preview.status!=="READY") {
-      if(preview.status==="UNKNOWN") uncertain={input};
-      return {...preview,canEdit:false};
+  async function maintain({id,unit,expected},activity,monitor=undefined) {
+    const interrupted=()=>uncertain||closed||inFlight||monitor&&monitors.get(monitor.lease.leaseId)!==monitor;
+    const matches=lease=>lease.leaseId===monitor.lease.leaseId&&lease.leaseGeneration===monitor.lease.leaseGeneration;
+    let stale;
+    while(!interrupted()) {
+      const view=await api.read({id,action:"registry"});
+      if(interrupted()) return paused();
+      // Соседний begin может опередить как preview, так и сам renew.
+      // Повторяем лишь при строгом росте версии состояния той же выдачи.
+      const current=view.status==="READY"&&sameRevision(expected,view.stamp);
+      if(stale&&view.status==="READY"&&(!current||view.stamp.stateVersion<=expected.stateVersion||
+        !view.registry.entries.some(matches))) return stale;
+      if(current) expected=view.stamp;
+      const input={id,unit,expected,action:"renew"};
+      const preview=view.status==="READY"?await api.preview(input):view;
+      if(interrupted()) return paused();
+      let result;
+      if(preview.status!=="READY") {
+        if(preview.status==="UNKNOWN") uncertain={input};
+        result={...preview,canEdit:false};
+      } else {
+        const {lease}=preview;
+        if(monitor&&!matches(lease))
+          return {...failure("LEASE_REQUIRED"),canEdit:false,nextActions:["next"]};
+        if(view.registry.now<lease.renewAt || activity?.working!==true&&activity?.checking!==true)
+          return {...preview,lease:{...lease,expected:view.stamp},registryNow:view.registry.now};
+        result=await apply(confirmation(input,preview));
+      }
+      if(!monitor||!current||result.status!=="BLOCKED"||result.reasons[0]?.code!=="STALE_REVISION") return result;
+      stale=result;
     }
-    const {lease}=preview;
-    if(key&&lease.leaseId!==key) return {...failure("LEASE_REQUIRED"),canEdit:false,nextActions:["next"]};
-    if(view.registry.now<lease.renewAt || activity?.working!==true&&activity?.checking!==true)
-      return {...preview,lease:{...lease,expected:view.stamp},registryNow:view.registry.now};
-    return apply(confirmation(input,preview));
+    return paused();
   }
   return Object.freeze({
     read,

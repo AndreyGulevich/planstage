@@ -422,3 +422,30 @@ test("III-4 R32 первая отметка требует подтвержде�
   assert.equal((await prepareFinish(b,input)).status,"UNKNOWN");
   ready(await prepareFinish(o,input));
 });
+test("F1 общий отчёт не переносится между платформами",async t=>{
+  const target={environment:"local",platform:"windows"};
+  for(const [fields,exactBuild,accepted] of [
+    [{environment:"prod",platform:"android"},false,false],
+    [{environment:"local",platform:"android"},true,false],
+    [{environment:"prod",platform:"windows"},true,false],
+    [{platform:"android"},false,false],
+    [{environment:"prod"},false,false],
+    [target,true,true],
+    [{},true,true]
+  ]) await t.test(JSON.stringify(fields),async t=>{
+    const {reports,runners,run,read}=fixture(t,{checks:[{id:"C",unit:"T",type:"e2e",required:true}],
+      deltas:[],settings:{exactBuild}});
+    runners.C.targets=[target];
+    reports.C=result([{}],{cases:undefined,...(exactBuild&&{build:"build1"}),...fields});
+    const attempt=await run();
+    assert.equal(attempt.observations.length,1);
+    for(const decision of [attempt.decision,read(attempt.observations)]) {
+      if(accepted) assert.equal(ready(decision).covered,1);
+      else {
+        assert.equal(decision.status,"UNKNOWN");
+        assert.equal(decision.report.covered,0);
+        assert.equal(decision.report.gaps[0].code,"NOT_OBSERVED");
+      }
+    }
+  });
+});

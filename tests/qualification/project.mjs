@@ -52,3 +52,13 @@ export function change(put,id,units) {
   write('tasks.md','## 1. Update\n'+units.map((u,i)=>'- [ ] 1.'+(i+1)+' Change timer '+u.id+'\n').join(''))
   return {id,action:'attach',graph:{units,noDeltaReason:'Internal change'}}
 }
+
+export async function startWork(core,request,unit) {
+  const {id}=request
+  const draft=await apply(core,request)
+  const active=await apply(core,{id,action:'activate',expected:draft.stamp})
+  const step={id,unit,expected:active.stamp}
+  const claim=await apply(core,{...step,action:'claim'})
+  assert.ok(claim.lease?.leaseId)
+  return apply(core,{...step,action:'begin'})
+}

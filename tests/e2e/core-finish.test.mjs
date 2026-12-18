@@ -718,3 +718,23 @@ for(const reverse of [false,true]) test("R18 R31 явная зависимост
   assert.equal(ready(await nextWork(b,{expected})).id,"B");
   assert.equal((await claim("B")).status,"READY");
 });
+test("F1 finish требует целевую платформу",async t=>{
+  const {runCoverage}=await installedModule("application/core-extension-results");
+  const checks=[{id:"C",unit:"T-01",type:"e2e",required:true}];
+  const {client,state,stamp,read,original}=await activeFinish(t,{checks});
+  const o=client("a");
+  const {events}=ready(await state.inspect(stamp));
+  const {choice}=ready(await state.snapshot(events.find(e=>e.type==="activate").snapshot));
+  for(const platform of ["android","windows"]) {
+    o.operationId="run-"+platform;
+    o.runners={C:{version:"v1",targets:[{environment:"local",platform:"windows"}],
+      run:()=>({passed:true,complete:true,observed:"ok",environment:"local",platform,
+        selected:1,executed:1,failed:0,skipped:0})}};
+    const {observations}=await runCoverage({...choice,stamp},o);
+    o.finishFacts.observations=observations;
+    const decision=await prepareFinish(o,{expected:stamp,unit:"T-01"});
+    if(platform==="android") fail(decision,"UNKNOWN","CHECK_REQUIRED");
+    else ready(decision);
+    assert.deepEqual(read(o),Buffer.from(original));
+  }
+});
