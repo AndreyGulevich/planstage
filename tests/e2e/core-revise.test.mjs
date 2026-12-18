@@ -84,6 +84,24 @@ test("N29 N30 ручная замена не отменяет два голос�
   fail(await confirm(o,after),"QUORUM_MISSING");
 });
 
+test("B3. Поздний спорный голос не позволяет снизить кворум по прежнему просмотру",async t=>{
+  const {o,stamp}=await draft(t,{settings:{review:review(2)}});
+  const before=await activate(o,stamp,"bob","carol");
+  const p=await preview(o,request(before,"revise",{graph:{settings:{review:review(1)}}}));
+  const [bob,carol,dana]=votes(p.scope.target,"bob","carol","dana");
+  const refusal={...carol,decision:"rejected",at:"2025-01-02T00:00:00Z"};
+  const conflict={...refusal,unavailable:true};
+  o.revisionFacts.reviews=[bob,carol,refusal];
+  fail(await confirm(o,p),"APPROVAL_REJECTED");
+  for(const reviews of [[bob,carol,conflict],[conflict,carol,bob]]) {
+    o.revisionFacts.reviews=reviews;
+    fail(await confirm(o,p),"APPROVAL_INCOMPLETE","UNKNOWN");
+    assert.equal(ready(await o.state.read(before)).revision,before.revision);
+  }
+  o.revisionFacts.reviews=[bob,carol,conflict,dana];
+  assert.equal(ready(await confirm(o,p)).stamp.revision,before.revision+1);
+});
+
 test("N11 две копии предлагают разные правки, N32 изменение предложения до записи",async t=>{
   const source=localRevisionSource(temporaryProject(t).root);
   const {root,o,stamp,put}=await draft(t,{settings:{review:review(1)}},source);

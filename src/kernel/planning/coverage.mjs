@@ -102,14 +102,14 @@ function supersedes(row,old) {
     compareDecisionTimes(row.observedAt,old.observedAt)>=0;
 }
 
-function latest(rows) {
+function latest(rows,replaces) {
   const available=new Map(rows.map(row=>[row.integrity,row]));
   // Номер попытки не является часами. Только явная связь для того же
   // входа и полного запуска позволяет заменить прежнее свидетельство.
   const current=new Map(available);
   for(const row of available.values()) if(row.mode==='final') for(const id of row.previous) {
     const old=available.get(id);
-    if(old&&supersedes(row,old))
+    if(old&&supersedes(row,old)&&(!replaces||replaces(row,old)))
       current.delete(id);
   }
   return [...current.values()];
@@ -147,6 +147,37 @@ function verdict(row,pair,check,exact) {
   return {observed:c.observed,artifact:c.artifact??report.artifact,limitations:c.limitations??report.limitations};
 }
 
+function confirmedReport(check,r) {
+  return r.complete===true&&!r.failed&&!r.skipped&&
+    !r.cases?.some(c=>c.revoked||c.skipped||c.passed!==true||!filled(c.observed)||contradicts(r,c))&&
+    verified({...check,scenarios:[]},r);
+}
+
+function caseTarget(report,c) {
+  return {...c,environment:c.environment??report.environment,platform:c.platform??report.platform};
+}
+
+// Общий отказ без разбивки по случаям требует повтора на всех
+// затронутых целях. Для известного сбоя нужен именно этот случай.
+function coversFailure(previous,next,check,targets,cases) {
+  if(previous.cases?.some(c=>contradicts(previous,c))) return false;
+  const failures=previous.cases?.filter(c=>c.passed===false);
+  const retry={report:{...next.report,cases:next.report.cases?.map(c=>caseTarget(next.report,c))}};
+  if(failures?.length) {
+    for(const failure of failures) {
+      const pair=caseTarget(previous,failure);
+      if(!filled(pair.environment)||!filled(pair.platform)||
+        retry.report.cases?.filter(c=>pairMatches(pair,c)).length!==1) return false;
+    }
+    if(!(previous.failed>failures.length)) return true;
+  }
+  const expected=filled(previous.environment)&&filled(previous.platform)?[previous]:targets.filter(t=>
+    (previous.environment===undefined||previous.environment===t.environment)&&
+    (previous.platform===undefined||previous.platform===t.platform));
+  return expected.length>0&&expected.every(({environment,platform})=>cases.every(c=>
+    !verdict(retry,{...c,environment,platform,local:targets.length===1&&environment==='local'},check,false).code));
+}
+
 // Повтор проверки без свидетельства о том же критерии не снимает
 // опровержение. Для общего отчёта допустима единственная заявленная среда.
 function violations(rows,input,check,graph,build) {
@@ -172,9 +203,7 @@ function violations(rows,input,check,graph,build) {
       const pair={delta:item.delta,question:item.question,scenario:item.scenario,environment,platform};
       const resolved=filled(environment)&&filled(platform)&&rows.some(next=>{
         const r=next.report;
-        if(!supersedes(next,row)||r.complete!==true||r.failed||r.skipped||
-          r.cases?.some(c=>c.revoked||c.skipped||c.passed!==true||!filled(c.observed)||contradicts(r,c))||
-          !verified({...check,scenarios:[]},r)) return false;
+        if(!supersedes(next,row)||!confirmedReport(check,r)) return false;
         return [r,...r.cases??[]].some(c=>c.criterion===item.violates&&c.passed===true&&filled(c.observed)&&
           !c.violates&&!c.skipped&&!c.revoked&&matchesBuild(c,r)&&pairMatches(pair,target(c,r)));
       });
@@ -211,24 +240,32 @@ function assess(plan,selection,expected,observations,recorded) {
       report.refuted.push(finding);
       issue('CRITERION_REFUTED',finding.violates,'BLOCKED');
     }
-    const reported=supported.filter(({report:r})=>r.complete===true||r.passed===false||r.failed>0||
-      !required&&r.cases?.some(c=>c.passed===false));
-    for(const row of latest(reported)) {
-      const r=row.report;
+    // Отказ снимает только применимый повтор. Чужая сборка не должна
+    // вытеснять прежнее свидетельство даже при явной связи previous.
+    const reported=supported.filter(({report:r})=>{
       const failure=r.passed===false||r.failed>0;
+      if(!required) return failure||r.complete===true||r.cases?.some(c=>c.passed===false);
       const applicable=!exactBuild||filled(facts.build)&&(r.build===facts.build||
         r.build===undefined&&r.cases?.length&&r.cases.every(c=>c.build===facts.build));
+      return applicable&&(failure||confirmedReport(check,r));
+    });
+    const targets=input?.targets;
+    const validTargets=Array.isArray(targets)&&targets.length&&targets.every(t=>filled(t?.environment)&&filled(t.platform));
+    const cases=required&&casesFor(check,expected,selection.experiments,plan.deltas??[]);
+    const replaces=required?(next,{report:old})=>
+      !(old.passed===false||old.failed>0)||validTargets&&confirmedReport(check,next.report)&&
+        coversFailure(old,next,check,targets,cases):undefined;
+    for(const row of latest(reported,replaces)) {
+      const r=row.report;
+      const failure=r.passed===false||r.failed>0;
       if(!required&&(failure||r.cases?.some(c=>c.passed===false)))
         report.warnings.push({check:id,attempt:row.attempt,code:'OPTIONAL_FAILED'});
-      if(required&&failure&&applicable) {
+      if(required&&failure) {
         report.refuted.push({check:id,attempt:row.attempt,observed:r.observed});
         issue('CHECK_FAILED',id,'BLOCKED');
       }
     }
     if(!required) continue;
-    const targets=input?.targets;
-    const validTargets=Array.isArray(targets)&&targets.length&&targets.every(t=>filled(t?.environment)&&filled(t.platform));
-    const cases=casesFor(check,expected,selection.experiments,plan.deltas??[]);
     for(const c of cases) for(const target of validTargets?targets:[{}]) {
       const pair={check:id,...c,environment:target.environment,platform:target.platform,
         local:targets?.length===1&&target.environment==='local',build:exactBuild?facts.build:undefined};

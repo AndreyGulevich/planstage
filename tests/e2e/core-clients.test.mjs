@@ -996,6 +996,45 @@ async function monitoredLease(t,activity,extra={}) {
   return {api,step,lease,tick,entry};
 }
 
+for(const [mode,monitored] of [["live",false],["expired",true],["reclaimed",false],["same-session",true],["unavailable",true]])
+test("B2 begin сверяет право правок после фиксации · "+mode,async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,state,control,lease,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("worker");
+  const step={id:stamp.id,unit:"T-01",expected:stamp};
+  let expiresAt,committed;
+  const delayed={...state,async commit(...args){
+    const reply=await state.commit(...args);
+    if(reply.status==="READY"&&args[0].work?.action==="begin") {
+      committed=reply.value;
+      if(["expired","reclaimed","same-session"].includes(mode)) control.now=expiresAt;
+      if(mode==="same-session") await lease(options,committed);
+      if(mode==="reclaimed") await lease(client("other"),committed);
+    }
+    return reply;
+  },registry(identity){
+    const current=state.registry(identity);
+    if(!committed||mode!=="unavailable") return current;
+    return {...current,read:async()=>({status:"UNKNOWN",reasons:[{code:"REGISTRY_UNAVAILABLE"}]})};
+  }};
+  const api=createCoreClient({...options,state:delayed,activity:monitored?()=>({working:true}):undefined});
+  t.after(()=>api.close());
+  const held=await call(api,{...step,action:"claim"});
+  expiresAt=held.lease.expiresAt;
+  control.now=expiresAt-1;
+  const result=await call(api,{...step,action:"begin"});
+  assert.deepEqual(result.stamp,committed);
+  assert.equal(result.attempt.lease.leaseId,held.lease.leaseId);
+  const {entries}=ready(await registry(options).read()).value;
+  if(mode==="reclaimed"||mode==="same-session") {
+    assert.equal(entries[0].session,mode==="reclaimed"?"other":"worker");
+    assert.notEqual(entries[0].leaseGeneration,held.lease.leaseGeneration);
+  }
+  if(mode==="expired") assert.deepEqual(entries,[]);
+  assert.equal(result.canEdit,mode==="live");
+});
+
 test("F3 begin на 19-й минуте сохраняет опрос на 20-й",async t=>{
   const sign=t.mock.fn(()=>({working:false}));
   const {api,step,lease,tick,entry}=await monitoredLease(t,sign);
@@ -1506,6 +1545,7 @@ test("R16 доступная T-03 сохраняет место S при ожи�
   assert.equal(next.lease.leaseId,first.leaseId);
   const attempt=await call(api,{action:"begin",id:stamp.id,unit:next.id,expected:result.stamp});
   assert.equal(attempt.attempt.lease.leaseId,first.leaseId);
+  assert.equal(attempt.canEdit,true);
 });
 
 test("R21 проигравший одновременный claim повторно выбирает свободную задачу",async t=>{

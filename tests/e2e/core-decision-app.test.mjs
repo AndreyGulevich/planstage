@@ -29,6 +29,34 @@ function fixture(pkg,settings={},units=[stage("A"),stage("B")]) {
   return {plan,vote,target,decide};
 }
 
+test("B3. Спорный голос исключается из кворума независимо от порядка страниц",async t=>{
+  const {pkg}=await catalog(t);
+  for(const kind of ["acceptance","review"]) {
+    const settings=kind==="acceptance"?{acceptance:{mode:"independent"}}:
+      {review:{rules:[{independent:true,type:"code",source:"user",actions:["accept","complete"]}]}};
+    const {vote,decide}=fixture(pkg,settings);
+    const valid={...vote,kind,type:kind==="review"?"code":"acceptance",independent:true};
+    const other={...valid,id:"carol",principal:"carol"};
+    const refusal={...valid,decision:"rejected",observedAt:"2026-12-17T09:30:00Z"};
+    for(const action of ["accept","complete"]) {
+      status(decide([valid,other,refusal],action),"BLOCKED");
+      const older={...refusal,complete:false,observedAt:"2026-12-17T08:00:00Z"};
+      const undated={...refusal,observedAt:undefined};
+      status(decide([valid,older],action),"READY");
+      status(decide([valid,{...older,observedAt}],action),"UNKNOWN");
+      status(decide([valid,undated,older],action),"UNKNOWN");
+      status(decide([valid,older,undated],action),"UNKNOWN");
+      for(const patch of [{complete:false},{unavailable:true}]) {
+        const conflict={...refusal,...patch};
+        for(const rows of [[valid,conflict],[conflict,valid]]) {
+          status(decide(rows,action),"UNKNOWN");
+          assert.deepEqual(ready(decide([...rows,other],action)).basis.votes,ready(decide([other],action)).basis.votes);
+        }
+      }
+    }
+  }
+});
+
 test("B02 D04 C03. Смена редакции, независимость, замечания и время голоса до приёмки и закрытия",async t=>{
   const {pkg}=await catalog(t);
   for(const kind of ["acceptance","review"]) {
@@ -147,6 +175,12 @@ test("N29 N30. Одобрение замысла в двух сеансах од
     independent:true,decision:"approved",at:observedAt});
   const admit=reviews=>pkg.coreDecision.revisionAdmission(scope,{...facts,reviews},now,subject.id);
   const bob=review("bob"),alias=review("bob-2","bob"),other=review("carol");
+  const empty=admit([]);
+  status(empty,"BLOCKED");
+  assert.equal(empty.reasons[0].code,"QUORUM_MISSING");
+  const missing=pkg.coreDecision.revisionAdmission(scope,facts,now,subject.id);
+  status(missing,"UNKNOWN");
+  assert.equal(missing.reasons[0].code,"APPROVAL_INCOMPLETE");
   status(admit([bob,alias]),"BLOCKED");
   status(admit([bob,{...other,type:"code"}]),"BLOCKED");
   status(admit([bob,{...other,target:hash("old")}]),"BLOCKED");
@@ -206,13 +240,13 @@ test("C03 C05. Клиент проверяет отзыв внешнего го�
   const {stamp:expected}=await call(api,{id,unit,action:"finish",expected:active.stamp});
   const input={id,action:"accept",expected};
   const facts={authors:["other"],authorsComplete:true,acceptancesComplete:true,result:hash("result")};
-  const create=(evidence=[],extra={})=>open({now:()=>new Date(now),evidence,outcomeFacts:facts,
+  const create=(evidence=[],extra={})=>open({evidence,outcomeFacts:facts,
     publication:{authorize:()=>true,assess:()=>({result:facts.result})},...extra});
   const blocked=await create().preview(input);
   status(blocked,"BLOCKED");
   const target=blocked.target;
   assert.match(target,/^[a-f0-9]{64}$/);
-  const vote={...current,subject,target,id:"carol",principal:"carol",source:"gitlab",independent:true,
+  const vote={...current,observedAt:new Date(Date.now()-60000).toISOString(),subject,target,id:"carol",principal:"carol",source:"gitlab",independent:true,
     decision:"approved",kind:"acceptance",type:"acceptance",private:"internal note"};
   const accepted=create([vote]);
   const {operationId,digest}=ready(await accepted.preview(input));
@@ -231,11 +265,21 @@ test("C03 C05. Клиент проверяет отзыв внешнего го�
     status(await client.apply(command),want);
     assert.deepEqual(ready(await history()),before);
   });
+  const conflict={...vote,decision:"rejected",complete:false,observedAt:new Date().toISOString()};
+  const disputed=create([vote,conflict]);
+  status(await disputed.apply(command),"UNKNOWN");
+  assert.deepEqual(ready(await history()),before);
   const result=ready(await accepted.apply(command));
   const after=ready(await history());
   assert.equal(after.events.at(-1).type,"accept");
   assert.equal(after.events.at(-1).basis.target,target);
   assert.doesNotMatch(JSON.stringify([result,after]),/internal note/);
+  const close={action:"complete",id,expected:result.stamp};
+  const closing=ready(await accepted.preview(close));
+  const denied=await disputed.apply({...close,operationId:closing.operationId,digest:closing.digest});
+  status(denied,"UNKNOWN");
+  assert.equal(denied.receipt,undefined);
+  assert.deepEqual(ready(await history()),after);
   const revoked=create([{...vote,revoked:true}]);
   status(await revoked.preview({action:"complete",id,expected:result.stamp}),"BLOCKED");
   const prior=ready(await revoked.recover({expected,operationId,digest}));

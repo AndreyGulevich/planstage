@@ -1,5 +1,6 @@
 import {randomBytes} from "node:crypto";
 import {userInfo} from "node:os";
+import {holdsLease} from "../kernel/decision/authority.mjs";
 import {singleObserver} from "../kernel/project.mjs";
 import {checkpoint,saveCheckpoint} from "./core-continuation.mjs";
 import {bind,createPlanStageCore,sessionGuard,beforeRelease,leaseReplay} from "./core.mjs";
@@ -162,14 +163,25 @@ export function createCoreClient(options) {
     }
     if(result.status==="READY"&&action==="release") return released(input,result);
     if(result.status==="READY"&&registry) watch(result.lease);
-    if(result.status==="READY"&&["begin","finish","progress"].includes(action)&&monitors.size) {
+    const beginLease=action==="begin"&&result.attempt?.lease;
+    if(result.status==="READY"&&(beginLease||monitors.size&&["begin","finish","progress"].includes(action))) {
       const current=await api.read({action:"registry",id});
-      if(current.status!=="READY") return {...current,canEdit:false};
+      // Фиксация begin состоялась, но право правки требует подтверждения
+      // именно этой выдачи даже у клиента без фонового продления.
+      if(current.status!=="READY") return {...(beginLease?result:current),canEdit:false};
       for(const row of current.registry.entries) {
         const monitor=monitors.get(row.leaseId);
         if(!monitor) continue;
         if(monitor.lease.leaseGeneration!==row.leaseGeneration) stop(row.leaseId);
         else watch({...row,expected:current.stamp},current.registry.now);
+      }
+      if(beginLease) {
+        const {now,entries,frozen}=current.registry;
+        const live=!closed&&!uncertain&&!inFlight&&!frozen&&sameRevision(result.stamp,current.stamp)&&
+          entries.some(row=>row.leaseId===beginLease.leaseId&&row.leaseGeneration===beginLease.leaseGeneration&&
+            holdsLease(row,beginLease)&&now<row.expiresAt&&sameRevision(row.expected,current.stamp)&&
+            digest(row.scope)===digest(result.attempt.scope));
+        if(!live) return {...result,canEdit:false};
       }
     }
     if(result.status==="READY"&&action==="finish") {

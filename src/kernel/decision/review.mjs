@@ -436,15 +436,27 @@ const voteKey=v=>digest([v.source,v.id,v.target,v.type,revisionSubject(v.subject
 const revokedVotes=rows=>new Set(rows.filter(v=>v && !v.superseded &&
   (v.revoked || v.authorized===false || v.replaced || v.stale)).map(voteKey))
 
-// Порядок страниц источника не входит в основание решения. Для одного
-// человека сохраняем наиболее поздний действующий голос, при совпадении
-// времени разрешаем равенство по содержимому полного свидетельства.
-function rememberVote(people,vote,time) {
-  const prior=people.get(vote.principal)
-  const order=prior?compareDecisionTimes(vote[time],prior[time]):1
-  if (order>0 || order===0 && digest(vote)<digest(prior)) people.set(vote.principal,vote)
+// Сверяем все страницы до подсчёта кворума. Неполная запись с тем же
+// ключом снимает одобрение, если нельзя доказать, что она строго старше.
+// Другие источники и участники сохраняют самостоятельные голоса.
+function currentVotes(approved, uncertain, time) {
+  const latest=new Map(), people=new Map()
+  for (const vote of uncertain) {
+    const key=voteKey(vote)
+    const order=latest.has(key)?compareDecisionTimes(vote[time],latest.get(key)):1
+    // Неизвестная дата не допускает упорядочивания даже на следующей странице.
+    if (!Number.isFinite(order)) latest.set(key,undefined)
+    else if (order>0) latest.set(key,vote[time])
+  }
+  for (const vote of approved) {
+    const key=voteKey(vote)
+    if (latest.has(key) && !(compareDecisionTimes(vote[time],latest.get(key))>0)) continue
+    const prior=people.get(vote.principal)
+    const order=prior?compareDecisionTimes(vote[time],prior[time]):1
+    if (order>0 || order===0 && digest(vote)<digest(prior)) people.set(vote.principal,vote)
+  }
+  return [...people.keys()].sort().map(key=>people.get(key))
 }
-const orderedVotes=people=>[...people.keys()].sort().map(key=>people.get(key))
 
 // У замечаний RevisionVote обязательны обе отметки, ID не требуется.
 // Отказ самого рецензента действует независимо от формата замечаний.
@@ -456,14 +468,14 @@ function validRevisionRemarks(remarks) {
 }
 
 function intentRule(rule, target, facts, now, planId) {
-  const people = new Map(), principals = new Map()
+  const approved=[], uncertain=[], principals=new Map()
   const authors = facts.authors
-  let unknown = !Array.isArray(facts.reviews) || facts.reviewsComplete !== true
   const independent = rule.independent === true
   if (independent && (!Array.isArray(authors) || !authors.length || !authors.every(text) || facts.authorsComplete !== true))
     return {status:'UNKNOWN',code:'AUTHORS_UNKNOWN',votes:[]}
-  const revoked=revokedVotes(facts.reviews??[])
-  for (const vote of facts.reviews ?? []) {
+  if (!Array.isArray(facts.reviews)) return {status:'UNKNOWN',code:'APPROVAL_INCOMPLETE',votes:[]}
+  const revoked=revokedVotes(facts.reviews)
+  for (const vote of facts.reviews) {
     if (vote.target !== target || !ruleSources(rule).includes(vote.source) ||
         revisionSubject(vote.subject) !== revisionSubject(rule.subject) ||
         vote.subject?.kind === 'plan' && ![planId,'plan'].includes(vote.subject.id) ||
@@ -474,13 +486,13 @@ function intentRule(rule, target, facts, now, planId) {
         !text(vote.at) || !approvalTime(vote.at,now) ||
         vote.expiresAt != null && !Number.isFinite(compareDecisionTimes(vote.expiresAt,now)) ||
         vote.source === 'agent' && vote.reportVerified !== true) {
-      unknown = true
+      uncertain.push(vote)
       continue
     }
     if (independent && (authors.includes(vote.principal) || authors.includes(vote.id) || vote.independent === false)) continue
-    if (independent && vote.independent !== true) { unknown = true; continue }
+    if (independent && vote.independent !== true) { uncertain.push(vote); continue }
     if (vote.decision === 'rejected') return {status:'BLOCKED',code:'APPROVAL_REJECTED',votes:[]}
-    if (!validRevisionRemarks(vote.remarks)) { unknown=true; continue }
+    if (!validRevisionRemarks(vote.remarks)) { uncertain.push(vote); continue }
     if (vote.remarks?.some(r=>r.required && !r.resolved))
       return {status:'BLOCKED',code:'APPROVAL_REJECTED',votes:[]}
     if (vote.decision === 'approved') {
@@ -488,10 +500,11 @@ function intentRule(rule, target, facts, now, planId) {
       if (principals.has(key) && principals.get(key)!==vote.principal)
         return {status:'UNKNOWN',code:'APPROVER',votes:[]}
       principals.set(key,vote.principal)
-      rememberVote(people,vote,'at')
+      approved.push(vote)
     }
   }
-  const votes = orderedVotes(people)
+  const votes = currentVotes(approved,uncertain,'at')
+  const unknown = facts.reviewsComplete !== true || uncertain.length>0
   if (facts.reviewsComplete === true && votes.length >= (rule.quorum ?? 1)) return {status:'READY',votes}
   return {status:unknown?'UNKNOWN':'BLOCKED',code:unknown?'APPROVAL_INCOMPLETE':'QUORUM_MISSING',votes}
 }
@@ -664,7 +677,7 @@ function resultVotes(plan,evidence,kind,rule,subject) {
     return {...intent,votes:intent.votes.map(v=>({...v,subject,observedAt:v.at}))}
   }
   const allowed=ruleSources(rule)
-  const people=new Map(), identities=new Map()
+  const approved=[], uncertain=[], identities=new Map()
   const sourceComplete=facts[kind==='review'?'reviewsComplete':'acceptancesComplete']===true
   const target=outcomeTarget(plan,subject)
   const fail=(code,status='BLOCKED')=>({code,status,votes:[]})
@@ -674,20 +687,19 @@ function resultVotes(plan,evidence,kind,rule,subject) {
   // Отзыв и прежний успех могут прийти разными страницами. Порядок
   // записей не устанавливает актуальность решения.
   const revoked=revokedVotes(evidence.filter(v=>v?.kind===kind && sameScope(subject,v.subject)))
-  let unknown=!sourceComplete || !target
   for (const vote of evidence) {
     if (vote?.kind!==kind || !sameScope(subject,vote.subject) || !allowed.includes(vote.source) ||
         !types.includes(vote.type) || rule.type && vote.type!==rule.type ||
         vote.superseded || revoked.has(voteKey(vote))) continue
     const expected=byResult(vote.type)?target:plan.intentTarget
-    if (!expected) {unknown=true; continue}
+    if (!expected) {uncertain.push(vote); continue}
     if (vote.target!==expected) continue
     if (vote.expiresAt!=null && compareDecisionTimes(vote.expiresAt,now)<=0) continue
     if (vote.unavailable || !text(vote.id) || !text(vote.principal) || vote.complete!==true ||
         vote.authorized!==true || vote.revoked!==false || !text(vote.observedAt) ||
         !approvalTime(vote.observedAt,now) || !validApprovalFields(vote) ||
         vote.expiresAt!=null && !Number.isFinite(compareDecisionTimes(vote.expiresAt,now))) {
-      unknown=true
+      uncertain.push(vote)
       continue
     }
     const key=JSON.stringify([vote.source,vote.id])
@@ -695,20 +707,22 @@ function resultVotes(plan,evidence,kind,rule,subject) {
     identities.set(key,vote.principal)
     if (rule.independent) {
       if (authors.includes(vote.principal) || authors.includes(vote.id) || vote.independent===false) continue
-      if (vote.independent!==true) {unknown=true; continue}
+      if (vote.independent!==true) {uncertain.push(vote); continue}
     }
     if (vote.source==='agent' && vote.reportVerified!==true) {
-      if (vote.reportVerified!==false) unknown=true
+      if (vote.reportVerified!==false) uncertain.push(vote)
       continue
     }
     if (vote.decision==='rejected' || vote.remarks?.some(r=>r.required && r.resolved!==true))
       return fail('APPROVAL_REJECTED')
-    if (vote.decision==='approved') rememberVote(people,vote,'observedAt')
-    else unknown=true
+    if (vote.decision==='approved') approved.push(vote)
+    else uncertain.push(vote)
   }
-  if (people.size<(rule.quorum??1) || !sourceComplete)
+  const votes=currentVotes(approved,uncertain,'observedAt')
+  const unknown=!sourceComplete || !target || uncertain.length>0
+  if (votes.length<(rule.quorum??1) || !sourceComplete)
     return unknown?fail('APPROVAL_INCOMPLETE','UNKNOWN'):fail('QUORUM_MISSING')
-  return {status:'READY',votes:orderedVotes(people)}
+  return {status:'READY',votes}
 }
 
 export function finishReviews(plan,evidence,unit) {

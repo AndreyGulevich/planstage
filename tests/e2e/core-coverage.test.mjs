@@ -449,3 +449,103 @@ test("F1 общий отчёт не переносится между платф
     }
   });
 });
+test("B1 P29 чужая сборка не снимает общий отказ обязательной проверки при complete",async t=>{
+  const {buildWaits}=await installedModule("kernel/decision/waits");
+  const {evaluateOutcome}=await installedModule("kernel/decision/decide");
+  const {plan,reports,run,read,options,runners}=fixture(t);
+  Object.assign(plan,plan.effective.graph,{status:"active",progress:{T:"done"},results:{T:digest("result")},
+    waits:ready(buildWaits({...plan.effective.graph,...plan.stamp}))});
+  Object.assign(plan.facts,{criteria:{T:true},result:digest("shop"),authors:["alice","bob"],
+    authorsComplete:true,reviewsComplete:true,acceptancesComplete:true});
+  const check=(history,status)=>{
+    for(const rows of [history,history.toReversed()]) {
+      for(const d of [read(rows),evaluateOutcome(coveragePlan(plan,options),rows,"complete")]) {
+        assert.equal(d.status,status);
+        if(status==="BLOCKED") assert.ok(d.reasons.some(r=>r.code==="CHECK_FAILED"&&r.target==="C-E2E"));
+      }
+    }
+  };
+  const alice=(await run()).observations;
+  check(alice,"READY");
+  reports["C-API"].performer="Bob";
+  const bob=async(operationId,build,after,extra={})=>{
+    const cases=["on","reset","teardown"].map(name=>row(name,{build}));
+    if(extra.failed) cases[2].passed=false;
+    reports["C-E2E"]=result(cases,{performer:"Bob",...extra});
+    return (await run({actor:{id:"bob"},operationId,after})).observations;
+  };
+  const failed=await bob("failed","build1",[],{failed:1,passed:false});
+  check([...alice,...failed],"BLOCKED");
+  const other=await bob("other","build2",failed);
+  assert.equal(read(other).status,"UNKNOWN");
+  const history=[...alice,...failed,...other];
+  check(history,"BLOCKED");
+  const conflicting=await bob("conflicting","build2",failed,{build:"build1"});
+  check([...history,...conflicting],"BLOCKED");
+  const skipped=await bob("skipped","build1",failed,{executed:2,skipped:1});
+  check([...history,...skipped],"BLOCKED");
+  const indirect=await bob("indirect","build1",other);
+  check([...history,...indirect],"BLOCKED");
+  for(const [operationId,cases] of [
+    ["android",[row("teardown",app)]],
+    ["staging",[row("teardown",{environment:"staging"})]],
+    ["missing",[row("on"),row("reset")]],
+    ["mixed",[row("on"),row("teardown",{build:"build2"})]],
+  ]) {
+    const retry=await bob(operationId,"build1",failed,{cases,selected:cases.length,executed:cases.length});
+    check([...history,...retry],"BLOCKED");
+  }
+  const fixed=await bob("fixed","build1",[...failed,...other]);
+  check([...history,...fixed],"READY");
+
+  runners["C-E2E"].targets.push(app);
+  reports["C-E2E"]=result([row("on"),row("reset"),row("on",app),row("reset",app)]);
+  const both=(await run({operationId:"both"})).observations;
+  check(both,"READY");
+  // Среда и платформа могут быть указаны только на уровне отчёта.
+  const summary=(target,passed,fields={})=>({...target,passed,failed:passed?0:1,selected:1,executed:1,
+    cases:[row("teardown",{environment:undefined,platform:undefined,passed,...fields})]});
+  const failedSummary=await bob("failedSummary","build1",[],summary(web,false));
+  for(const [operationId,retry,status] of [
+    ["otherPlatform",summary(app,true),"BLOCKED"],
+    ["otherEnvironment",summary({...web,environment:"staging"},true),"BLOCKED"],
+    ["unknown",summary({},true),"BLOCKED"],
+    ["contradiction",summary(app,true,web),"BLOCKED"],
+    ["same",summary(web,true),"READY"],
+    ["caseOnly",summary({},true,web),"READY"],
+  ]) {
+    const next=await bob(operationId,"build1",failedSummary,retry);
+    check([...both,...failedSummary,...next],status);
+  }
+  for(const first of [summary({},false),summary(app,false,web)]) {
+    const failure=await bob("ambiguous","build1",[],first);
+    const retry=await bob("retry","build1",failure,first.platform?summary(web,true,web):summary({},true));
+    check([...both,...failure,...retry],"BLOCKED");
+  }
+  const failedWeb=await bob("failedWeb","build1",[],{failed:1,passed:false});
+  const android=await bob("androidOnly","build1",failedWeb,{cases:[row("teardown",app)],selected:1,executed:1});
+  check([...both,...failedWeb,...android],"BLOCKED");
+  check([...both,...failedWeb,...await bob("repaired","build1",failedWeb)],"READY");
+  const generalFailure=target=>bob("general","build1",[],{failed:1,passed:false,build:"build1",cases:undefined,...target});
+  const general=await generalFailure({});
+  check([...both,...general,...await bob("partial","build1",general)],"BLOCKED");
+  const incomplete=await bob("incomplete","build1",general,{cases:[row("on"),row("on",app)],selected:2,executed:2});
+  check([...both,...general,...incomplete],"BLOCKED");
+  const cases=[row("on"),row("reset"),row("on",app),row("reset",app)];
+  const all={cases,selected:4,executed:4};
+  const staging={...web,environment:"staging"};
+  check([...both,...general,...await bob("all","build1",general,all)],"READY");
+  for(const [target,retry,status] of [
+    [{platform:"chrome"},{},"READY"],
+    [{environment:"staging"},all,"BLOCKED"],
+    [{platform:"android"},{},"BLOCKED"],
+    [{environment:"production"},{},"BLOCKED"],
+    [{environment:"production"},all,"READY"],
+    [web,{},"READY"],
+    [staging,all,"BLOCKED"],
+    [staging,{cases:[row("on",staging),row("reset",staging)],selected:2,executed:2},"READY"],
+  ]) {
+    const failure=await generalFailure(target);
+    check([...both,...failure,...await bob("retry","build1",failure,retry)],status);
+  }
+});
