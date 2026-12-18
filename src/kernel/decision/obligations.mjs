@@ -93,3 +93,29 @@ export function resultObligations(ctx, unit = ctx.unit) {
   }
   return out.finish({ results })
 }
+
+// Всегда считаем полный набор. Область конкретного запуска отфильтровывает
+// исполнителей, но не изменяет обязательств перед приёмкой.
+export function coverageObligations(plan) {
+  const { graph, obligations } = plan.effective
+  const { policy } = graph.settings.checks
+  const checks = obligations.checks.map(check => ({ ...check }))
+  const experiments = (plan.prepared ?? plan.preparation)?.experiments ?? []
+  for (const experiment of experiments) for (const { check, unit } of experiment.cases) {
+    if (!check) {
+      // Единственное наблюдение задачи без записи в checks[].
+      if (checks.some(c => c.unit === unit && c.required)) return {
+        status: 'BLOCKED', reasons: [{code:'QUESTION_EXPERIMENT', message:experiment.question}]
+      }
+      checks.push({ id: 'question:'+experiment.question, unit, required: true, type: 'manual' })
+    } else {
+      const row = checks.find(c => c.id === check)
+      if (!row) return { status: 'BLOCKED', reasons: [{code:'CHECK_REQUIRED', message:check}] }
+      row.required = true
+    }
+  }
+  const analysis = plan.facts?.analysis
+  const selection = planChecks({ plan: { ...graph, requirements: graph.requirements?.filter(d =>
+    d.operation !== 'REMOVED' || d.absenceCheck) }, checks, policy, analysis })
+  return { ...selection, experiments }
+}

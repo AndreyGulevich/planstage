@@ -1,3 +1,8 @@
+import {parse} from 'yaml';
+import {sha256} from '../hash.mjs';
+import {draftPreparation} from './authoring.mjs';
+import {specification,scenarioBlocks,areasInProposal,validId,requireSpec} from './specifications.mjs';
+
 import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {safe} from '../../config/roots.mjs';
@@ -264,5 +269,216 @@ export async function applyStep({root,client,guard,reconcile},input,view,request
     return decision([],{synchronized:true,sourceRevision:result.sourceRevision});
   } catch {
     return failure('OUTCOME_UNKNOWN','Ответ не получен. Нужна повторная сверка.',{unknown:true});
+  }
+}
+
+const fingerprint=block=>block==null?null:sha256(block);
+const scenarios=block=>scenarioBlocks(block).map(({name,text})=>({name,sha256:sha256(text)}));
+const specPath=area=>'openspec/specs/'+area+'/spec.md';
+
+function checkAddress(area,areas) {
+  let prefix='';
+  for(const segment of area.split('/')) {
+    prefix+=segment+'/';
+    const folded=prefix.toLowerCase();
+    requireSpec(validId(segment) && !segment.endsWith('.') && (areas.get(folded)??prefix)===prefix,'SPEC_ALIAS',{area});
+    areas.set(folded,prefix);
+  }
+}
+
+// Как поиск, так и чтение по полному адресу используют разбор из сравнения.
+/** @param {Iterable<[string,string]>} contents
+ * @param {{area?:string,name?:string}} [query] */
+export function findSpecRules(contents,query={}) {
+  const {area,name}=query;
+  const matches=[],areas=new Map();
+  try {
+    if(area!==undefined) checkAddress(area,areas);
+    for(const [path,text] of contents) {
+      const current=/^openspec\/specs\/(.+)\/spec\.md$/.exec(path)?.[1];
+      if(!current) continue;
+      checkAddress(current,areas);
+      if(area!==undefined && area!==current) continue;
+      for(const row of specification(text,current,false).rules.values())
+        if(name===undefined || name===row.name) matches.push(row);
+    }
+    return {status:'READY',value:matches};
+  } catch(error) {
+    return error.result??{status:'UNKNOWN',reasons:[{code:'SPEC_UNAVAILABLE',message:'Не удалось прочитать спецификации.'}]};
+  }
+}
+
+function readSnapshot(id,files,contents) {
+  requireSpec(validId(id)&&id!=='archive','CHANGE_NAME');
+  const root='openspec/changes/'+id+'/',local=new Map(),deltas=new Map(),paths=new Map();
+  const areas=new Map(),optional=[],manifest=new Set();
+  for(const {path,sha256:expected} of files) {
+    manifest.add(path);
+    const draft=/^openspec\/changes\/([^/]+)\/specs\/(.+)\/spec\.md$/.exec(path);
+    if(draft && draft[1].toLowerCase()!==id.toLowerCase()) {
+      if(draft[1]!=='archive') optional.push({path,expected,area:draft[2],change:draft[1]});
+      continue;
+    }
+    const address=/^openspec\/(?:changes\/[^/]+\/)?specs\/(.+)\/spec\.md$/.exec(path)?.[1];
+    if(address) checkAddress(address,areas);
+    requireSpec(path.normalize('NFC')===path && !/[\\\x00-\x1f:]/.test(path) &&
+      path.split('/').every(part=>part && part!=='.' && part!=='..'),'SPEC_PATH',{path});
+    requireSpec(!paths.has(path.toLowerCase()),'SPEC_ALIAS',{path});
+    paths.set(path.toLowerCase(),path);
+    const text=contents.get(path);
+    requireSpec(typeof text==='string','SPEC_UNAVAILABLE',{path},'UNKNOWN');
+    requireSpec(sha256(text)===expected,'SPEC_CHANGED',{path});
+    if(path.startsWith(root)) local.set(path.slice(root.length),text);
+  }
+  requireSpec([...contents.keys()].every(path=>manifest.has(path)),'SPEC_MANIFEST');
+  const meta=parse(local.get('.openspec.yaml')??'{}')??{};
+  requireSpec(typeof meta==='object' && !Array.isArray(meta) &&
+    ['skip_specs','retire_capabilities'].every(k=>!(k in meta)||typeof meta[k]==='boolean') &&
+    (!meta.skip_specs && !meta.retire_capabilities || filled(meta.schema)||filled(meta.preset)),'CHANGE_METADATA');
+  for(const [path,text] of local) {
+    if(!path.startsWith('specs/')) continue;
+    requireSpec(meta.skip_specs!==true,'SKIP_SPECS',{path});
+    if(!path.endsWith('/spec.md')) continue;
+    const area=path.slice(6,-8);
+    requireSpec(area && area.split('/').every(validId),'SPEC_PATH',{path});
+    deltas.set(area,specification(text,area,true));
+  }
+  const overview={drafts:[],partial:false};
+  for(const {path,expected,area,change} of optional) {
+    try {
+      const text=contents.get(path);
+      requireSpec(validId(change) && typeof text==='string' && sha256(text)===expected,'DRAFT_UNAVAILABLE');
+      checkAddress(area,new Map(areas));
+      if(!deltas.has(area)) continue;
+      const {rules}=specification(text,area,true);
+      overview.drafts.push({area,change,rules,sha256:expected});
+    } catch {overview.partial=true;}
+  }
+  return {local,deltas,meta,paths,root,overview};
+}
+
+function checkAreas(plan,{local,deltas,meta}) {
+  const claimed=(plan.preparation?.areas??[]).map(r=>r.area);
+  const declared=draftPreparation(local).areas.map(r=>r.area);
+  const named=areasInProposal(local.get('proposal.md')??'');
+  const promised=named.length?named:declared;
+  const missing=[...new Set([...promised,...claimed,...declared])].filter(a=>!deltas.has(a));
+  const extra=[...deltas.keys()].filter(a=>!claimed.includes(a)||!promised.includes(a));
+  requireSpec(!missing.length&&!extra.length&&[named,claimed,declared].every(list=>new Set(list).size===list.length),
+    'SPEC_AREAS',{missing,extra});
+  requireSpec(deltas.size || meta.skip_specs===true && filled(plan.noDeltaReason),'SKIP_SPECS');
+}
+
+function overlapsFor(view,{drafts,partial}) {
+  const overlaps=[];
+  for(const {change,area,rules,sha256} of drafts) {
+    if(area!==view.area) continue;
+    try {
+      for(const row of rules.values()) {
+        const common=scenarios(row.block).map(s=>s.name).filter(name=>view.scenarios.some(s=>s.name===name));
+        overlaps.push({change,name:row.name,scenarios:common,sha256,
+          sameRule:[row.name,row.toName].some(n=>n && (n===view.name||n===view.toName))});
+      }
+    } catch {partial=true;}
+  }
+  return {overlaps,partial};
+}
+
+function compareRule(row,operation,current,accepted) {
+  const {id,area,rule,name,toName}=row;
+  const detail={id,area,rule,name};
+  requireSpec(operation && operation.operation===row.operation && operation.toName===toName,'DELTA_BINDING',detail);
+  const prior=current.get(name)?.block??null;
+  const before=fingerprint(prior);
+  if(accepted) requireSpec(['id','area','rule','name','operation','toName'].every(k=>row[k]===accepted[k]),
+    'DELTA_BINDING',detail);
+  if(row.operation==='ADDED') requireSpec(!prior,'RULE_OCCUPIED',detail);
+  else requireSpec(prior,'RULE_MISSING',detail);
+  let result=operation.block;
+  if(row.operation==='RENAMED') {
+    requireSpec(!current.has(toName),'RULE_OCCUPIED',detail);
+    requireSpec(prior.includes('\n'),'RULE_INCOMPLETE',detail);
+    result='### Requirement: '+toName+prior.slice(prior.indexOf('\n'));
+  }
+  if(row.operation==='REMOVED') {
+    for(const label of ['Reason','Migration']) requireSpec(
+      new RegExp('^\\*\\*'+label+'\\*\\*:[ \\t]*\\S','mi').test(result),'REMOVAL_DETAILS',detail);
+    result=null;
+  }
+  const proposed=fingerprint(result);
+  const base=accepted?accepted.base:before;
+  const previous=scenarios(prior),next=scenarios(result);
+  const view={...detail,operation:row.operation,toName,base,current:before,proposed,
+    baseScenarios:accepted?.baseScenarios??previous,scenarios:next,conflict:before!==base&&before!==proposed};
+  requireSpec(!view.conflict,'RULE_CONFLICT',{...view,currentScenarios:previous});
+  requireSpec(!accepted || accepted.proposed===proposed,'DELTA_CHANGED',detail);
+  if(row.operation==='MODIFIED') {
+    const lost=previous.filter(s=>!next.some(n=>n.name===s.name)).map(s=>s.name);
+    requireSpec(!lost.length,'SCENARIO_LOST',{...detail,scenarios:lost});
+  }
+  requireSpec(!result || next.length,'SCENARIO_REQUIRED',detail);
+  return view;
+}
+
+function checkRemovals(plan,views,{moves=[],retirements=[]},retired,snapshot,contents) {
+  for(const {from,to} of moves) {
+    const old=views.find(v=>v.id===from),target=views.find(v=>v.id===to);
+    requireSpec(old?.operation==='REMOVED' && target?.operation==='ADDED' && old.area!==target.area &&
+      old.rule===target.rule && !old.move && !target.move && old.current===target.proposed,'MOVE_INVALID',{from,to});
+    old.move=to;
+    target.move=from;
+  }
+  for(const view of views.filter(v=>v.operation==='REMOVED')) {
+    const row=plan.requirements.find(r=>r.id===view.id);
+    requireSpec(view.move ? !row.absenceCheck : validId(row.absenceCheck)&&row.checks?.includes(row.absenceCheck)&&
+      plan.checks?.some(c=>c.id===row.absenceCheck),'ABSENCE_CHECK',{id:view.id});
+  }
+  requireSpec(retired.length===retirements.length && (!retired.length || snapshot.meta.retire_capabilities===true) &&
+    retired.every(({path,sha256})=>retirements.some(r=>r?.path===path && r.sha256===sha256 && r.consent===true && filled(r.saved) &&
+      r.saved.startsWith(snapshot.root) && !r.saved.startsWith(snapshot.root+'specs/') &&
+      contents.get(r.saved)?.includes(contents.get(path)))),'RETIRE_CONSENT',{retired});
+}
+
+/**
+ * Вход — полный проверенный снимок файлов относительно хранилища. Основания
+ * из согласованной редакции и согласия передаются клиентом вне stages.yaml.
+ * @param {import('../types.js').CorePlan} plan
+ * @param {import('../types.js').Entry[]} files
+ * @param {ReadonlyMap<string,string>} contents
+ * @param {import('../types.js').DeltaProofs} [proofs]
+ * @returns {import('../types.js').CoreOperationResult<import('../types.js').DeltaView[]>}
+ */
+export function compareDeltas(plan,files,contents,proofs={}) {
+  try {
+    const snapshot=readSnapshot(plan.id,files,contents);
+    checkAreas(plan,snapshot);
+    const rows=plan.requirements??[],views=[],retired=[];
+    requireSpec(rows.every(r=>validId(r.id)&&validId(r.rule)) && new Set(rows.map(r=>r.id)).size===rows.length,
+      'DELTA_BINDING');
+    if(proofs.accepted) requireSpec(proofs.accepted.length===rows.length &&
+      rows.every(row=>proofs.accepted.some(v=>v.id===row.id)),'DELTA_BASIS',{},'UNKNOWN');
+    for(const [area,delta] of snapshot.deltas) {
+      const path=specPath(area),text=contents.get(path);
+      requireSpec((snapshot.paths.get(path.toLowerCase())??path)===path,'SPEC_ALIAS',{path});
+      const {rules,purpose}=specification(text??'',area,false);
+      if(text===undefined) requireSpec(delta.purpose.length>=50 && !/^(?:TBD|TODO)\b/i.test(delta.purpose),'PURPOSE',{area});
+      const ids=new Set();
+      let count=rules.size;
+      for(const operation of delta.rules.values()) {
+        const matches=rows.filter(r=>r.area===area&&r.name===operation.name);
+        requireSpec(matches.length===1 && !ids.has(matches[0].rule),'DELTA_BINDING',{area,name:operation.name});
+        const [row]=matches;
+        ids.add(row.rule);
+        const view=compareRule(row,operation,rules,proofs.accepted?.find(v=>v.id===row.id));
+        views.push({...view,...overlapsFor(view,snapshot.overview)});
+        count+=row.operation==='ADDED'?1:row.operation==='REMOVED'?-1:0;
+      }
+      if(!count) retired.push({path,purpose,sha256:sha256(text),text});
+    }
+    requireSpec(views.length===rows.length,'DELTA_BINDING');
+    checkRemovals(plan,views,proofs,retired,snapshot,contents);
+    return {status:'READY',value:views};
+  } catch(error) {
+    return error.result??{status:'BLOCKED',reasons:[{code:'DELTA_INVALID',message:'Проверьте структуру дельт и метаданные OpenSpec.'}]};
   }
 }

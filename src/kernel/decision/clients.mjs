@@ -1,4 +1,4 @@
-import { sha256 } from '../hash.mjs'
+import { digest, sha256 } from '../hash.mjs'
 import { current, hash, outcome, own, text, publicApproval, validApprovalFields, validTime } from './common.mjs'
 
 export function deliveryTargets(rule) {
@@ -211,4 +211,40 @@ export function registerDecisionClients(clients) {
       return out.finish({ actor, facts })
     }
   })
+}
+
+// Вызов зарегистрированного обработчика является границей доверия.
+// План и отчёт не выбирают источник, предмет, предшественников или срок.
+const reportFields = ['passed', 'observed', 'complete', 'revoked', 'skipped', 'failed', 'executed', 'selected',
+  'artifact', 'limitations', 'performer', 'violates', 'build', 'expiresAt', 'reportVerified', 'checksum', 'runId',
+  'input', 'procedure', 'criterion', 'environment', 'platform']
+const caseFields = ['delta', 'scenario', 'environment', 'platform', 'observed', 'passed', 'skipped', 'build',
+  'behavior', 'question', 'conclusion', 'basis', 'method', 'limitations', 'artifact', 'violates', 'revoked', 'criterion']
+function projectReport(value) {
+  if (!object(value)) return null
+  const report = pick(value, reportFields)
+  if (reportFields.some(key => value[key] !== undefined && !Object.hasOwn(report,key))) return null
+  if (value.cases !== undefined) {
+    if (!Array.isArray(value.cases) || !value.cases.every(object)) return null
+    report.cases = value.cases.map(row => pick(row,caseFields))
+  }
+  return report
+}
+
+export function intactObservation(observation) {
+  if (observation?.kind !== 'check' || !hash(observation.integrity)) return false
+  const { integrity, ...body } = observation
+  try { return integrity === digest(body) } catch { return false }
+}
+
+export function observeCheck(input, operationId, after, at, value) {
+  if (!text(operationId)) return
+  const report = projectReport(value) ?? { complete:false, unavailable:'CHECK_UNAVAILABLE' }
+  const previous = after.filter(row => intactObservation(row) && row.input === input.key &&
+    row.operationId !== operationId && Date.parse(row.observedAt) <= Date.parse(at)).map(row => row.integrity)
+  const attempt = digest([input.subject, operationId, input.check])
+  const body = { kind:'check', attempt, operationId, previous, observedAt:at, input:input.key,
+    subject:input.subject, source:input.source, version:input.version, actor:input.actor, result:input.result,
+    check:input.check, mode:input.mode, focus:input.focus, ttl:input.ttl, fresh:input.fresh, report }
+  return { ...body, integrity:digest(body) }
 }

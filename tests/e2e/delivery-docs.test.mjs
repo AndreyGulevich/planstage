@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve, join, dirname, basename } from "node:path";
 import { emptyProject, manifest, project, legacyProject, temp } from "../helpers/packed.mjs";
 import { installed } from "../helpers/scenario.mjs";
@@ -155,7 +155,12 @@ test("Ссылки из обоих README и иллюстрированного 
 
 test("Установка по README переносится вместе с vendor и запускает локальный CLI", () => {
   const readme = readFileSync(join(temp, "node_modules/planstage/README.md"), "utf8");
-  const { cwd } = emptyProject();
+  const cwd = mkdtempSync(join(temp, "first "));
+  const home = mkdtempSync(join(temp, "home "));
+  const env = {
+    PATH: process.env.PATH, HOME: home, npm_config_cache: join(home, "cache"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "",
+  };
   const alias = join(temp, "checkout");
   symlinkSync(cwd, alias, "junction");
   const archive = join("vendor", manifest.filename);
@@ -167,6 +172,32 @@ test("Установка по README переносится вместе с vend
   const options = ["--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=peer"];
   execFileSync("npm", ["install", ...options, "--save-dev", "--save-exact",
     spec === '"$ARCHIVE"' ? join(alias, archive) : spec], { cwd: alias });
+
+  const first = codeBlocks(join(cwd, "node_modules/planstage/README.md"), "sh")
+    .find(block => block.startsWith("npm install ")).split("\n").slice(1);
+  const replies = [];
+  for (const line of first) {
+    if (line === "mkdir -p openspec/changes") mkdirSync(join(cwd, "openspec/changes"), { recursive: true });
+    else if (line === "printf 'schema: spec-driven\\n' > openspec/config.yaml")
+      writeFileSync(join(cwd, "openspec/config.yaml"), "schema: spec-driven\n");
+    else if (line === "git init -q") {
+      execFileSync("git", ["init", "-q"], { cwd, env });
+      assert.ok(existsSync(join(cwd, ".git/HEAD")), "Git должен инициализировать новый проект");
+    } else {
+      assert.match(line, /^npx --offline planstage (init|core list) --json$/);
+      replies.push(JSON.parse(execFileSync("npx", line.split(" ").slice(1), { cwd, env, encoding: "utf8" })));
+    }
+  }
+  assert.equal(replies[0].schemaVersion, 6);
+  assert.equal(replies[1].status, "READY");
+  assert.deepEqual(replies[1].plans, []);
+  assert.deepEqual(replies[1].changes, []);
+  assert.deepEqual(replies[1].nextActions, ["create"]);
+  assert.match(readme, /README\.ru\.md#добавьте-материалы/);
+  const practice = readFileSync(join(cwd, "node_modules/planstage/README.ru.md"), "utf8")
+    .split("### Добавьте материалы")[1];
+  assert.match(practice, /core status --json/);
+  assert.doesNotMatch(practice, / init --json/);
 
   const copy = emptyProject().cwd;
   mkdirSync(join(copy, "vendor"));
@@ -185,7 +216,7 @@ test("Установка по README переносится вместе с vend
     assert.equal(bin, "npx");
     assert.deepEqual(args.slice(0, 2), ["--offline", "planstage"]);
     return JSON.parse(execFileSync(bin, args.map(arg => arg === "SHA256" ? revision : arg),
-      { cwd: copy, encoding: "utf8" }));
+      { cwd: copy, env, encoding: "utf8" }));
   }
   const preview = install(commands[0][1]);
   assert.equal(preview.dryRun, true);

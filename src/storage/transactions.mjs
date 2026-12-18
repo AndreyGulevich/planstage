@@ -18,7 +18,7 @@ import { devNull, hostname } from "node:os";
 import { isDeepStrictEqual as same } from "node:util";
 import { gitIdentity, marker as gitRoot } from "./git-files.mjs";
 import { safe, stat } from "../config/roots.mjs";
-import { migrationBlocksWrites } from "../kernel/legacy/guard.mjs";
+import { migrationBlocksWrites } from "../kernel/migration-guard.mjs";
 
 // В обычном клоне достаточно проверки служебного пути без запуска Git.
 // Связанное рабочее дерево должно проверить gitdir и общий каталог.
@@ -100,6 +100,10 @@ function acquire(root, managed = false) {
     const back = stat(marker)?.isFile() && read(dir, "gitdir")?.trim();
     if (!back || realpathSync(resolve(dir, back)) !== marker) throw Error("Проверьте привязку рабочего дерева");
   }
+  return acquireAt(root, dir, managed);
+}
+
+function acquireAt(root, dir, managed) {
   const path = join(dir, "agent-plan.lock");
   let fd;
   try {
@@ -190,6 +194,25 @@ export async function lockedAsync(root, work) {
     return await work({...lock,root});
   }
   finally { release(); }
+}
+
+// Изменение OpenSpec может находиться вне Git. Отдельная блокировка
+// рабочей копии не мешает условным записям в журнал local-core.
+export async function lockedChange(root, work) {
+  if (gitRoot(root)) return lockedAsync(root, work);
+  if (realpathSync(root) !== root || !stat(safe(root, ".planstage/core.yaml"))?.isFile())
+    throw Error("Проверьте корень проекта");
+  const dir = safe(root, ".planstage/local-core");
+  mkdirSync(dir, {recursive:true, mode:0o700});
+  const { lock, release } = acquireAt(root, dir, true);
+  function check() {
+    lock.check();
+    if (gitRoot(root) || realpathSync(dir) !== dir) throw Error("Изменилась привязка рабочей копии");
+  }
+  try {
+    check();
+    return await work({...lock,check});
+  } finally { release(); }
 }
 
 export function getWorktreeId(lock) {

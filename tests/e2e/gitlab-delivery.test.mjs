@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGitlabProvider, gitlabDelivery as delivery } from "planstage";
+import { coreDecision, createGitlabProvider, gitlabDelivery as delivery } from "planstage";
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "delivery-"));
@@ -21,8 +21,7 @@ function fixture(t) {
   }
   const base = commit("a","base");
   const project = "https://gitlab.example.org/group/demo";
-  const corrected = '| Планирование | branch, [!1](' + project + '/-/merge_requests/1), SHA ' + base +
-    ' |\n| ST-01 | Merged | ' + base + ' |';
+  const corrected = "stage content";
   git("switch","-qc","stage");
   commit("a","first");
   const head = commit("a",corrected);
@@ -50,14 +49,22 @@ function fixture(t) {
   return {api, request, notes, jobs, mr, date, git, commit, base, epic, head};
 }
 
-test("CI и системное одобрение подтверждают CHECK после squash без комментария", async t => {
+test("После squash CI исходной ветки не заменяет проверку нового SHA в Core", async t => {
   const {api,request,head} = fixture(t);
-  const rows = await delivery.stageEvidence(api, {...request, plan:"P", stage:"ST-01",
-    revision:"a".repeat(64), checks:["CHECK-1","CHECK-2"]});
-  assert.equal(rows.length,2);
-  assert.equal(rows[0].input,request.merged);
-  assert.equal(JSON.parse(rows[0].text).head,head);
-  assert.notEqual(rows[0].digest,rows[1].digest);
+  const proof = await delivery.reviewedMerge(api,request);
+  assert.equal(proof.input,request.merged);
+  assert.equal(proof.reviewer,6);
+  assert.equal(proof.approval,11);
+  assert.deepEqual(proof.jobs,[{name:"test",id:10,revision:head,passed:true}]);
+  const part = {id:"stage",provider:"mr",targets:["epic"],basis:"basis",units:["S"],results:["T"],
+    now:"2026-01-02T00:00:00Z",heads:{epic:proof.input},rule:{provider:"gitlab",jobs:["test"]}};
+  const row = {kind:"delivery",part:part.id,target:proof.target,basis:part.basis,units:part.units,results:part.results,
+    source:"gitlab",server:api.project,author:"5",id:"mr-2",authorVerified:true,authorized:true,revoked:false,
+    complete:true,observedAt:"2026-01-01T00:00:00Z",input:proof.head,output:proof.input,integrated:true,
+    reachable:true,preserved:true,method:"squash",contentVerified:true,jobsComplete:true,jobs:proof.jobs};
+  const result = coreDecision.verifyParts([part],[row]);
+  assert.equal(result.status,"BLOCKED");
+  assert.equal(coreDecision.verifyParts([part],[{...row,jobs:[{name:"test",revision:proof.input,passed:true}]}]).status,"READY");
 });
 
 test("Не принимаем собственный, устаревший, отозванный или поддельный approve", async t => {
@@ -99,16 +106,4 @@ test("Эпик принимает чистую синхронизацию с ц�
   assert.equal((await delivery.verifyEpic(api,epic))[0].mr,2);
   epic.head = commit("c","foreign");
   await assert.rejects(delivery.verifyEpic(api,epic), /Посторонний/);
-});
-
-test("После корректировки меняются только обе ссылки, история этапов сохраняется", async t => {
-  const {api,request,base} = fixture(t);
-  const ref = (n,sha) => '[!' + n + '](' + api.project + '/-/merge_requests/' + n + '), SHA ' + sha;
-  const docs = s => ({plan:'| Планирование | branch, ' + s + ' |\n| ST-01 | Merged | ' + base + ' |',
-    passport:'- MR плана — ' + s});
-  const previous = {iid:1,merged:base};
-  const original = {path:"a",...docs(ref(1,base))};
-  await assert.rejects(delivery.updatePlanning(api,request,previous,{...original,plan:original.plan + "!"}), /корректировку/);
-  assert.deepEqual(await delivery.updatePlanning(api,request,previous,original),docs(ref(2,request.merged)));
-  await assert.rejects(delivery.updatePlanning(api,request,previous,{...original,passport:""}));
 });

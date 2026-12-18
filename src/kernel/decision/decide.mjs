@@ -76,3 +76,4 @@ export function decide({ plan, action, unit, subject, planning, actor, policy = 
 export function assessmentDecision(input) {
   return decide({ ...input, action: input.action === 'complete' ? 'complete' : 'accept' })
 }
+export { evaluateOutcome } from './acceptance.mjs'

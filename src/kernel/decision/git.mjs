@@ -33,8 +33,47 @@ export async function localGitEvidence({ git, link, now }) {
       result.epicIntegrated = await git('merge-base', output, final) === output
       preserved = preserved && await tree(output) === await tree(final)
     }
-    return { ...result, output, integrated: ancestor === id, preserved, complete: true }
+    return { ...result, output, integrated: ancestor === id, ...(link.kind==='delivery' && {reachable:ancestor===id}), preserved, complete: true }
   } catch {
     return { ...result, unavailable: true }
+  }
+}
+
+// input — исходный коммит, output — редакция проверки. Для старого
+// output требуется отдельное подтверждение сохранности на новой вершине.
+export function checkDeliveryHead(rule,row,head,need) {
+  const manual=row.source==='manual'
+  if (!manual) {
+    need(gitId(row.input)||undefined,'DELIVERY_COMMIT')
+    need(gitId(row.output)||undefined,'DELIVERY_OUTPUT')
+    if (row.source==='git') need(row.input==null || row.id==null?undefined:row.input===row.id,'DELIVERY_COMMIT')
+    need(row.integrated,'DELIVERY_INTEGRATION')
+    need(row.reachable,'DELIVERY_REACHABILITY')
+    if (['squash','rebase'].includes(row.method)) need(row.contentVerified,'DELIVERY_CONTENT')
+  }
+  const all=rule.workflow?.requireSuccessfulCI
+  const names=new Set(rule.jobs)
+  if (manual && !rule.exactHead && !all && !names.size) return
+  need(row.preserved,'DELIVERY_PRESERVATION')
+  need(gitId(head) && gitId(row.output)?row.output===head || !rule.exactHead && row.preservedAt===head:undefined,'DELIVERY_HEAD')
+  if (!all && !names.size) return
+  const jobs=Array.isArray(row.jobs)?row.jobs.filter(job=>job?.superseded!==true):[]
+  const complete=Array.isArray(row.jobs) && row.jobsComplete===true &&
+    jobs.every(job=>text(job?.name) && gitId(job.revision))
+  if (!complete) need(undefined,'JOB_UNKNOWN')
+  if (all) {
+    if (!jobs.length && complete) need(false,'JOB_REQUIRED')
+    for (const job of jobs) if (text(job?.name)) names.add(job.name)
+  }
+  for (const name of names) {
+    const matches=jobs.filter(job=>job?.name===name)
+    if (matches.length!==1 && complete) need(false,'JOB_REQUIRED',name)
+    for (const job of matches) {
+      if (job.revoked || job.cancelled || job.passed===false ||
+          gitId(head) && gitId(job.revision) && job.revision!==head ||
+          ['source','server','target','project'].some(k=>job[k]!=null && job[k]!==row[k]))
+        need(false,'JOB_REQUIRED',name)
+      else need(job.passed,'JOB_UNKNOWN',name)
+    }
   }
 }

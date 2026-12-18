@@ -65,3 +65,89 @@ function exportSkill(directory,input,write) {
 
 export const preview=(root,input)=>exportSkill(root,input,false);
 export const apply=(root,input)=>exportSkill(root,input,true);
+
+// Сеанс удостоверяет клиент приложения. Часы и поколение принадлежат
+// источнику состояния, фоновый таймер между вызовами CLI не нужен.
+/**
+ * @param {import("./types.js").StateClient} state
+ * @param {import("./types.js").LeaseIdentity} identity
+ * @returns {import("./types.js").RegistryClient}
+ */
+export function createRegistryClient(state,identity) {
+  const registry=state.registry(identity);
+  return Object.freeze({...registry,
+    async maintain(command,activity) {
+      const current=await registry.read();
+      if(current.status!=="READY") return current;
+      const {entries,now}=current.value;
+      const held=entries.find(e=>e.leaseId===command.leaseId&&e.leaseGeneration===command.leaseGeneration&&
+        e.session===identity.session&&e.actor===identity.actor&&e.workspace===identity.workspace);
+      if(!held) return failure("LEASE_REQUIRED");
+      if(now<held.renewAt||!(activity?.working===true||activity?.checking===true))
+        return {status:"READY",value:held};
+      return registry.transition({...command,action:"renew"});
+    }
+  });
+}
+
+// Проверяется и удаление. Пустая строка и отсутствие поля не означают
+// подтверждённое отсутствие файла.
+export function publicationEffects({before,after}) {
+  const left=new Map(before.map(e=>[e.path,e.sha256]));
+  const right=new Map(after.map(e=>[e.path,e.sha256]));
+  return [...new Set([...left.keys(),...right.keys()])].sort()
+    .map(path=>({path,before:left.get(path)??null,after:right.get(path)??null}));
+}
+
+const gitHash=v=>typeof v==="string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
+const text=v=>typeof v==="string" && v.trim().length>0;
+export function publicationBinding(options,rule) {
+  if(!options.state.shared) {
+    if(options.projectBinding.branch || options.openSpec?.store?.checkout==="shared")
+      return failure("STATE_UNAVAILABLE","UNKNOWN");
+    return {status:"READY",value:{mode:"local"}};
+  }
+  const target=(rule.epicMerge==="none"?rule.stageTarget:rule.target)??options.projectBinding.branch;
+  if(!text(target)) return failure("PUBLICATION_TARGET","UNKNOWN");
+  return {status:"READY",value:{mode:"git",target}};
+}
+
+export function publicationRoute(options,rule) {
+  const binding=publicationBinding(options,rule);
+  if(binding.status!=="READY" || binding.value.mode==="local") return binding;
+  const {target}=binding.value;
+  const base=options.outcomeFacts?.targetHeads?.[target]??options.workFacts?.targetHeads?.[target];
+  if(!gitHash(base)) return failure("PUBLICATION_TARGET","UNKNOWN");
+  return {status:"READY",value:{mode:"git",target,base}};
+}
+
+/**
+ * @param {import("./types.js").PublicationClient} client
+ * @param {import("./types.js").Request} request
+ * @param {import("./types.js").ArchiveBundle} bundle
+ * @param {import("./types.js").PublicationRoute} route
+ * @param {string} [prior]
+ * @param {(reference:string)=>Promise<void>} [savePending]
+ * @returns {Promise<import("./types.js").CoreOperationResult<import("./types.js").Publication>>}
+ */
+export async function observePublication(client,request,bundle,route,prior,savePending) {
+  const unknown=()=>failure("PUBLICATION_UNKNOWN","UNKNOWN");
+  const response=await client.observe(structuredClone(request),structuredClone(bundle));
+  if(response?.status!=="READY") return response?.reasons?response:unknown();
+  const {reference,integrated,origin,target,base,head,merge,effects,reviewed,complete,activeAbsent,diffVerified}=response.value;
+  if(!text(reference)||!origin||!text(target)||!gitHash(base)) return unknown();
+  if(prior && reference!==prior || digest(request)!==digest(origin) || target!==route.target || base!==route.base)
+    return failure("PUBLICATION_MISMATCH");
+  if(integrated!==true) {
+    if(integrated===false && !prior) await savePending?.(reference);
+    return failure("PUBLICATION_PENDING","UNKNOWN");
+  }
+  if(!gitHash(head)||!gitHash(merge)||complete!==true||activeAbsent!==true||
+    !Array.isArray(effects)||digest(effects)!==digest(publicationEffects(bundle))) return unknown();
+  if(bundle.cancellation && response.value.unchangedSpecs!==bundle.cancellation.specs)
+    return response.value.unchangedSpecs?failure("PUBLICATION_CHANGED"):unknown();
+  if(reviewed!==true||diffVerified!==true)
+    return failure("PUBLICATION_REVIEW",reviewed===false||diffVerified===false?"BLOCKED":"UNKNOWN");
+  return {status:"READY",value:structuredClone({reference,integrated,origin,target,base,head,merge,
+    effects,reviewed,complete,activeAbsent,diffVerified,...(bundle.cancellation && {unchangedSpecs:response.value.unchangedSpecs})})};
+}

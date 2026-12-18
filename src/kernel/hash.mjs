@@ -46,3 +46,9 @@ export function intentOf(plan) {
 export function failure(code,status="BLOCKED",message=code) {
   return {version:1,status,reasons:[{code,message}]};
 }
+
+// В отличие от семантического отпечатка плана здесь существенны порядок,
+// байты и весь запрос, включая ожидаемую версию, снимок и оба перечня.
+export function operationFingerprint(domain,request,events=[]) {
+  return digest({domain,request,events});
+}

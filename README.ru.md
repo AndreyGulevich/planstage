@@ -12,13 +12,13 @@
 | [2. Правила проекта](guide/configuration.md) | Схема, порядок работы, исполнители и лимиты | 19–26 |
 | [3. Работа агентов](guide/agents.md) | Поручение, контекст, зависимости и восстановление | 27–34 |
 | [4. Проверка и приёмка](guide/verification.md) | Доказательства, согласования и протокол | 35–42 |
-| [5. Продолжение разработки](guide/continuation.md) | Изменение требований, история и перенос | 43–50 |
+| [5. Продолжение разработки](guide/continuation.md) | Изменение требований, история и форматы | 43–50 |
 
-Уже знаете, как работает ваша команда? Возьмите [готовую пару конфигурации и плана](https://github.com/Krivega/planstage/blob/main/examples/core/README.md). Для работы с агентами есть примеры резервирования задач, назначения координатором и [согласования решения с Superpowers](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md). Для действующего проекта сначала выберите [вариант обновления](guide/legacy.md#обновление-и-возврат).
+[Три готовых проекта OpenSpec](https://github.com/Krivega/planstage/blob/main/examples/core/README.md) · [Согласование с Superpowers](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md) · [Существующие установки](guide/legacy.md#обновление-и-возврат)
 
 ## Сборка и установка
 
-Здесь описана локальная предварительная сборка **0.16.0-alpha.5**. Для запуска нужны Node.js 22.12 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
+Здесь описана предварительная версия **0.16.0-alpha.5** с Core на основе OpenSpec. Опубликованная ранее 0.16.0-alpha.4 содержит Core v5. Сверяйте происхождение и SHA-256. Для запуска нужны Node.js 22.20.0 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
 
 ```sh
 npm ci --ignore-scripts
@@ -29,7 +29,7 @@ ARCHIVE="$PWD/planstage-0.16.0-alpha.5.tgz"
 
 ### Установка из архива
 
-Если архив уже есть, задайте `ARCHIVE` абсолютным путём к нему и сверьте SHA-256 со значением от поставщика. Для практикума создайте отдельный проект. Это позволит попробовать v5 без изменений существующего репозитория.
+Если архив уже есть, задайте `ARCHIVE` абсолютным путём к нему и сверьте SHA-256 со значением от поставщика. Для практикума создайте отдельный проект. Это позволит попробовать Core без изменений существующего репозитория.
 
 ```sh
 DEMO=$(mktemp -d)
@@ -46,33 +46,49 @@ PF="$PWD/node_modules/.bin/planstage"
 
 ## Первый план
 
-Выполняйте команды в одной оболочке. Если вы уже создали `search` по инструкции на главной, задайте `PF="$PWD/node_modules/.bin/planstage"` в корне проекта и начните со второй команды.
+
+Работайте в отдельном каталоге из предыдущего раздела. Если вы уже выполнили команды из [краткой инструкции](README.md#первый-план), сразу [добавьте материалы](#добавьте-материалы). Повторный `init` вернёт `CONFIG_OCCUPIED`.
+
+Для упражнения подготовим обычное изменение OpenSpec с тестовыми данными. Схема `spec-driven` входит в OpenSpec 2.4.1. В существующем проекте пропустите создание файлов и используйте его реальный ID и схему.
 
 ```sh
-"$PF" create --name "Поиск по каталогу" --slug search --issue CAT-1 --json
-echo '{"id":"search"}' | "$PF" core status --json
+git init -q
+mkdir -p openspec/changes
+printf 'schema: spec-driven\n' > openspec/config.yaml
+"$PF" init --json
 ```
 
-![Обычный create создаёт черновик плана v5 и настройки Core. Дальше добавьте задачи и активируйте план.](assets/planstage-start.ru.svg)
+### Добавьте материалы
 
-Убедитесь, что `plan.version` равен `5`, а `plan.status` равен `draft`. Короткое имя `search` стало ID. Номер задачи доступен в `plan.documents.issue`. Обычный `create` выполняет предложение плана через `propose`. Для просмотра без записи добавьте `--dry-run`. Если хотите заранее выбрать схему, до создания плана в чистом каталоге выполните `"$PF" init --schema lightweight --language ru`.
+В новом учебном проекте выполните следующие команды из корня проекта.
 
-![Обычный create сохраняет черновик. Через revise добавляют задачи, activate переводит план в работу, complete закрывает его после выполнения условий.](assets/planstage-lifecycle.ru.svg)
+```sh
+PF="$PWD/node_modules/.bin/planstage"
+git -c user.name=Demo -c user.email=demo@example.invalid commit --allow-empty -qm Start
+DIR=openspec/changes/add-catalog
+mkdir -p "$DIR"
+printf 'schema: spec-driven\nskip_specs: true\n' > "$DIR/.openspec.yaml"
+printf '# Change: Поиск\n\n## Why\nНужны данные каталога.\n\n## What Changes\nДобавим товар для проверки поиска.\n' > "$DIR/proposal.md"
+printf '## Context\nКаталог содержит массив названий.\n' > "$DIR/design.md"
+printf '## 1. Каталог\n- [ ] 1.1 Добавить товар\n- [ ] 1.2 Проверить поиск\n' > "$DIR/tasks.md"
+export PLANSTAGE_SESSION="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+echo '{"id":"add-catalog"}' | "$PF" core status --json
+```
+
+В ответе найдите `managed:false`, источник схемы в `binding` и следующее действие `attach`. Ключ сеанса держите в текущей оболочке, не передавайте его другому исполнителю. [Новая работа без существующего изменения](https://github.com/Krivega/planstage/blob/main/docs/core.ru.md) начинается с `create` или `propose`.
 
 ### Добавьте задачи
 
-В новом файле `search.json` сохраните подготовленное изменение. Для краткости здесь приведены четыре задачи. Подробное ТЗ для них разобрано в [главе 1](guide/specification.md).
+Сохраните запрос в `attach.json`. Тексты задач находятся только в `tasks.md`. В этом учебном проекте поведение продукта сохраняется. Для изменения поведения из [главы 1](guide/specification.md) нужны дельты требований и их проверки.
 
 ```json
 {
-  "id": "search",
-  "reason": "Согласовали сценарии поиска",
-  "change": {
+  "id": "add-catalog",
+  "graph": {
+    "noDeltaReason": "Меняются только тестовые данные",
     "units": [
-      {"id":"T-01","title":"Контракт","criterion":"Различимы пустая выдача и тайм-аут","dependsOn":[]},
-      {"id":"T-02","title":"Сервер","criterion":"Для запроса без совпадений возвращается пустой список","dependsOn":["T-01"]},
-      {"id":"T-03","title":"Интерфейс","criterion":"Повтор сохраняет запрос","dependsOn":["T-01"]},
-      {"id":"T-04","title":"Приёмочные тесты","criterion":"Проверены все три сценария","dependsOn":["T-02","T-03"]}
+      {"id":"T-01","kind":"stage","criterion":"В каталоге появилась тестовая запись","paths":["catalog.json"]},
+      {"id":"T-02","kind":"stage","criterion":"Поиск возвращает добавленную запись","dependsOn":["T-01"]}
     ]
   }
 }
@@ -80,16 +96,15 @@ echo '{"id":"search"}' | "$PF" core status --json
 
 ### Проверьте и подтвердите изменение
 
-Для команд `core` с записью сначала посмотрите изменения. Если `status` равен `READY`, сверьте `plan` и `changes`. Чтобы подтвердить именно этот просмотр, передайте тот же запрос с полученными `operationId` и `digest`. Ниже две функции для практикума. Они отделяют просмотр от подтверждения и сохраняют исходный запрос в текущей оболочке.
+Определите две функции для одного запроса. Для большой команды используйте клиент с защищённым хранением запросов. При потере ответа до повторения проверьте состояние по [инструкции восстановления](guide/agents.md#если-связь-прервалась).
 
 ```sh
 planstage_preview() {
-  PS_ACTION="$1"
+  PS_ACTION=""
   PS_BODY="$2"
-  PS_RESULT=$("$PF" core "$PS_ACTION" --preview --json <<EOF
-$PS_BODY
-EOF
-  ) || { printf '%s\n' "$PS_RESULT"; PS_ACTION=""; return 1; }
+  PS_RESULT=$(printf '%s\n' "$PS_BODY" | "$PF" core "$1" --preview --json) ||
+    { printf '%s\n' "$PS_RESULT"; return 1; }
+  PS_ACTION="$1"
   printf '%s\n' "$PS_RESULT"
 }
 
@@ -97,83 +112,43 @@ planstage_confirm() {
   test -n "$PS_ACTION" || return 1
   PS_INPUT=$(printf '%s' "$PS_RESULT" | node -e '
     const view = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-    if (view.status !== "READY" || !view.operationId || !view.digest) process.exit(1)
-    console.log(JSON.stringify({...JSON.parse(process.argv[1]), operationId: view.operationId, digest: view.digest}))
+    const {operationId, digest, confirmation} = view
+    if (view.status !== "READY" || !operationId || !digest) process.exit(1)
+    console.log(JSON.stringify({...JSON.parse(process.argv[1]), operationId, digest, confirmation}))
   ' "$PS_BODY") || return 1
   printf '%s\n' "$PS_INPUT" | "$PF" core "$PS_ACTION" --apply --json
 }
+planstage_preview attach "$(cat attach.json)"
 ```
 
-Запросите просмотр. Вы должны увидеть четыре задачи с зависимостями из `search.json`.
-
-```sh
-planstage_preview revise "$(cat search.json)"
-```
-
-После согласования результата выполните отдельно
+Сверьте `diff` с задачами и правилами проекта. В `tasks.md` после номеров появятся T-01 и T-02, рядом появится `stages.yaml`. После согласия на эти изменения выполните отдельно
 
 ```sh
 planstage_confirm
+echo '{"id":"add-catalog"}' | "$PF" core status --json
 ```
-
-Дальше применяйте `planstage_confirm` только после проверки каждого нового просмотра. Если срок просмотра истёк, получите новый. При потере ответа сохраните исходный ID и [проверьте исход операции](guide/agents.md#если-связь-прервалась).
 
 ### Активируйте план
 
-```sh
-planstage_preview activate '{"id":"search"}'
-```
-
-Подтвердите просмотр. Теперь проверьте, как работает зависимость. Следующая попытка должна вернуть `BLOCKED` с причиной `DEPENDENCY_PENDING`, пока T-01 не завершена. Это ожидаемый отказ с кодом выхода 1.
-
-```sh
-echo '{"id":"search","unit":"T-03"}' | "$PF" core begin --preview --json
-```
-
-Получите первую доступную задачу и её контекст.
-
-```sh
-echo '{"id":"search"}' | "$PF" core next --json
-echo '{"id":"search","unit":"T-01","mode":"focused"}' | "$PF" core context --json
-```
+Подключён черновик формата 6. Проверьте `plan.status`, `effective.sources` и `nextActions`. Для каждой последующей записи по плану используйте актуальный `stamp` целиком как `expected`. Обычная команда без доверенного приложения остановится на просмотре активации с `UNKNOWN / ARCHIVE_POLICY`. Передать разрешение через JSON нельзя. [Интерактивный пример](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md) показывает активацию через приложение в отдельной копии.
 
 ### Выполните работу
 
-Начните с контракта и подтвердите просмотр начала задачи.
-
-```sh
-planstage_preview begin '{"id":"search","unit":"T-01"}'
-```
-
-После `planstage_confirm` согласуйте, как сервер обозначает пустую выдачу и как клиент распознаёт тайм-аут. Сохраните решение в проекте. Когда критерий T-01 выполнен, запросите завершение задачи и отдельно подтвердите его.
-
-```sh
-planstage_preview finish '{"id":"search","unit":"T-01"}'
-```
-
-Повторите цикл `context → begin → работа → finish` для T-02 и T-03 в любом порядке, затем для T-04. В каждом вызове заменяйте ID задачи. В учебной конфигурации вы сами проверяете фактический результат. Команда `finish` записывает прогресс. Для автоматической проверки подключите [обработчики тестов](guide/verification.md).
+В приложении согласуйте `activate`, запросите `next` и [контекст T-01](guide/agents.md#контекст-задачи). При необходимости получите резерв. Перед правкой подтвердите `begin` и дождитесь `canEdit:true`. Добавьте тестовый товар. `finish` проверяет критерий по фактам клиента и меняет отметку. Следующую задачу выбирайте заново. Для ручной приёмки используйте [правила проекта](guide/configuration.md#конфигурация-и-файлы) и [свидетельство решения](guide/verification.md#решение-о-приёмке).
 
 ### Закройте план
 
-Сверьте три сценария с работающей версией. Если всё выполнено, просмотрите закрытие и подтвердите его через `planstage_confirm`.
+Сверьте `checks`, `delivery` и результаты `verify`, согласуйте `accept`. Перед `complete` проверьте комплект архива и всех спецификаций и получите разрешение на публикацию. При потере ответа сверьте журнал. После закрытия первого поколения запросите ссылку на протокол и SHA-256.
 
 ```sh
-planstage_preview complete '{"id":"search"}'
+echo '{"id":"add-catalog","generation":1}' | "$PF" core receipt --json
 ```
 
-После успешного подтверждения прочитайте сохранённый протокол.
+<details>
+<summary>Две исторические иллюстрации для Core v5. В этой сборке порядок изменился</summary>
 
-```sh
-echo '{"id":"search","generation":1}' | "$PF" core receipt --json
-```
+![Обычный create создаёт черновик плана v5 и настройки Core. Дальше добавьте задачи и активируйте план.](assets/planstage-start.ru.svg)
 
-### Где искать подробности
+![Обычный create сохраняет черновик. Через revise добавляют задачи, activate переводит план в работу, complete закрывает его после выполнения условий.](assets/planstage-lifecycle.ru.svg)
 
-- [Приоритеты настроек и обязательные документы](https://github.com/Krivega/planstage/blob/main/docs/core-configuration.ru.md) · [Пример с запуском проверки и приёмкой](https://github.com/Krivega/planstage/blob/main/examples/core/README.md#строгий-процесс-с-реальной-проверкой)
-- [Справочник Core](https://github.com/Krivega/planstage/blob/main/docs/core.ru.md) · [Планирование](https://github.com/Krivega/planstage/blob/main/docs/core-planning.ru.md) · [Правила принятия решений](https://github.com/Krivega/planstage/blob/main/docs/core-decisions.ru.md)
-- [Экспорт навыка](https://github.com/Krivega/planstage/blob/main/docs/core-clients.ru.md) · [Переход с прежних форматов](https://github.com/Krivega/planstage/blob/main/docs/core-migration.ru.md) · [Проверка сборки](https://github.com/Krivega/planstage/blob/main/docs/core-qualification.ru.md)
-- [Подготовка выпуска для сопровождающих](https://github.com/Krivega/planstage/blob/main/skills/planstage-release/SKILL.md)
-
-Ссылки на справочные материалы ведут в ветку main. Для точного совпадения с локальной сборкой открывайте соответствующие документы из той же копии исходников.
-
-**Дальше → [От идеи к ТЗ](guide/specification.md)**
+</details>

@@ -143,3 +143,19 @@ dialog .actions { position: sticky; bottom: -22px; background: white; padding: 1
 .edge { border-left: 3px solid var(--violet); padding: 10px 12px; background: var(--paper); display: grid; gap: 8px }
 .predecessor { color: var(--violet); border-color: #b7acf8 }
 h3[tabindex="-1"]:focus { outline: 3px solid var(--violet); outline-offset: 3px; scroll-margin: 20px }
+[hidden] {display:none!important}
+.axes {display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:16px}
+.axes .stack {justify-items:start;gap:6px}
+label.check {display:flex;align-items:center;gap:8px}
+.check input {width:18px;min-height:18px}
+dialog code,pre {overflow-wrap:anywhere}
+dialog {width:min(780px,95vw)}
+dialog .actions {bottom:0}
+button:disabled {pointer-events:auto}
+@media (max-width:760px) {
+  nav {display:flex;overflow-x:auto;gap:6px;padding:4px 0 10px}
+  nav button {flex:none;width:auto}
+  header {flex-wrap:wrap}
+  .axes {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.edge .card:focus {outline:3px solid var(--violet);outline-offset:3px;scroll-margin-block:96px}

@@ -1,21 +1,29 @@
-import {lookupOperation,reserveOperation,confirmation as confirmView} from "./operations.mjs";
+import {operationKey,lookupOperation,reserveOperation,confirmation as confirmView} from "./operations.mjs";
 import {ownerChallenge} from "./decision/authority.mjs";
 import {uniqueSpecName} from "./planning/specifications.mjs";
-import {migrationRecord} from "./legacy/guard.mjs";
-import {mkdirSync,writeFileSync,unlinkSync,realpathSync,linkSync,readdirSync} from "node:fs";
+import {migrationRecord} from "./migration-guard.mjs";
+import {mkdirSync,writeFileSync,unlinkSync,realpathSync,linkSync,readdirSync,renameSync} from "node:fs";
 import {hostname} from "node:os";
 import {dirname,relative} from "node:path";
 import {randomUUID} from "node:crypto";
 import {safe,stat,pathParts} from "../config/roots.mjs";
 import {read,replace} from "../storage/transactions.mjs";
-import {gitIdentity,marker} from "../storage/git-files.mjs";
-import {sha256,digest,failure} from "./hash.mjs";
+import {gitIdentity,marker,claim,durable,syncDirectory} from "../storage/git-files.mjs";
+import {sha256,digest,failure,operationFingerprint} from "./hash.mjs";
+
+// Клиент Desktop использует проверенные операции этого журнала, но
+// никогда не читает записи прежних версий. Область привязана к вызову
+// (включая его асинхронные проверки), а не к глобальному флагу процесса.
+import {AsyncLocalStorage} from "node:async_hooks";
+const desktopRoot=new AsyncLocalStorage();
+export const withDesktopJournal=(root,run)=>desktopRoot.run(root,run);
 
 export function localArea(root) {
   const local=realpathSync(root);
-  if(!marker(local)) return safe(local,".planstage/local-v5");
+  const desktop=desktopRoot.getStore()===root;
+  if(!marker(local)) return safe(local,desktop?".planstage/local-desktop":".planstage/local-v5");
   const {top,common}=gitIdentity(local);
-  return safe(common,"planstage-v5/"+digest(relative(top,local)));
+  return safe(common,(desktop?"planstage-desktop/":"planstage-v5/")+digest(relative(top,local)));
 }
 
 function binding(root) {
@@ -506,4 +514,109 @@ export function savedResults(root,plan,{skipUnreadable=false}={}) {
 
 export function savedPlans(root,plan) {
   return savedResults(root,plan).map(result=>result.plan);
+}
+
+// Источник новой модели отделён от local-v5. Одна замена публикует и
+// состояние, и оба журнала. Потеря одного из двух файлов требует сверки.
+export function localRevisionSource(root) {
+  function locate() {
+    if(realpathSync(root)!==root) throw Error("ROOT_CHANGED");
+    if(!marker(root)) return {base:root,name:".planstage/local-core",identity:binding(root)};
+    const {common,location,clone}=gitIdentity(root);
+    const {dev,ino,birthtimeMs}=stat(common);
+    return {base:common,name:"planstage-core-"+digest(location),identity:digest([clone,dev,ino,birthtimeMs])};
+  }
+  const origin=locate();
+  const {base,name,identity}=origin;
+  const anchor=name+".registered",file=name+"/project.json";
+  function guard() {
+    if(digest(locate())!==digest(origin)) throw Error("ROOT_CHANGED");
+  }
+  function load() {
+    const seal=read(base,anchor),raw=read(base,file);
+    if(seal===null && raw===null) return null;
+    if(seal!==identity || !raw) throw Error("JOURNAL_LOST");
+    const envelope=JSON.parse(raw);
+    if(!envelope?.state || !envelope.checksum) throw Error("JOURNAL_CORRUPT");
+    return envelope;
+  }
+  // Отдельные служебные данные часов не входят в проект или в его
+  // версию. Общее наблюдение переживает отказ операции и перезапуск CLI.
+  function observeTime(now,floor) {
+    guard();
+    const directory=safe(base,name);
+    mkdirSync(directory,{recursive:true,mode:0o700});
+    const release=claim(directory,{atomicRelease:true,name:"clock-lock"});
+    const temp=safe(directory,".clock-"+randomUUID());
+    try {
+      const raw=read(directory,"clock");
+      if(raw===null && floor>0) throw Error("CLOCK_MISSING");
+      if(raw!==null) {
+        const {time,checksum}=JSON.parse(raw);
+        if(!Number.isSafeInteger(time)||time<floor||checksum!==digest([identity,time])) throw Error("CLOCK_CORRUPT");
+        if(now<=time) return now===time;
+      }
+      durable(temp,JSON.stringify({time:now,checksum:digest([identity,now])}));
+      guard();
+      renameSync(temp,safe(directory,"clock"));
+      syncDirectory(directory);
+      return true;
+    } finally {
+      try {if(stat(temp)) unlinkSync(temp);} finally {release();}
+    }
+  }
+  function compareAndSwapTimed(expected,prepare) {
+    guard();
+    const directory=safe(base,name);
+    mkdirSync(directory,{recursive:true,mode:0o700});
+    const release=claim(directory,{atomicRelease:true});
+    const temp=safe(directory,".pending-"+randomUUID());
+    try {
+      const previous=load();
+      if((previous?.checksum??null)!==expected) return false;
+      if(previous && digest(previous.state)!==expected) throw Error("JOURNAL_CORRUPT");
+      // Часы считываются после получения блокировки и проверки версии.
+      const next=prepare(Date.now());
+      if(next===null) return true;
+      durable(temp,JSON.stringify(next));
+      guard();
+      if(digest(load())!==digest(previous)) throw Error("JOURNAL_CHANGED");
+      if(previous===null) {
+        durable(safe(base,anchor),identity);
+        syncDirectory(dirname(safe(base,anchor)));
+      }
+      renameSync(temp,safe(base,file));
+      syncDirectory(directory);
+      return true;
+    } finally {
+      try {if(stat(temp)) unlinkSync(temp);} finally {release();}
+    }
+  }
+  return {
+    file:safe(base,file),
+    read(){ guard();return load(); },
+    time:()=>Date.now(),observeTime,
+    compareAndSwap(expected,next) {return compareAndSwapTimed(expected,()=>next);},
+    compareAndSwapTimed
+  };
+}
+
+// Внутреннее чтение под проверенной привязкой источника. Преемник
+// передаёт только основание. Эффект, автор и события берутся из журнала.
+export function journalOperation(state,input,check) {
+  const {expected,operationId}=input;
+  const row=state.plan[operationKey(expected,operationId,"plan")];
+  check(row,"OPERATION_NOT_FOUND","UNKNOWN");
+  const {request,events,phase,result}=row;
+  check(request.digest===input.digest && digest(request.confirmedExpected??request.expected)===digest(expected),"OPERATION_CONFLICT");
+  check(["pending","external","checking","done"].includes(phase) && events?.length &&
+    operationFingerprint("plan",request,events)===row.fingerprint,"JOURNAL_CORRUPT","UNKNOWN");
+  if(phase==="done") {
+    check(result?.operationId===operationId && result.digest===request.digest &&
+      (request.verification?["BLOCKED","READY","UNKNOWN"]:["BLOCKED","READY"]).includes(result.status) &&
+      digest(result.stamp)===digest(row.stamp),"JOURNAL_CORRUPT","UNKNOWN");
+  } else if(phase==="checking") check(events[0].type==="verify" && request.verification?.caller &&
+    !request.verification.result && !result,"JOURNAL_CORRUPT","UNKNOWN");
+  else check(request.effect?.external===(phase==="external"),"JOURNAL_CORRUPT","UNKNOWN");
+  return row;
 }

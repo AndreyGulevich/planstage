@@ -420,3 +420,21 @@ export async function searchRules(root,source,client,input) {
   } else check(false,'SOURCE_UNKNOWN');
   return matches.filter(r=>(!area||r.area===area)&&JSON.stringify(r).toLowerCase().includes(query.toLowerCase()));
 }
+
+export function materialContent(text,template="") {
+  const body=value=>value.replace(/<!--[\s\S]*?-->/g,"").replace(/^`{3}yaml planstage[\s\S]*?^`{3}\s*$/gm,"")
+    .replace(/^\s*#+.*$/gm,"").replace(/<[^>]*>|\{\{[^}]*\}\}|\b(?:todo|tbd)\b/gi,"")
+    .replace(/[^\p{L}]+/gu,"");
+  return filled(text) && !!body(text) && body(text)!==body(template);
+}
+
+export function anchoredText(contents,section) {
+  if(!filled(section)) return;
+  const [path,title,...extra]=section.split("#");
+  const raw=contents.get(path);
+  if(extra.length || !path.endsWith(".md") || !raw || !title) return;
+  const hits=headings(raw).filter(h=>h.title===title);
+  if(hits.length!==1) return;
+  const text=raw.slice(hits[0].body,hits[0].end);
+  if(materialContent(text)) return text.trim();
+}

@@ -5,6 +5,8 @@ description: Use when resuming an approved PlanStage v2–v4 stage or determinin
 
 # Implement one stage
 
+**Format boundary.** For OpenSpec changes, use the separate `planstage` skill and stop before the legacy instructions below. Use `next`, obtain a required `claim`, read `context`, reconcile unfinished attempts and confirm `begin` before editing. Require canEdit=true. Stop on uncertainty. Confirm `finish` only with evidence, then reread the queue. Core does not import or execute previous plans, including v5. Preserve their files, history and Git index. The following instructions apply only to the earlier installation described above.
+
 From the repository root, replace ID and ST with the actual identifiers.
 
 ```sh

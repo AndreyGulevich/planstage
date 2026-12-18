@@ -1,7 +1,7 @@
 import {execFileSync,fork} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import fs,{mkdirSync,readFileSync,readdirSync,realpathSync,writeFileSync} from 'node:fs';
-import {syncBuiltinESMExports} from 'node:module';
+import {mkdirSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
+import {copy,publication} from './changes.mjs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -24,7 +24,7 @@ function registry(root,module,scenario) {
   }
   start();
   return {scope:'demo',address:'ipc',auth:{alice:'alice',bob:'bob'},
-    effects:()=>JSON.parse(readFileSync(join(root,'state'),'utf8')).operations.length,
+    effects:()=>JSON.parse(readFileSync(join(root,'state'),'utf8')).state.registry.version,
     transport({auth,request}) {
       if(!child.connected) return null;
       return new Promise(resolve=>{
@@ -44,64 +44,6 @@ function registry(root,module,scenario) {
   };
 }
 
-function external(root) {
-  let version=0,current=null,disconnect=false,revoked=false,lookups=0;
-  const ledger=new Map();
-  const edit=value=>{current=value;version++;};
-  return {root,source:{type:'external',write:true},restore:edit,compete:edit,
-    snapshot:()=>JSON.stringify({current,version}),effects:()=>ledger.size,lookups:()=>lookups,
-    revoke(){revoked=true;},disconnect(){disconnect=true;},
-    client:{
-      read:()=>revoked?{status:'denied'}:{version,current},
-      apply({expectedVersion,operationId,fingerprint,delta}) {
-        if(revoked||expectedVersion!==version||ledger.has(operationId)) return {status:'conflict'};
-        edit(delta.proposed);
-        const row={operationId,fingerprint,status:'applied'};
-        ledger.set(operationId,row);
-        if(disconnect) {disconnect=false;throw Error();}
-        return row;
-      },
-      lookup({operationId}) {lookups++;return ledger.get(operationId);}
-    }};
-}
-
-function copy(root,type) {
-  const cli=process.env.PLANSTAGE_OPENSPEC_CLI;
-  if(type==='openspec'&&!cli) return;
-  const sources={native:{type,path:'rules.yaml'},markdown:{type,path:'rules.md',anchors:{timer:'Timer'}},
-    openspec:{type,path:'openspec',names:{timer:'Timer'},version:'2.4.1'}};
-  const source=sources[type];
-  const file=join(root,type==='openspec'?'openspec/specs/session/spec.md':source.path);
-  const prefix='# Session Specification\n\n## Purpose\nThe session timer protects inactive sessions and controls expiry.\n\n## Requirements\n\n'+
-    '### Requirement: Retain\nThe system SHALL keep the neighbouring rule.\n\n#### Scenario: Keep\n- **WHEN** a timer changes\n- **THEN** retain this rule\n\n';
-  if(type==='openspec') {
-    for(const area of ['session','device']) mkdirSync(join(root,'openspec/specs',area),{recursive:true});
-    writeFileSync(join(root,'openspec/specs/device/spec.md'),prefix);
-  }
-  const edit=value=>writeFileSync(file,type==='native'?JSON.stringify({rules:value?[value]:[]}):
-    type==='markdown'?'# Rules\n'+(value?'## Timer\n'+value+'\n':''):
-    prefix+(value??'')+'\n');
-  edit(null);
-  function snapshot() {
-    if(type!=='openspec') return readFileSync(file);
-    const directory=join(root,'openspec');
-    return Object.fromEntries(readdirSync(directory,{recursive:true,withFileTypes:true})
-      .filter(item=>item.isFile()).map(item=>{
-        const path=join(item.parentPath,item.name);
-        return [path,readFileSync(path)];
-      }));
-  }
-  return {root,source,compete:edit,restore:edit,snapshot,
-    archive(id) {
-      const dir=join(root,'openspec/changes',id);
-      writeFileSync(join(dir,'proposal.md'),'# Change: Timer\n\n## Why\nAdjust timeout to meet service requirements.\n\n## What Changes\n- Update timer\n\n## Impact\n- Session\n');
-      writeFileSync(join(dir,'tasks.md'),'## 1. Update\n- [x] 1.1 Change timer\n');
-      const env={...process.env,HOME:root,DO_NOT_TRACK:'1',OPENSPEC_TELEMETRY:'0',OPENSPEC_NO_UPDATE_CHECK:'1',CI:'1'};
-      for(const args of [['validate',id,'--strict'],['archive',id,'--yes']])
-        execFileSync(process.execPath,[cli,...args],{cwd:root,env,stdio:'pipe',timeout:15000});
-    }};
-}
-
 function workspace(root,scenario) {
   const mono=scenario==='mono';
   const git=cwd=>{
@@ -110,39 +52,24 @@ function workspace(root,scenario) {
     run('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','Initial');
   };
   if(mono) git(root);
-  const clients={},bindings=[],ledger=new Map(),lookups=[],writes=[];
-  let disconnect=false;
+  const bindings=[];
   const participants=['backend','sdk','frontend','desktop'].map(id=>{
     const dir=join(root,id);
     mkdirSync(dir);
     if(!mono) git(dir);
     bindings.push({project:id,root:mono?root:dir,source:id,scopes:[id]});
-    let revision='old';
-    clients[id]={
-      observe:()=>({source:id,clean:true,fastForward:true,target:'main',revision,next:'new'}),
-      update({operationId,expected,fingerprint}) {
-        if(expected!==revision) return {status:'conflict'};
-        writes.push(id);
-        revision='new';
-        const result={operationId,revision,fingerprint,status:'applied'};
-        ledger.set(operationId,result);
-        if(disconnect) {disconnect=false;throw Error();}
-        return result;
-      },
-      lookup({operationId,fingerprint}) {
-        lookups.push(id);
-        const row=ledger.get(operationId);
-        return !row?{status:'absent'}:row.fingerprint===fingerprint?row:{status:'conflict'};
-      }};
     return {id,source:id,scope:mono?id:undefined};
   });
-  return {clients,participants,bindings,root,disconnect(){disconnect=true;},writes:()=>writes,lookups:()=>lookups};
+  return {participants,bindings,root,evidence:()=>participants.map(({id:project})=>({
+    project,revision:1,published:true,verified:true,revoked:false,
+    inputs:project==='backend'?[]:[{project:project==='sdk'?'backend':'sdk',revision:1}]}))};
 }
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-function storage(root,scenario,api) {
+async function storage(root,scenario,api) {
   const versions=new Map(),heads=new Map();
   return {
+    fixture:await publication(root,scenario,api),
     put(id,bytes,expected) {
       if((heads.get(id)??null)!==expected) throw Error();
       versions.set(sha(bytes),bytes);
@@ -152,7 +79,7 @@ function storage(root,scenario,api) {
     reproduce() {
       const receipt=JSON.parse(versions.get(heads.get('receipt')));
       const reproduced=receipt.files.every(row=>row.after===sha(versions.get(heads.get(row.path))));
-      return {id:'auditor',checksum:api.snapshotDigest(receipt),independent:true,authorized:true,revoked:false,reproduced};
+      return {id:'auditor',checksum:sha(versions.get(heads.get('receipt'))),independent:true,authorized:true,revoked:false,reproduced};
     }};
 }
 
@@ -165,22 +92,6 @@ async function transfer({previous,sets},scenario,api) {
     if(names.length!==1) throw Error('BINDING_REQUIRED');
     return realpathSync(join(dir,names[0],'binding.json'));
   });
-  // Только в отдельном процессе локального имитатора и только для файлов
-  // двух одноразовых клонов. Ошибка возникает после атомарной замены.
-  async function interruptBinding(run) {
-    const {renameSync}=fs;
-    try {
-      fs.renameSync=(from,to)=>{
-        renameSync(from,to);
-        if(files.includes(to)) throw Error('BINDING_INTERRUPTED');
-      };
-      syncBuiltinESMExports();
-      return await run();
-    } finally {
-      fs.renameSync=renameSync;
-      syncBuiltinESMExports();
-    }
-  }
   function registry(source,state=api.emptySnapshot('repo',source+':repo')) {
     return {protocol:1,source,supportsV3Snapshot:true,
       async read(){return structuredClone(state);},
@@ -193,15 +104,15 @@ async function transfer({previous,sets},scenario,api) {
   }
   const sources=snapshots.map(snapshot=>registry(snapshot.scope.split(':')[0],snapshot));
   const target=registry('to');
-  return {interruptBinding,bindings:()=>files.map(file=>JSON.parse(readFileSync(file,'utf8')).binding.source),
+  return {bindings:()=>files.map(file=>JSON.parse(readFileSync(file,'utf8')).binding.source),
     previous:await import(previous),config:{project:'repo',sources,target,restored:registry('restored'),compatible:async()=>true,
     clones,participants:sources.map(s=>s.source),exclusive:true,operationId:'go',returnId:'back'},
     async newWork(){
-      const snapshot=await target.read('repo');
+      const snapshot=await sources[0].read('repo');
       const op={project:'repo',id:'work',expectedVersion:snapshot.version,kind:'claim',inputDigest:sha('work'),
         payload:{result:{assignmentVersion:snapshot.version+1}}};
       op.payload.state={...snapshot.state,counters:{...snapshot.state.counters,sequence:snapshot.state.counters.sequence+1}};
-      if((await target.apply(op)).status!=='READY') throw Error();
+      if((await sources[0].apply(op)).status!=='READY') throw Error();
     }};
 }
 
@@ -225,11 +136,11 @@ export function simulation(options) {
   };
   return {candidate,packageDigest:sha(readFileSync(archive)),environment:'simulation',allow,
     registry:provider(['path','slot','lost-reply','roundtrip','new-work'],
-      ['claim','restart','revoke','disconnect','transfer','rollback','work'],
+      ['claim','restart','revoke','disconnect','probe.transfer','probe.rollback','work'],
       (root,scenario,api)=>['new-work','roundtrip'].includes(scenario)?transfer(options,scenario,api):registry(root,module,scenario)),
-    requirements:provider(['external'],['sync','compete','restore','disconnect','revoke'],external),
-    copies:provider(['native','markdown','openspec'],['sync','archive','compete','restore'],copy),
-    workspaceClients:provider(['mono','separate'],['update','disconnect'],workspace),
-    storage:provider(['closure'],['put','replace'],storage),
+    requirements:provider(['external'],['complete','disconnect','revoke'],publication),
+    copies:provider(['native','markdown','openspec'],['probe.sync','complete','compete','restore'],copy),
+    workspaceClients:provider(['mono','separate'],['probe.update'],workspace),
+    storage:provider(['closure'],['put','replace','complete'],storage),
     fault:(kind,adapter,value)=>adapter[kind](value)};
 }

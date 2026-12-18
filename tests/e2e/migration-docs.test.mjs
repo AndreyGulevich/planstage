@@ -4,7 +4,7 @@ import { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { codeBlocks } from "../helpers/doc-examples.mjs";
 import { emptyProject, legacyProject, project, temp } from "../helpers/packed.mjs";
-import { installed } from "../helpers/scenario.mjs";
+import {snapshot} from "../helpers/core-public.mjs";
 
 const guide = "docs/migration.md";
 function command(prefix, path = guide) {
@@ -28,7 +28,7 @@ for (const path of ["docs/schemas.md", "docs/schemas.ru.md"]) {
 test("Обычный init создаёт Core в новом проекте и подключает реестр в клоне v4", () => {
   const init = command("init --json", "docs/coordination.md");
   const fresh = emptyProject();
-  assert.equal(fresh.run(init).schemaVersion, 5);
+  assert.equal(fresh.run(init).schemaVersion, 6);
   const source = project(), clone = emptyProject();
   for (const dir of [".planstage", "docs"])
     cpSync(join(source.cwd, dir), join(clone.cwd, dir), { recursive: true });
@@ -78,29 +78,15 @@ for (const path of [guide, "guide/legacy.md"]) {
   });
 }
 
-test("Повторная итоговая проверка v5 через доверенный клиент открывает приёмку", async () => {
-  const [request] = codeBlocks("docs/core-migration.ru.md", "json");
-  assert.ok(request, "Запрос повторной проверки CHECK");
-  const { createPlanStageCore } = await installed();
-  const { cwd: root } = emptyProject();
-  const runner = { version: "1", noFilesReason: "Проверка таймера в памяти",
-    run: () => ({ passed: true, observed: "60 секунд", selected: 1, executed: 1, failed: 0, skipped: 0 }) };
-  const api = createPlanStageCore({ root, runners: { C: runner } });
-  const apply = async input => {
-    const view = await api.preview(input);
-    assert.equal(view.status, "READY", JSON.stringify(view.reasons));
-    const result = await api.apply({ ...input, operationId: view.operationId, digest: view.digest });
-    assert.equal(result.status, "READY", JSON.stringify(result.reasons));
-    return result;
-  };
-  const id = "timer";
-  await apply({ id, action: "create", title: "Таймер", tasks: ["Запустить"], checks: [{ id: "C", type: "unit" }] });
-  await apply({ id, action: "finish", unit: "T-01" });
-  const complete = { id, action: "complete" };
-  assert.notEqual((await api.preview(complete)).status, "READY");
-  const result = await apply(JSON.parse(request));
-  assert.deepEqual(result.outcome.results.map(check => check.id), ["C"]);
-  assert.equal((await api.preview(complete)).status, "READY");
+test("Прежний запрос итоговой проверки v5 не выполняется в новом Core",()=>{
+  const [request]=codeBlocks("docs/core-migration.ru.md","json");
+  assert.ok(request);
+  const {cwd,run}=emptyProject();
+  run(["init"]);
+  const before=snapshot(cwd);
+  const result=run(["core","verify","--apply"],1,request);
+  assert.equal(result.reasons[0].code,"INVALID_REQUEST");
+  assert.deepEqual(snapshot(cwd),before);
 });
 
 test("При переходе с 0.6.1 пример с registryFormat 3 явно выбирает прежний установщик", () => {
@@ -115,26 +101,25 @@ test("При переходе с 0.6.1 пример с registryFormat 3 явно
 
 test("Пустой каталог v4 блокирует перенос, первый план создаётся по инструкции в v4", () => {
   const { run, cwd } = project();
-  const state = run(command("core migrate inspect", "docs/core-migration.ru.md"), 1);
-  assert.equal(state.status, "BLOCKED");
-  assert.equal(state.reasons[0].code, "NO_PLANS");
-  assert.equal(run(["init", "--schema-version", "5"], 2).errors[0].message, "MIGRATION_REQUIRED");
-  const create = ["create", "--name", "Timer", "--slug", "timer", "--issue", "DEV-1"];
-  assert.equal(run(create, 1).reasons[0].code, "MIGRATION_REQUIRED");
+  const state=run(["core","migrate","inspect"],2);
+  assert.equal(state.reasons[0].code,"INVALID_CALL");
+  assert.match(run(["init","--schema-version","5"],2).errors[0].message,/schema-version/);
+  const create=["create","--name","Timer","--slug","timer","--issue","DEV-1"];
+  assert.equal(run(create,1).reasons[0].code,"UNSUPPORTED_FORMAT");
   const first = run(command("create "));
   assert.equal(first.status, "READY");
   assert.match(readFileSync(join(cwd, first.path), "utf8"), /schemaVersion:\s*4\b/);
   assert.equal(existsSync(join(cwd, ".planstage/core.yaml")), false);
   const fresh = emptyProject();
-  assert.equal(fresh.run(["init"]).schemaVersion, 5);
-  assert.equal(fresh.run(create).schemaVersion, 5);
+  assert.equal(fresh.run(["init"]).schemaVersion, 6);
+  assert.notEqual(fresh.run(create,2).status,"READY");
 });
 
 test("Проверки обновления различают несовместимые манифесты навыков и проекта v4", () => {
   const { cwd, run, create } = project();
   run(create);
   run(["agent", "install", "--agents", "codex"]);
-  const update = command("update "), inspect = command("core migrate inspect"), skills = command("agent update ");
+  const update = command("update "), inspect = ["core","migrate","inspect"], skills = command("agent update ");
   const unsupported = path => {
     const file = join(cwd, path);
     const original = readFileSync(file);
@@ -156,11 +141,11 @@ test("Проверки обновления различают несовмес�
   checkError(skills, projectPath);
   const denied = run(inspect, 2);
   assert.equal(denied.status, "UNKNOWN");
-  assert.equal(denied.reasons[0].code, "UNSUPPORTED_MANIFEST_VERSION");
+  assert.equal(denied.reasons[0].code, "INVALID_CALL");
   restoreProject();
   assert.equal(run(update).dryRun, true);
   assert.equal(run(skills).dryRun, true);
-  assert.equal(run(inspect).status, "READY");
+  assert.equal(run(inspect,2).reasons[0].code,"INVALID_CALL");
 });
 
 test("После переноса конфигурации PlanFlow просмотр установки навыков требует манифест", () => {
@@ -173,4 +158,16 @@ test("После переноса конфигурации PlanFlow просмо
   renameSync(backup, manifest);
   assert.equal(run(install).dryRun, true);
   assert.equal(existsSync(join(cwd, ".agents")), false);
+});
+
+
+test("Перед обновлением опись v4 получают отдельной командой прежнего клиента",()=>{
+  const line=codeBlocks(guide,"sh").flatMap(block=>block.split("\n")).find(row=>row.startsWith('"$OLD_PF" doctor'));
+  assert.equal(line,'"$OLD_PF" doctor --json');
+  const {run,create}=project();
+  const created=run(create);
+  const {plans}=run(line.split(" ").slice(1,-1));
+  assert.equal(plans.length,1);
+  assert.equal(plans[0].id,created.id);
+  assert.equal(plans[0].revision,created.localRevision);
 });

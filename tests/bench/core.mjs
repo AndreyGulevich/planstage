@@ -7,7 +7,6 @@ import {tmpdir} from "node:os";
 import {pathToFileURL} from "node:url";
 import {installLegacy} from "../helpers/legacy-setup.mjs";
 import {sections} from "../helpers/sections.mjs";
-import {render} from "../../dist/kernel/document.mjs";
 
 const pkg=resolve(process.argv[2]??".");
 const repeats=Number(process.argv[3]??20);
@@ -44,37 +43,58 @@ async function measure(name,count,task) {
   console.log(JSON.stringify({version,node:process.version,count,name,repeats,cold:+cold.toFixed(2),
     median:q(.5),p95:q(.95),bytes:name==="startup"?null:bytes,external:0}));
 }
-// Независимые этапы B08. Считаем вызовы адаптера, включая проверку права чтения.
+const isolated=root=>({PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",
+  XDG_CONFIG_HOME:join(root,".config"),XDG_CACHE_HOME:join(root,".cache")});
+const ready=reply=>{assert.equal(reply.status,"READY",JSON.stringify(reply.reasons));return reply;};
+async function active(root,n,independent=false) {
+  const id="add-timer",dir=join(root,"openspec/changes",id);
+  const api=createPlanStageCore({root,archiveFacts:{required:true}});
+  const units=Array.from({length:n},(_,i)=>({id:"ST-"+String(i+1).padStart(2,"0"),kind:"stage",
+    criterion:"Таймер работает",paths:["timer/"+i],dependsOn:i&&!independent?["ST-"+String(i).padStart(2,"0")]:[]}));
+  fs.mkdirSync(dir,{recursive:true});
+  fs.mkdirSync(join(root,".planstage"));
+  fs.writeFileSync(join(root,".planstage/core.yaml"),"version: 4\nproject: bench\n");
+  fs.writeFileSync(join(root,"openspec/config.yaml"),"schema: spec-driven\n");
+  fs.writeFileSync(join(dir,".openspec.yaml"),"schema: spec-driven\nskip_specs: true\n");
+  fs.writeFileSync(join(dir,"proposal.md"),"## Why\nLong sessions expire.\n## What Changes\nRaise timeout.\n");
+  fs.writeFileSync(join(dir,"design.md"),"## Context\nSession duration.\n");
+  fs.writeFileSync(join(dir,"tasks.md"),"## 1. Таймер\n"+units.map((u,i)=>"- [ ] 1."+(i+1)+" "+u.id+" Этап "+i+"\n").join(""));
+  async function apply(input) {
+    const {digest,operationId}=ready(await api.preview(input));
+    return ready(await api.apply({...input,digest,operationId}));
+  }
+  const graph={units,noDeltaReason:"Внутреннее изменение"};
+  const {stamp}=await apply({id,action:"attach",graph});
+  await apply({id,action:"activate",expected:stamp});
+  return {api,id,first:units[0].id};
+}
+
+// В v6 групповой клиент подтверждает каждую границу доступа отдельно.
 async function observations(n) {
-  const root=fs.mkdtempSync(join(tmpdir(),"ps-read-"));
+  const root=fs.mkdtempSync(join(fs.realpathSync(tmpdir()),"ps-read-"));
   try {
-    execFileSync("git",["init","-q"],{cwd:root});
+    execFileSync("git",["init","-q"],{cwd:root,env:isolated(root)});
+    const {id,first}=await active(root,n,true);
     let calls=0,groups=0,rows=0;
     const observe=()=>{calls++;return {};};
     const observeMany=async ({revision,requests})=>{
       groups++;
       rows+=requests.length;
-      return {revision,results:Object.fromEntries(requests.map(({key})=>[key,{}]))};
+      return {revision,results:Object.fromEntries(requests.map(({key})=>[key,{key,revision}]))};
     };
-    const sequential=createPlanStageCore({root,observe});
-    const grouped=createPlanStageCore({root,observe,observeMany});
-    const id="timer";
-    const input={id,action:"create",goal:"60",units:Array.from({length:n},(_,i)=>({id:"A"+i,title:"T"+i,kind:"stage"}))};
-    const {digest,operationId}=await sequential.preview(input);
-    assert.equal((await sequential.apply({...input,digest,operationId})).status,"READY");
-    for(const api of [sequential,grouped]) for(const action of ["status","next","context"]) {
-      calls=groups=rows=bytes=0;
-      const start=performance.now();
-      const result=await api.read({id,action});
-      const ms=+(performance.now()-start).toFixed(2);
-      assert.equal(result.status,"READY");
-      assert.equal((result.next??result.unit).id,"A0");
-      if(api===grouped) {
-        assert.equal(groups,1);
-        assert.equal(calls,2);
-        assert.equal(rows,action==="status"?2*n+1:n);
+    for(const options of [{observe},{observeMany}]) {
+      const api=createPlanStageCore({root,...options});
+      for(const action of ["status","next","context"]) {
+        calls=groups=rows=bytes=0;
+        const start=performance.now();
+        const result=ready(await api.read({id,action}));
+        const ms=+(performance.now()-start).toFixed(2);
+        if(action==="status") assert.equal(result.plan.units.length,n);
+        else assert.equal(result.choice.id,first);
+        const expected=action==="status"?2:3;
+        assert.deepEqual([calls,groups,rows],options.observe?[expected,0,0]:[0,expected,expected]);
+        console.log(JSON.stringify({version,node:process.version,n,action,calls,groups,rows,ms,bytes}));
       }
-      console.log(JSON.stringify({version,node:process.version,n,action,calls,groups,rows,ms,bytes}));
     }
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 }
@@ -82,14 +102,13 @@ async function observations(n) {
 if(process.argv[3]==="--observations") {
   for(const n of [1,2,10,50]) await observations(n);
 } else for(const [count,stages] of [[0,2],[1000,50]]) {
-  const root=fs.mkdtempSync(join(tmpdir(),"ps-bench-"));
-  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:root,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
+  const root=fs.mkdtempSync(join(fs.realpathSync(tmpdir()),"ps-bench-"));
+  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:root,env:isolated(root),encoding:"utf8",stdio:["ignore","pipe","pipe"]});
   try {
     run("git","init","-qb","main");
     run("git","-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","init","--allow-empty");
     const id="PLAN-20261215-TIMER";
     const path=(...p)=>join(root,"docs/plans",...p);
-    const number=n=>String(n).padStart(2,"0");
     let list,next,context;
     if(legacy) {
       installLegacy(root,{schema:"strict"});
@@ -102,20 +121,23 @@ if(process.argv[3]==="--observations") {
       const snapshot=await api.verifiedNext(id);
       context=async()=>assert.equal((await api.verifiedContext(id,"ST-01",snapshot)).status,"READY");
     } else {
-      const api=createPlanStageCore({root,project:"bench"});
-      const units=Array.from({length:stages},(_,i)=>({id:"ST-"+number(i+1),kind:"stage",title:"Этап "+number(i+1),
-        criterion:"Время",dependsOn:i?["ST-"+number(i)]:[],progress:"pending"}));
-      const {stages:table,goal,checks:rows,...documents}=sections(stages,null);
-      const checks=units.map((unit,i)=>({id:"CHECK-"+number(i+1),unit:unit.id,type:"manual",title:"Время"}));
-      const plan={version:5,id,project:"bench",generation:1,status:"active",layout:"file",units,goal,
-        title:"Таймер",schema:"strict",workflow:"quick",type:"feature",documents,checks,requirements:[]};
-      fs.mkdirSync(path(),{recursive:true});
-      const doc=Object.values(render(plan))[0];
-      fs.writeFileSync(path(id+".md"),doc);
-      for(let i=0;i<count;i++) fs.writeFileSync(path(id+i+".md"),doc.replace(id,id+i).replace("status: active","status: archived"));
-      list=async()=>assert.equal((await api.read()).plans.length,count+1);
-      next=async()=>assert.equal((await api.read({action:"next",id})).next.id,"ST-01");
-      context=async()=>assert.equal((await api.read({action:"context",unit:"ST-01",id})).status,"READY");
+      const {api,id,first}=await active(root,stages);
+      // Обычные архивы OpenSpec доступны в поиске, list перечисляет
+      // зарегистрированные планы и ещё не подключённые изменения.
+      for(let i=0;i<count;i++) {
+        const dir=join(root,"openspec/changes/archive/2026-12-15-timer-"+i);
+        fs.mkdirSync(dir,{recursive:true});
+        fs.writeFileSync(join(dir,"tasks.md"),"## 1. Таймер\n- [x] 1.1 Готово\n");
+      }
+      list=async()=>{
+        const result=ready(await api.read());
+        assert.deepEqual(result.plans.map(row=>row.id),[id]);
+        const archive=ready(await api.read({action:"explore",query:"Таймер"}));
+        assert.equal(archive.partial,false);
+        assert.equal(archive.items.filter(row=>row.kind==="history").length,count);
+      };
+      next=async()=>assert.equal(ready(await api.read({action:"next",id})).choice.id,first);
+      context=async()=>assert.equal(ready(await api.read({action:"context",unit:first,id})).choice.id,first);
     }
     await measure("startup",count,()=>run(process.execPath,cli,"--version"));
     await measure("catalog",count,list);

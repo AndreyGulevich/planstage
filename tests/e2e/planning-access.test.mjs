@@ -14,8 +14,6 @@ import { emptyProject } from "../helpers/packed.mjs";
 import { mockDesktop, planningBase, planningFixture } from "../helpers/planning.mjs";
 
 const bytes=root=>Object.fromEntries(readdirSync(root,{recursive:true}).sort()
-  // Git может удалить временную блокировку фонового обслуживания между readdir и stat.
-  .filter(name=>name!==join(".git","objects","maintenance.lock"))
   .filter(name=>statSync(join(root,name)).isFile()).map(name=>[name,readFileSync(join(root,name))]));
 
 test("не наследовать возможность планирования от canImplement",async()=>{

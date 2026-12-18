@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { migrateDelivery, verifyDeliveryBoundary } from "../dist/index.js";
 import { createInterface } from "node:readline";
-import { createUsage, runCreate } from "../dist/cli/core.mjs";
+import { coreHelp, createUsage, runCreate } from "../dist/cli/core.mjs";
 import { planCommand, planHelp, runPlan, formatVerification } from "../dist/cli/plans.mjs";
 import { managedCommand, managedHelp, runManaged } from "../dist/cli/managed.js";
 import { setupCommand } from "../dist/cli/setup.js";
@@ -19,12 +19,9 @@ const [command = "--help"] = args;
 const help = [
   "PlanStage " + version,
   "planstage [--help | --version] [--json]",
-  "planstage core list|status|explore|next|context|receipt|catalog|doctor|compare|evaluate|candidates [--json] < input.json",
-  "planstage core ACTION [--preview | --apply] [--json] < input.json",
-  "planstage core migrate inspect|preview|apply|verify|rollback [--isolated-copy] [--json] < input.json",
-  "planstage core clients list|preview|apply [--json] < input.json",
+  ...coreHelp,
   createUsage,
-  "planstage create --interactive",
+  "planstage create --interactive   Мастер прежнего проекта v4",
   "planstage catalog | migration-report | builder preview|create|previewPreset|savePreset < input.json",
   "planstage ui",
   "planstage ui --core [--codex]",
@@ -34,7 +31,7 @@ const help = [
   "planstage planning preview|create|status|reconcile|cancel REQUEST_ID --json",
   ...planHelp,
   ...managedHelp,
-  "planstage init [--schema-version 5] [--schema ID] [--language ru|en]",
+  "planstage init [--schema-version 6] [--language ru|en]",
   "planstage init --schema-version 4 [--type generic|node|game] [--schema ID] [--language ru|en] [--branch NAME]",
   "  [--provider local|github|gitlab|manual] [--agents codex,claude,cursor,copilot|none]",
   "planstage init --import-drafts (--dry-run | --revision SHA256 | --interactive) [--json]",
@@ -127,7 +124,9 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core"
       : command === "receipt" ? { revision:string } : proof ? { file: string, project: string } : move ? { reason: string, revision: string, to: string, "dry-run": { type: "boolean" } }
       : audit ? { base: string, all: { type: "boolean" } } : command === "config" ? { schema: string, language: string }
       : args[1] === "create" ? { extends: string, "dry-run": { type: "boolean" } } : {};
-    const { values, positionals } = parseArgs({ args: args.slice(1), options, allowPositionals: true });
+    const { values, positionals, tokens } = parseArgs({ args: args.slice(1), options, allowPositionals: true, tokens:true });
+    if (setup && tokens.filter(token=>token.kind==="option" && token.name==="schema-version").length>1)
+      throw Error("Повтор параметра --schema-version");
     const [action, id] = positionals, { schema, language } = values;
     const proofApi = () => createPlanStage({ root, hooks: verifySeries ? { verifySeries } : {},
       provider: trustedProvider ?? (values.project === undefined ? undefined :
@@ -169,8 +168,8 @@ if (command==="ui" && !json && (args.length===1 || (args.length===2 && ["--core"
           if (answer.done) throw Error("Диалог прерван");
           return answer.value.trim();
         } : undefined);
-        if (result.registry?.status === "UNKNOWN") process.exitCode = 2;
-        else if (result.conflicts.length || result.registry?.status === "BLOCKED") process.exitCode = 1;
+        if (result.status === "UNKNOWN" || result.registry?.status === "UNKNOWN") process.exitCode = 2;
+        else if (result.status === "BLOCKED" || result.conflicts?.length || result.registry?.status === "BLOCKED") process.exitCode = 1;
       } finally { if (input) input.close(); }
     } else if (history && positionals.length === 1) {
       const api = createPlanStage({root});

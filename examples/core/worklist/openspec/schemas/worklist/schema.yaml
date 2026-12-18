@@ -1,0 +1,22 @@
+name: worklist
+version: 1
+description: Подготовка изменения каталога
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Подготовьте proposal.md
+    template: proposal.md
+    requires: []
+  - id: design
+    generates: design.md
+    description: Подготовьте design.md
+    template: design.md
+    requires: [proposal]
+  - id: worklist
+    generates: work/*.md
+    description: Подготовьте work/*.md
+    template: worklist.md
+    requires: [design]
+apply:
+  requires: [proposal, design, worklist]
+  tracks: work/*.md

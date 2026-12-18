@@ -4,9 +4,9 @@
 
 Вы определяете поведение продукта, границы изменений и условия приёмки. Агент получает конкретную задачу, зависимости и критерий готовности. В конце вы можете проследить каждое требование до реализации и проверить, чем подтверждён результат.
 
-[Первый план](#первый-план) · [Иллюстрированное руководство](README.ru.md) · [Установка](README.ru.md#сборка-и-установка) · [Переход с v2–v4](guide/continuation.md#переход-на-v5)
+[Первый план](#первый-план) · [Иллюстрированное руководство](README.ru.md) · [Установка](README.ru.md#сборка-и-установка) · [Прежние форматы](guide/continuation.md#граница-форматов)
 
-![В плане v5 автор связывает требования с задачами агентов и проверками реализации. Приёмка опирается на подтверждённые результаты.](assets/planstage.ru.svg)
+В этой сборке **один план соответствует одному изменению OpenSpec**. Требования, решения и задачи остаются в change. PlanStage связывает их с исполнением, проверками и публикацией.
 
 ## Что стоит решить до первой правки
 
@@ -40,24 +40,24 @@
 
 ## Первый план
 
-Для этой предварительной сборки нужны Node.js от 22.12 и npm. В новом проекте с `package.json` положите [проверенный архив](README.ru.md#установка-из-архива) в `vendor/` и выполните команды из корня проекта.
+Для этой предварительной сборки нужны Node.js от 22.20.0 и npm. В новом учебном проекте с одним `package.json` положите [проверенный архив](README.ru.md#установка-из-архива) в `vendor/` и выполните команды из корня проекта.
 
 ```sh
 npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.5.tgz
-npx --offline planstage create --name "Поиск по каталогу" --slug search --issue CAT-1 --json
-echo '{"id":"search"}' | npx --offline planstage core status --json
-npx --offline planstage ui --core
+git init -q
+mkdir -p openspec/changes
+printf 'schema: spec-driven\n' > openspec/config.yaml
+npx --offline planstage init --json
+npx --offline planstage core list --json
 ```
 
-Обычный `create` сохраняет **черновик v5** в `docs/plans/search.md` и создаёт `.planstage/core.yaml`. В новом каталоге можно обойтись без `init` и Git. Откройте одноразовую ссылку из терминала. Добавьте задачи через `revise`, затем активируйте план через `activate`.
+В существующем проекте OpenSpec пропустите создание каталога и конфигурации. Команда `init` настраивает `.planstage/core.yaml` версии 4 и сохраняет конфигурацию OpenSpec. В проекте OpenSpec просмотрите `status` обычного изменения, затем разницу `attach`. Для новой работы `create --slug search` покажет черновик. Подтверждение записи и активация выполняются отдельно.
 
 ![Схематичный вид рабочего пространства Core. API готов, интерфейс в работе, общая проверка в очереди.](assets/planstage-ui.ru.svg)
 
-[Пройти пример от черновика до протокола →](README.ru.md#первый-план)
+[Продолжите практикум без повторного init](README.ru.md#добавьте-материалы) · [Попробуйте три схемы](https://github.com/Krivega/planstage/blob/main/examples/core/README.md)
 
-Если ТЗ и задачи уже подготовлены, `core create` позволяет сразу создать активный план. Сначала запросите `--preview` и сверьте результат. Для обязательного ревью до активации начните с черновика. [Когда использовать каждый вариант](https://github.com/Krivega/planstage/blob/main/docs/core-configuration.ru.md).
-
-Для существующего проекта v2–v4 начните с [диагностики и переноса на копии](guide/continuation.md#переход-на-v5). При прежней конфигурации обычный `create` может вернуть `MIGRATION_REQUIRED`. Для прежнего конструктора предусмотрен `planstage ui` без `--core`.
+В Core выполняются планы формата 6. Прежние планы, включая v5, остаются историческими данными. Импорта, наследования прав и переноса результатов нет.
 
 ## Как объективно принять результат
 
@@ -74,13 +74,20 @@ npx --offline planstage ui --core
 ## Документация
 
 - **[Иллюстрированное руководство](README.ru.md)** — пять глав и сквозной пример с поиском.
-- [Конфигурации Core v5](https://github.com/Krivega/planstage/blob/main/examples/core/README.md) · [Работа с Superpowers](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md) · [Обновление пакета и перенос планов](guide/legacy.md#обновление-и-возврат)
+- [Примеры OpenSpec](https://github.com/Krivega/planstage/blob/main/examples/core/README.md) · [Работа с Superpowers](https://github.com/Krivega/planstage/blob/main/docs/core-superpowers.ru.md) · [Прежние установки](guide/legacy.md#обновление-и-возврат)
 - [Core и JavaScript API](https://github.com/Krivega/planstage/blob/main/docs/core.ru.md) · [Границы проверки интеграций](https://github.com/Krivega/planstage/blob/main/docs/core-external-qualification.ru.md)
 - [Справочник по прежним форматам](guide/legacy.md) · [История версий](https://github.com/Krivega/planstage/blob/main/CHANGELOG.md) · [Лицензия MIT](LICENSE)
 
 <details>
 <summary>Установка прежнего набора навыков Codex для v2–v4</summary>
 
-Для v5 используйте [единый навык PlanStage](guide/agents.md). Для прежнего проекта просмотрите изменения командой `npx --offline planstage agent install --agents codex --dry-run --json`. После проверки подставьте полученную редакцию вместо SHA256 в `npx --offline planstage agent install --agents codex --revision SHA256 --json`.
+Для OpenSpec используйте [единый навык PlanStage](guide/agents.md). Для прежнего проекта просмотрите изменения командой `npx --offline planstage agent install --agents codex --dry-run --json`. После проверки подставьте полученную редакцию вместо SHA256 в `npx --offline planstage agent install --agents codex --revision SHA256 --json`.
+
+</details>
+
+<details>
+<summary>Историческая иллюстрация Core v5</summary>
+
+![В плане v5 автор связывает требования с задачами агентов и проверками реализации. Приёмка опирается на подтверждённые результаты.](assets/planstage.ru.svg)
 
 </details>

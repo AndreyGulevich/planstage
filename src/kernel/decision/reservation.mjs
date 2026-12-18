@@ -104,3 +104,67 @@ export function reservation(input, out, c, lineage) {
   if (!covered && !replacing && c.limit && registry.entries.length >= c.limit) out.block('SLOT_LIMIT', 'Нет свободного места для исполнения')
   return { unit: item.id, paths: area, ancestors, advisory, previous: replacing ? exact : undefined }
 }
+
+// Утверждённое дерево v6 — единственный источник области. Произвольный
+// список путей или предков из команды не может сузить защиту.
+import {executableUnits} from "../document.mjs";
+import {pathParts} from "../../config/roots.mjs";
+import {digest} from "../hash.mjs";
+
+export function leaseScope(graph,unit,exclusivity,check,verifyPath) {
+  check(graph?.version===6 && Array.isArray(graph.units),"REVISION_SNAPSHOT","UNKNOWN");
+  const result=executableUnits(graph);
+  check(result.status==="READY","TASK_BINDING");
+  const {units,stages,executable}=result.value;
+  check(units.has(unit),"UNIT_UNKNOWN");
+  const target=exclusivity==="stage"?stages.get(unit)??unit:unit;
+  function ancestors(id) {
+    const chain=[];
+    for(let parent=units.get(id).parent;parent;parent=units.get(parent).parent) chain.push(parent);
+    return chain;
+  }
+  const rows=graph.units.filter(row=>row.id===target||ancestors(row.id).includes(target));
+  const members=rows.map(row=>row.id).sort();
+  const pathsComplete=rows.every(row=>!executable.has(row.id)||row.paths?.length);
+  const paths=new Set();
+  for(const row of rows) {
+    if(exclusivity==="files" && executable.has(row.id)) check(row.paths?.length,"PATHS_UNKNOWN","UNKNOWN");
+    for(const raw of row.paths??[]) {
+      let path;
+      try {
+        pathParts(raw);
+        path=raw.normalize("NFC");
+        if(exclusivity==="files") {
+          verifyPath(raw);
+          if(path!==raw) verifyPath(path);
+        }
+      } catch {check(false,"PATH_INVALID");}
+      paths.add(path);
+    }
+  }
+  if(exclusivity==="files") check(paths.size,"PATHS_UNKNOWN","UNKNOWN");
+  const tree=rows.map(({id,parent,kind,paths=[]})=>({id,parent,kind,paths:[...paths].sort()}))
+    .sort((a,b)=>a.id<b.id?-1:1);
+  return {unit:target,ancestors:ancestors(target),members,paths:[...paths].sort(),
+    pathsComplete:pathsComplete && paths.size>0,tree:digest(tree)};
+}
+
+export function leaseConflict(entries,expected,scope,coordination,caseSensitive,check) {
+  for(const entry of entries) {
+    const other=entry.scope;
+    if(entry.expected.id===expected.id && entry.expected.generation===expected.generation)
+      check(!scope.members.includes(other.unit)&&!other.members.includes(scope.unit),"UNIT_BUSY");
+    if(coordination.exclusivity==="files") {
+      check(other.paths.length,"PATHS_UNKNOWN","UNKNOWN");
+      check(!overlaps(scope.paths,other.paths),"PATH_BUSY");
+      if(!caseSensitive||!entry.caseSensitive)
+        check(!overlaps(scope.paths.map(fold),other.paths.map(fold)),"PATH_BUSY");
+    }
+  }
+  check(!coordination.limit||entries.length<coordination.limit,"SLOT_LIMIT");
+}
+
+export function pathsIntersect(left,right,caseSensitive=false) {
+  const canonical=path=>caseSensitive?path.normalize("NFC"):fold(path);
+  return overlaps(left.map(canonical),right.map(canonical));
+}

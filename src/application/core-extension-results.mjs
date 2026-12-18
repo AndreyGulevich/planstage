@@ -1,11 +1,17 @@
+import {analysisCurrent,scheduleChecks,verificationScope} from "../kernel/checks.mjs";
+import {coverageObligations} from "../kernel/decision/obligations.mjs";
+import {coverage} from "../kernel/planning/coverage.mjs";
+import {resultFingerprint} from "./core-workspace.mjs";
+import {fingerprint} from "../storage/transactions.mjs";
+
 import {capabilities} from "../kernel/extension-types.js";
 import {planKinds,registered} from "../kernel/extensions.mjs";
-import {configPath,extensionScope,invalidPermissions,seal} from "../kernel/project.mjs";
+import {configPath,extensionScope,observationFailure,seal} from "../kernel/project.mjs";
 import {validId} from "../kernel/document.mjs";
 import {actions,actionFor} from "../kernel/lifecycle.mjs";
 import {checkAccess} from "./core-access.mjs";
-import {acceptanceScope,decisionPolicyDigest,evidenceInputs,hash,text,validApprovalFields,validTime} from "../kernel/decision/common.mjs";
-import {publicationFields} from "../kernel/decision/clients.mjs";
+import {acceptanceScope,decisionPolicyDigest,evidenceInputs,hash,own,scopeIds,text,validApprovalFields,validTime} from "../kernel/decision/common.mjs";
+import {observeCheck,publicationFields} from "../kernel/decision/clients.mjs";
 import {digest,failure,intentOf} from "../kernel/hash.mjs";
 import {transact} from "../kernel/store.mjs";
 
@@ -266,7 +272,7 @@ export function connectProviders(options) {
         const run=await obtain(extensions,"checks",scope,"run");
         const parsed=run.status==="READY"?
           await obtain(extensions,"checks",{...scope,output:run.value.output},"parse"):run;
-        if(parsed.status==="BLOCKED") return {passed:false};
+        // Отказ в доступе к журналу не устанавливает исход запуска.
         if(parsed.status!=="READY") throw Error("CHECK_UNAVAILABLE");
         return parsed.value.report;
       }};
@@ -281,16 +287,16 @@ export function connectProviders(options) {
     };
   }
   if(extensions.provider("coordination")) connected.observe=async scope=>{
-    const response=await observe?.(structuredClone(scope));
-    if(observe&&(!response||response.status&&response.status!=="READY")) return response;
-    if(response&&invalidPermissions(response)) return {...response,status:"UNKNOWN"};
-    const facts=structuredClone(response?.facts??response??{});
+    const response=observe?await observe(structuredClone(scope)):{};
+    if(observationFailure(response,"ACCESS_UNAVAILABLE",scope)) return response;
+    const original=structuredClone(response);
+    const facts=original.facts??original;
     const result=await obtain(extensions,"coordination",subject(scope));
     if(result.status!=="READY") return result;
     const permissions={...facts.permissions};
     for(const [key,allowed] of Object.entries(result.value.permissions))
       if(!Object.hasOwn(permissions,key)||!allowed) permissions[key]=allowed;
-    return {facts:{...facts,permissions}};
+    return {...original,facts:{...facts,permissions}};
   };
   if(extensions.provider("registry")) {
     if(options.registry) throw Error("REGISTRY_CONFLICT");
@@ -387,4 +393,127 @@ export function writeExtension(root,extensions,scope,input,authorize,config) {
     return {result:write,snapshot:{write,policy},access:{tool:"extensions",action,write},
       recheck:authorize,effect:()=>writeOutcome(extensions,write,"apply")};
   },preview,authorize);
+}
+
+// Закрытый снимок описывает только входы проверки. Служебные отметки
+// списка не меняют результат кода, но явно указанный файл проверяем целиком.
+function checkInput(plan,options,check,scope) {
+  const {root,actor}=options,{effective,stamp,facts}=plan;
+  const {graph}=effective;
+  const runner=own(options.runners,check.id);
+  const local={environment:"local",platform:process.platform+"/"+process.arch};
+  const targets=own(facts.targets,check.id)??runner?.targets??[local];
+  const base={check:check.id,type:check.type,targets,...scope};
+  if(!text(actor?.id)||actor.revoked||actor.authorized===false||actor.project!=null&&actor.project!==stamp.project||
+    actor.expiresAt!=null&&!(Date.parse(actor.expiresAt)>Date.parse(plan.now))||!text(runner?.version)||runner.revoked||
+    runner.ttl!==undefined&&!version(runner.ttl)||!list(targets,t=>text(t?.environment)&&text(t.platform))||!targets.length)
+    return base;
+  try {
+    const {stateVersion,...subject}=stamp;
+    if(!hash(subject.intent)||!text(subject.id)||!text(subject.project)||!text(subject.store)||
+      ![subject.generation,subject.policyRevision,subject.revision].every(version)) return base;
+    const analysis=facts.analysis;
+    const ids=scopeIds(graph,check.unit);
+    const units=graph.units.filter(u=>ids.has(u.id));
+    const progress=options.projectBinding?.store && options.projectBinding.store!==root?[]:
+      (plan.tasks??[]).map(t=>"openspec/changes/"+stamp.id+"/"+t.sourcePath);
+    const paths=units.flatMap(u=>u.paths??[]);
+    const work=resultFingerprint(root,units.some(u=>!u.paths?.length)?[]:paths,progress);
+    const files=new Set([...(check.files??[]),...(runner.files??[]),...(analysis?.paths??[])]);
+    for(const path of paths) for(const dep of own(analysis?.dependencies,path)??[]) files.add(dep);
+    for(const path of files) for(const dep of own(analysis?.dependencies,path)??[]) files.add(dep);
+    const sources=[];
+    for(const path of [...files].sort()) {
+      const current=fingerprint(root,path);
+      if(!current && !analysis?.git?.deleted?.includes(path)) return base;
+      sources.push([path,current]);
+    }
+    const result=digest({work,sources,result:facts.result});
+    const source=runner.source??(["agent","manual","external"].includes(check.type)?check.type:"test");
+    if(!["test","manual","external","agent","ci"].includes(source)) return base;
+    const identity={id:actor.id,principal:actor.principal,source:actor.source,server:actor.server,kind:actor.kind,
+      session:actor.session,workspace:actor.workspace};
+    const ttl=Math.min(check.ttl??Infinity,runner.ttl??Infinity);
+    const key=digest({subject,result,check,targets,source,version:runner.version,environment:runner.environment,
+      platform:[process.platform,process.arch,process.version],analysis:analysis?.inputDigest,inputs:options.inputs,
+      experiments:(plan.prepared??plan.preparation)?.experiments,settings:graph.settings.checks,
+      build:graph.settings.checks.exactBuild?facts.build:undefined});
+    return {...base,subject,key,source,version:runner.version,result,actor:identity,
+      ttl:Number.isFinite(ttl)?ttl:undefined,fresh:Boolean(check.fresh||runner.fresh)};
+  } catch {return base;}
+}
+
+/** @param {import("../kernel/types.js").CoveragePlan} plan
+ * @param {import("../kernel/types.js").CoverageOptions} options
+ * @returns {import("../kernel/types.js").CoveragePlan} */
+export function coveragePlan(plan,options) {
+  const scope=verificationScope({mode:options.mode??"final",focus:options.focus,selectionMode:options.selectionMode});
+  const analysis=options.analysis??plan.facts?.analysis;
+  const facts={...plan.facts,operationId:options.operationId,analysis:analysis&&!analysisCurrent(options.root,analysis)?
+    {...analysis,complete:false}:analysis};
+  const snapshot={...plan,facts,now:(options.now?.()??new Date()).toISOString()};
+  const selection=coverageObligations(snapshot);
+  facts.checkInputs=Object.fromEntries((selection.selected??[]).map(check=>
+    [check.id,checkInput(snapshot,options,check,scope)]));
+  return snapshot;
+}
+
+// До определения области обработчики ещё не могут быть запущены.
+// Ошибка анализа в этот момент не занимает ключ исполнения.
+export function coverageExecution(snapshot,options) {
+  const selection=coverageObligations(snapshot);
+  const {mode,focus,explain}=verificationScope({mode:options.mode??"final",focus:options.focus,selectionMode:options.selectionMode});
+  const {facts}=snapshot,graph=snapshot.effective.graph;
+  const bounded=mode==="focused"||mode==="stage";
+  if(bounded?!graph.units.some(u=>u.id===focus&&(mode!=="stage"||u.kind==="stage")):focus!==undefined)
+    return {decision:failure("CHECK_FOCUS")};
+  const selected=(selection.selected??[]).filter(c=>(!bounded||!c.unit||scopeIds(graph,focus).has(c.unit))&&
+    (mode!=="affected"||c.required||facts.analysis?.checks?.includes(c.id)));
+  const initial=coverage(snapshot,[]);
+  const executable=!explain && selection.status==="READY" && text(options.operationId) &&
+    (initial.status==="READY" || Boolean(initial.report));
+  return {mode,focus,executable,selection,selected,decision:initial};
+}
+
+/** @param {import("../kernel/types.js").CoveragePlan} plan
+ * @param {import("../kernel/types.js").CoverageOptions} options
+ * @param {string} [confirmedInputs]
+ * @param {import("../kernel/types.js").CoreResult} [reconcile]
+ * @returns {Promise<{observations:import("../kernel/types.js").Observation[],
+ *   decision:import("../kernel/types.js").CoverageResult,pendingChecks?:string[],selection?:object,selected?:object[]}>} */
+export async function runCoverage(plan,options,confirmedInputs,reconcile) {
+  const snapshot=coveragePlan(plan,options),{facts}=snapshot;
+  // Повторная авторизация могла изменить входы после подтверждения.
+  // Дальше каждый обработчик сверяется с этим же снимком перед запуском.
+  if(confirmedInputs!==undefined && digest(facts.checkInputs)!==confirmedInputs)
+    return {observations:[],decision:failure("STALE_PREVIEW")};
+  const {executable,selection,selected,decision,mode,focus}=coverageExecution(snapshot,options);
+  if(!executable) return {observations:[],selection,selected,decision};
+  // Тайм-аут самого обработчика отличаем от отказа до вызова. При
+  // сверке прежнее ожидание снимает лишь полученный ответ.
+  const pending=new Set(reconcile?.pendingChecks);
+  const observations=await scheduleChecks(selected,options.runners,async check=>{
+    // Сверку выполняет только явно подключённый исполнитель с журналом.
+    // Соседние и локальные проверки сохраняют исходные наблюдения.
+    if(reconcile && !reconcile.pendingChecks.includes(check.id))
+      return reconcile.observations.find(row=>row.kind==="check" && row.check===check.id);
+    const input=own(facts.checkInputs,check.id);
+    const runner=own(options.runners,check.id);
+    if(!input?.key) return;
+    const record=value=>observeCheck(input,options.operationId,options.after??[],(options.now?.()??new Date()).toISOString(),value);
+    try {
+      if(input.key!==checkInput(snapshot,options,check,{mode,focus}).key||typeof runner?.run!=="function") return record(null);
+      const request={id:check.id,key:input.key,project:plan.stamp.project,subject:input.subject,actor:input.actor.id,
+        operationId:options.operationId,unit:check.unit,scenarios:check.scenarios??[],mode,focus,targets:input.targets,
+        inputs:{...options.inputs,build:facts.build}};
+      const command=structuredClone(request);
+      pending.add(check.id);
+      const report=await runner.run(command);
+      if(typeof report?.passed==="boolean") pending.delete(check.id);
+      return record(report);
+    } catch {return record(null);}
+  });
+  const current=coveragePlan(plan,options);
+  const rows=observations.filter(Boolean);
+  return {observations:rows,pendingChecks:[...pending],selection,decision:coverage(current,[...options.after??[],...rows])};
 }

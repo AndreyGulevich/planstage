@@ -1,3 +1,4 @@
+import {validNumber} from "./planning/tracking.mjs";
 import {readdirSync} from "node:fs";
 import {canonicalPath,rebase,layoutAnchors,relocateLinks} from "./layout.mjs";
 import {parseDocument,stringify,isMap,isSeq} from "yaml";
@@ -402,4 +403,69 @@ export function inspectCatalog(root,cache=new Map(),project=source=>source.plan)
   }
   for(const id of cache?.keys()??[]) if(!ids.has(id)) cache.delete(id);
   return {plans:[...ids.keys()].sort().map(id=>ids.get(id)),issues,partial:issues.length>0};
+}
+
+/**
+ * @param {import("./types.js").TrackedTask[]} tasks
+ * @param {import("./types.js").CorePlan} plan
+ * @returns {import("./types.js").CoreOperationResult<import("./types.js").TrackedTask[]>}
+ */
+export function bindTasks(tasks,plan) {
+  const fail=message=>({status:"BLOCKED",reasons:[{code:"TASK_BINDING",message}]});
+  const format=tasks[0]?.taskFormat;
+  if(!["spec-driven","planstage","custom"].includes(format) || tasks.some(task=>task.taskFormat!==format))
+    return fail("Нужен единый проверенный формат списка задач.");
+  const layout=executableUnits(plan,format);
+  if(layout.status!=="READY") return layout;
+  const {units,stages,executable}=layout.value;
+  const pending=new Set(executable),numbers=new Set(),value=[];
+  for(const task of tasks) {
+    const words=task.description.split(/\s+/);
+    let index=0;
+    if(format==="spec-driven") {
+      if(!validNumber(task,numbers) || task.sourcePath!=="tasks.md") return fail("Проверьте номер и группу "+task.line);
+      index=1;
+    } else if(format!=="planstage") {
+      const positions=words.flatMap((word,i)=>executable.has(word)?[i]:[]);
+      if(positions.length!==1) return fail("Неоднозначная позиция ID в "+task.sourcePath+"#"+task.line);
+      index=positions[0];
+    }
+    const id=words[index];
+    if(!pending.delete(id) || task.unitId!==undefined && task.unitId!==id ||
+      words.length<=(format==="spec-driven"?2:1))
+      return fail("Лишний, повторный или пустой пункт "+id);
+    const expected=format==="planstage"?"stages/"+(stages.get(id)??"root")+"/tasks.md":units.get(id).sourcePath;
+    if(expected!==undefined && task.sourcePath!==expected) return fail("Ожидался файл "+expected+" для "+id);
+    value.push({...task,unitId:id});
+  }
+  if(pending.size) return fail("Отсутствуют пункты "+[...pending].join(", "));
+  return {status:"READY",value};
+}
+
+export function executableUnits(plan,format) {
+  const fail=message=>({status:"BLOCKED",reasons:[{code:"TASK_BINDING",message}]});
+  const units=new Map(),parents=new Set(),stages=new Map();
+  for(const unit of plan.units) {
+    if(unit.retired) continue;
+    if(!validId(unit.id) || units.has(unit.id) ||
+        format==="planstage" && unit.kind==="stage" && unit.id==="root")
+      return fail("Недопустимый или повторный ID "+unit.id);
+    units.set(unit.id,unit);
+  }
+  for(const unit of units.values()) {
+    let current=unit;
+    const visited=new Set();
+    while(current) {
+      if(visited.has(current)) return fail("Цикл в графе "+unit.id);
+      visited.add(current);
+      if(current.kind==="stage" && !stages.has(unit.id)) stages.set(unit.id,current.id);
+      if(!current.parent) break;
+      current=units.get(current.parent);
+      if(!current) return fail("Нет родителя "+unit.id);
+      if(unit.required!==false && unit.kind!=="group") parents.add(current.id);
+    }
+  }
+  const executable=new Set([...units.values()].filter(unit=>unit.kind==="task" ||
+    unit.kind==="stage" && !parents.has(unit.id)).map(unit=>unit.id));
+  return {status:"READY",value:{units,stages,executable}};
 }

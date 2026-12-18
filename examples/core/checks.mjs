@@ -1,29 +1,29 @@
-import { closeSync, constants, openSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import {closeSync,constants,openSync,readFileSync} from "node:fs";
+import {join} from "node:path";
 
-// В учебном проекте меняется только copy.json. Команды из плана не исполняются.
+// Только для отдельной учебной копии. Фиксированный вход, без команд из change.
 export function catalogChecks(root) {
   return {
-    analysis: { paths: ['copy.json'], rules: [{ glob: 'copy.json', checks: ['C-01'] }] },
-    runners: {
-      'C-01': {
-        version: '1',
-        files: ['copy.json'],
-        run() {
-          const file = openSync(join(root, 'copy.json'), constants.O_RDONLY | constants.O_NOFOLLOW)
+    runners:{
+      "C-01":{
+        version:"1",
+        files:["catalog.json"],
+        run(){
+          const file=openSync(join(root,"catalog.json"),constants.O_RDONLY|constants.O_NOFOLLOW);
           try {
-            const copy = JSON.parse(readFileSync(file, 'utf8'))
-            const passed = copy?.empty === 'Ничего не найдено'
+            const names=JSON.parse(readFileSync(file,"utf8"));
+            const passed=Array.isArray(names)&&names.includes("Чай");
             return {
-              passed,
-              observed: passed ? 'Подпись совпала' : 'Значение empty отличается от ожидаемого',
-              selected: 1, executed: 1, skipped: 0, failed: passed ? 0 : 1
-            }
+              passed,complete:true,performer:"alice",artifact:"catalog.json",
+              observed:passed?"В каталоге есть Чай":"В каталоге нет записи Чай",
+              limitations:"Проверяется только набор тестовых данных",
+              selected:1,executed:1,skipped:0,failed:passed?0:1
+            };
           } finally {
-            closeSync(file)
+            closeSync(file);
           }
         }
       }
     }
-  }
+  };
 }

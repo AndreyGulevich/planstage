@@ -6,19 +6,14 @@ import { dirname, join } from "node:path";
 import { emptyProject, legacyProject, manifest } from "../helpers/packed.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type: "json" };
 
-test("В проекте только v5 прежние команды навыков направляют к просмотру Core без записи",()=>{
+test("В проекте только v6 прежние команды навыков направляют к каталогу Core без записи",()=>{
   const {cwd,run}=emptyProject();
-  assert.equal(run(["init"]).schemaVersion,5);
-  let input;
+  assert.equal(run(["init"]).schemaVersion,6);
   for(const args of [["install","--agents","codex"],["install","--dry-run"],["update","--agents","codex"],["list"]]) {
     const message=run(["agent",...args],2).errors[0].message;
-    const example=message.match(/echo '([^']+)' \| planstage core clients preview --json/);
-    assert.ok(example,message);
-    input=example[1];
-    assert.deepEqual(JSON.parse(input),{clients:["codex"]});
+    assert.match(message,/planstage core catalog --json/);
   }
-  const preview=run(["core","clients","preview"],0,input);
-  assert.equal(preview.status,"READY");
+  assert.ok(run(["core","catalog"]).operations.some(op=>op.id==="attach"));
   assert.equal(existsSync(join(cwd,".agents")),false);
 });
 
@@ -205,7 +200,7 @@ test("пять и шесть навыков обновляются до семи
     return {directory,file,current};
   });
   for (const [version,count] of [["0.11.1",5],["0.12.0",6],["0.12.1",6],["0.13.0",6],["0.13.1",6],["0.14.0",6],
-    ["0.15.0",7],["0.16.0-alpha.2",7],["0.16.0-alpha.3",7],[manifest.version,7]]) {
+    ["0.15.0",7],["0.16.0-alpha.2",7],["0.16.0-alpha.3",7],["0.16.0-alpha.4",7],[manifest.version,7]]) {
     for(const {file,current,directory} of files) {
       const hashes=Object.fromEntries(names.slice(0,count).map(key=>[key,current.hashes[key]]));
       const raw=JSON.stringify({...current,version,hashes});

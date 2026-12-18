@@ -5,6 +5,8 @@ description: Use when correcting PlanStage v2–v4 criteria, changing stage boun
 
 # Revise a plan without losing edits
 
+**Format boundary.** For OpenSpec changes, use the separate `planstage` skill and stop before the legacy instructions below. Compare current materials against the accepted snapshot. Preview `revise` with the full current stamp as expected. Check mappings, lost evidence and required approvals before confirming the exact proposal. Core does not import or execute previous plans, including v5. Preserve their files, history and Git index. The following instructions apply only to the earlier installation described above.
+
 Start at the project root. Use the full plan ID for ID.
 
 ```sh

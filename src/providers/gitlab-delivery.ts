@@ -1,5 +1,4 @@
 import { git } from "../git/snapshot.mjs";
-import { revision } from "../markdown/entities.mjs";
 import { requireEvidence as check } from "./gitlab.mjs";
 
 type Provider = {project: string; get(path: string, query?: Record<string, unknown>): Promise<any>};
@@ -87,27 +86,11 @@ export async function reviewedMerge(api: Provider, request: Merge) {
   for (const [reviewer, vote] of votes) {
     if (reviewer !== mr.author.id && vote.approval) {
       return {project:projectId, mr:iid, source, target, input:merged, start:String(mr.diff_refs.start_sha), head:String(mr.sha),
-        pipeline:Number(run.id), jobs:jobs.map(name => ({name, id:results.get(name)!})),
+        pipeline:Number(run.id), jobs:jobs.map(name => ({name, id:results.get(name)!, revision:String(run.sha), passed:true})),
         reviewer, approval:vote.approval};
     }
   }
   throw Error("Нет независимого одобрения последней редакции MR.");
-}
-
-type Stage = Merge & {plan:string; stage:string; revision:string; checks:readonly string[]};
-
-/** Сохраните text в log каждого результата перед передачей records в readiness. */
-export async function stageEvidence(api: Provider, request: Stage) {
-  const {plan, stage, revision:version, checks} = request;
-  check(plan && stage && /^[a-f0-9]{64}$/.test(version) && Array.isArray(checks) && checks.length &&
-    checks.every(k => /^CHECK-\d+$/.test(k)) && new Set(checks).size === checks.length,
-    "Нужны редакция плана и однозначный список проверок.");
-  const proof = await reviewedMerge(api, request);
-  return checks.map(key => {
-    const text = JSON.stringify({...proof, plan, stage, revision:version, check:key});
-    return {plan, stage, revision:version, check:key, input:proof.input, source:"gitlab" as const,
-      author:"GitLab #" + proof.reviewer, limitations:[], result:"passed" as const, text, digest:revision(text)};
-  });
 }
 
 type Epic = {root:string; projectId:number; branch:string; base:string; head:string; targetHead:string;
@@ -149,33 +132,4 @@ export async function verifyEpic(api: Provider, epic: Epic) {
   }
   check(cursor === base, "История эпика не соответствует списку этапов.");
   return proofs;
-}
-
-/** Подготовка двух полей после уже согласованной правки. Файлы не записываются. */
-export async function updatePlanning(api: Provider, request: Merge, previous: {iid:number; merged:string},
-  documents: {path:string; plan:string; passport:string}) {
-  check(id(previous.iid) && previous.iid !== request.iid && sha(previous.merged) &&
-    previous.merged !== request.merged, "Не задана предыдущая редакция плана.");
-  const proof = await reviewedMerge(api, request);
-  read(request.root, "merge-base", "--is-ancestor", previous.merged, proof.input);
-  const path = documents.path;
-  check(path && !path.includes("\\") && !path.split("/").some(part => !part || part === "." || part === ".."),
-    "Недопустимый путь плана.");
-  const blob = (commit:string) => git(request.root, ["cat-file", "blob", commit + ":" + path]).toString();
-  check(blob(proof.input) === documents.plan && blob(proof.start) !== documents.plan,
-    "MR не содержит указанную корректировку плана.");
-  function update(text:string, field:RegExp) {
-    const matches = text.match(field);
-    check(matches?.length === 1, "Нет однозначной ссылки на план.");
-    const line = matches![0]!;
-    const link = (n:number) => "](" + api.project + "/-/merge_requests/" + n + ")";
-    check((line.match(/!\d+\b/g) ?? []).length === 1 &&
-      line.includes("!" + previous.iid + link(previous.iid)) &&
-      (line.match(/\b[a-f0-9]{40}\b/g) ?? []).length === 1 && line.includes(previous.merged),
-      "Ссылка на предыдущую редакцию расходится с планом.");
-    return text.replace(field, () => line.replace("!" + previous.iid + link(previous.iid),
-      () => "!" + proof.mr + link(proof.mr)).replace(previous.merged, proof.input));
-  }
-  return {plan:update(documents.plan, /^\|[ \t]*Планирование[ \t]*\|.*$/gm),
-    passport:update(documents.passport, /^- MR плана — .*$/gm)};
 }

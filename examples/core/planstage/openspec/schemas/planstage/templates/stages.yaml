@@ -1,0 +1,6 @@
+# Согласуйте граф через attach или prepare-graph. Укажите ID и критерии.
+# Тексты задач останутся в Markdown.
+units:
+  - id: T-01
+    kind: stage
+    criterion: <наблюдаемый результат>

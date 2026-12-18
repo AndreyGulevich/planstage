@@ -24,7 +24,7 @@
 | 12. Интерфейсы | [Равенство решений](../../../tests/e2e/core-parity.test.mjs) и [Chrome](../../../tests/browser/core.test.mjs). Права, смена редакции формы, действия и перезагрузка | 42 браузерных теста прошли. D06 относится к проверке Git в прежнем клиенте |
 | 13. Несколько проектов | [Выбор версии](../../../src/kernel/planning/workspace.mjs) и [обновление](../../../src/kernel/planning/updates.mjs). Перестановка наблюдений, отзыв, восстановление | Локальный граф из четырёх проектов. Разные реальные Git-серверы открыты |
 | 14. Пакет и расширения | [Модули и обработчики](../../../src/kernel/extensions.mjs), [потребитель TypeScript](../../../tests/e2e/core-installed.test.mjs). Версии, отключение, журнал выполнения | Локальные контракты прошли. Их результат не удостоверяет внешних поставщиков |
-| 15. Совместимость | [Опись](../../../src/kernel/legacy/inventory.mjs), [перенос и возврат](../../../tests/e2e/core-legacy.test.mjs) и [прежние архивы](../../../tests/e2e/public-upgrade.test.mjs) | Учебный перенос прошёл. В двух клонах Vinteo получен BLOCKED. Windows открыта |
+| 15. Совместимость | [Опись](https://github.com/Krivega/planstage/blob/1680897dcd4bfd73051dc46b5411837b8410c7a3/src/kernel/legacy/inventory.mjs), [перенос и возврат](../../../tests/e2e/core-legacy.test.mjs) и [прежние архивы](../../../tests/e2e/public-upgrade.test.mjs) | Учебный перенос прошёл. В двух клонах Vinteo получен BLOCKED. Windows открыта |
 
 ## Расхождения в порядке исправления
 

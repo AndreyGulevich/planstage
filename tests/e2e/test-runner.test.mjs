@@ -97,6 +97,13 @@ test("profiles cover the complete inventory and changes expand conservatively",(
 const specification = "docs/superpowers/specs/design.md";
 const developmentPlan = "docs/superpowers/plans/implementation.md";
 
+test("Проект spec-driven используется и в примерах, и в интерактивном согласовании",()=>{
+  const files=suiteFiles(process.cwd());
+  const changes=["examples/core/spec-driven/attach.json"];
+  assert.deepEqual(selectTests({files,changes,complete:true}).files,[
+    "tests/e2e/core-recipes.test.mjs","tests/e2e/core-superpowers-example.test.mjs","tests/e2e/document-links.test.mjs"]);
+});
+
 test("documentation selects its consumers without expanding an independent code change", () => {
   const files = suiteFiles(process.cwd());
   const select = (...changes) => selectTests({ files, changes, complete: true });
@@ -111,6 +118,10 @@ test("documentation selects its consumers without expanding an independent code 
   const coreDocs = "tests/e2e/core-docs.test.mjs";
   const decision = "tests/e2e/core-decision.test.mjs";
   assert.deepEqual(select("docs/core-decisions.ru.md").files, [coreDocs, linkCheck]);
+  assert.deepEqual(select("docs/core-configuration.ru.md").files, [coreDocs, linkCheck]);
+  assert.deepEqual(select("docs/core-configuration-target.ru.md").files, [
+    "tests/e2e/core-outcomes.test.mjs", "tests/e2e/core-reference.test.mjs", linkCheck,
+  ]);
   assert.deepEqual(select("docs/coordination.md").files, [
     "tests/e2e/composition-08.test.mjs", "tests/e2e/delivery-docs.test.mjs",
     linkCheck, "tests/e2e/migration-docs.test.mjs",
@@ -368,4 +379,19 @@ test("внешний профиль учитывает npm вложенных п
   assert.equal(await runSuite({root,stdio:"ignore",files:["tests/e2e/outer.test.mjs"],profilePath}),0);
   assert.deepEqual(JSON.parse(readFileSync(join(root,"nested.json"))).packages,{pack:1,install:1,copies:0});
   assert.deepEqual(JSON.parse(readFileSync(profilePath)).packages,{pack:2,install:2,copies:0});
+});
+
+test("Общие помощники Core требуют полного набора и Chrome, включая косвенные вызовы",()=>{
+  const files=suiteFiles(process.cwd());
+  const select=path=>selectTests({files,changes:[path],complete:true});
+  for(const name of ["openspec","core-public","core-publication","core-finish"]) {
+    const result=select("tests/helpers/"+name+".mjs");
+    assert.equal(result.full,true,name);
+    assert.equal(result.browser,true,name);
+  }
+  for(const path of ["application/core-client.mjs","application/core-publication.mjs","kernel/planning/tracking.mjs"]) {
+    const result=select("src/"+path);
+    for(const name of ["core-services","core-installed","core-ui","core-extension-results","standalone","guide-examples"])
+      assert.ok(result.files.includes("tests/e2e/"+name+".test.mjs"),name);
+  }
 });

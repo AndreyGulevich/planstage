@@ -5,6 +5,8 @@ description: Use when a feature needs a new PlanStage v2 or v4 plan or an existi
 
 # Plan one change
 
+**Format boundary.** For OpenSpec changes, use the separate `planstage` skill and stop before the legacy instructions below. Search with `explore`. For an ordinary change inspect `status` and preview `attach`. For a new change preview `propose`. Preserve the chosen schema, original tasks and manual text. Activation needs separate authorization. Core does not import or execute previous plans, including v5. Preserve their files, history and Git index. The following instructions apply only to the earlier installation described above.
+
 In a dedicated Desktop chat with a bound planning request, follow `planstage-planning`. Reuse only the search, analysis and composition guidance here. Skip setup, creation, publication and recovery instructions below.
 
 Work from the project root. Follow its planning rules. Use the project's installed PlanStage executable in place of `planstage` if needed.

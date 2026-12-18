@@ -1,128 +1,90 @@
-import test from 'node:test'
-import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { createPlanStageCore } from 'planstage'
-import { connectDesign } from '../../examples/core/superpowers/design.mjs'
+import test from "node:test";
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+import {realpathSync,cpSync,readFileSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+import {emptyProject} from "../helpers/packed.mjs";
+import {call,ready} from "../helpers/core-public.mjs";
+import {connectDesign} from "../../examples/core/superpowers/design.mjs";
 
-const example = new URL('../../examples/core/superpowers/', import.meta.url)
-const proposal = JSON.parse(readFileSync(new URL('plan.json', example), 'utf8'))
-const { id } = proposal
-const activate = { action: 'activate', id }
-const begin = { action: 'begin', id, unit: 'T-01' }
-
-function ready(result) {
-  assert.equal(result.status, 'READY', JSON.stringify(result.reasons))
-  return result
+async function draft() {
+  const root=realpathSync(emptyProject().cwd);
+  cpSync("examples/core/spec-driven",root,{recursive:true});
+  const input=JSON.parse(readFileSync(join(root,"attach.json"),"utf8"));
+  const {id}=input;
+  let record;
+  const api=connectDesign(root,()=>record);
+  const {stamp}=await call(api,{...input,action:"attach"});
+  const activate={id,action:"activate",expected:stamp};
+  const preview=ready(await api.preview(activate));
+  assert.notEqual(preview.scope.admission.status,"READY");
+  const approve=target=>({target,principal:"bob",id:"bob",type:"architecture",source:"user",authorized:true,
+    independent:true,decision:"approved",revoked:false,at:new Date().toISOString()});
+  return {api,id,activate,approve,preview,set:value=>record=value,root};
 }
 
-function needsDesign(result) {
-  assert.equal(result.status, 'BLOCKED')
-  assert.ok(result.reasons.some(r => r.code === 'PLANNING_APPROVAL' && r.id === 'design'),
-    JSON.stringify(result.reasons))
-}
+test("Superpowers · согласование архитектуры относится только к предложенной редакции",async()=>{
+  const {api,id,activate,preview,set,approve,root}=await draft();
+  set(approve(preview.scope.target));
+  const {stamp:expected}=await call(api,activate);
+  const revise={action:"revise",id,expected};
+  writeFileSync(join(root,"openspec/changes",id,"design.md"),"## Решение\nОтделить поиск от фильтрации.\n");
+  const changed=ready(await api.preview(revise));
+  assert.notEqual(changed.scope.target,preview.scope.target);
+  const apply=()=>api.apply({...revise,operationId:changed.operationId,digest:changed.digest});
+  assert.notEqual((await apply()).status,"READY");
+  set(approve(changed.scope.target));
+  const current=await call(api,revise);
+  assert.ok(current.stamp.revision>expected.revision);
+  assert.equal(ready(await api.read({action:"status",id})).plan.status,"active");
+  assert.equal(ready(await api.read({action:"next",id})).choice.id,"T-01");
+});
 
-async function change(api, input) {
-  const { operationId, digest } = ready(await api.preview(input))
-  return ready(await api.apply({ ...input, operationId, digest }))
-}
-
-async function draft(t) {
-  const root = mkdtempSync(join(tmpdir(), 'planstage-superpowers-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  execFileSync('git', ['init', '-q', root])
-  mkdirSync(join(root, '.planstage'))
-  copyFileSync(new URL('core.yaml', example), join(root, '.planstage/core.yaml'))
-  const api = createPlanStageCore({ root })
-  await change(api, { ...proposal, action: 'propose' })
-  return { root, api }
-}
-
-test('Superpowers · заполненный черновик и ревью документа оставляют согласование design открытым', async t => {
-  const { api } = await draft(t)
-  const { plan, nextNodes, planning } = ready(await api.read({ action: 'continue', id }))
-  assert.equal(plan.status, 'draft')
-  assert.equal(plan.schema, 'standard')
-  assert.equal(plan.workflow, 'superpowers')
-  assert.equal(plan.type, 'feature')
-  assert.deepEqual(nextNodes.map(node => node.id), ['design'])
-  needsDesign(planning)
-  await change(api, { action: 'review', id, subject: { kind: 'document', id: 'design' }, decision: 'approved' })
-  const status = ready(await api.read({ action: 'status', id }))
-  assert.equal(status.reviews[0].decision, 'approved')
-  needsDesign(await api.preview(activate))
-})
-
-test('Superpowers · согласование позволяет активировать план, после revise нужна новая редакция', async t => {
-  const { root, api } = await draft(t)
-  const { plan, planning } = ready(await api.read({ action: 'status', id }))
-  const old = planning.nodes.find(node => node.id === 'design')
-  const key = { project: plan.project, plan: id, generation: plan.generation, node: 'design' }
-  const decisions = [{ ...key, revision: old.revision, reviewer: 'alice',
-    authorized: true, approved: true, revoked: false }]
-  const open = () => connectDesign(root, () => decisions.at(-1))
-  const connected = open()
-  await change(connected, activate)
-  const detached = await createPlanStageCore({ root }).read({ action: 'status', id })
-  assert.equal(detached.status, 'UNKNOWN')
-  assert.equal(detached.reasons[0].code, 'TRUSTED_POLICY_REQUIRED')
-  ready(await open().preview(begin))
-  const snapshot = ready(await connected.read({ action: 'status', id }))
-  const documents = { ...snapshot.plan.documents,
-    options: snapshot.plan.documents.options + ' Возможен повтор при возврате сети.' }
-  await change(connected, { action: 'revise', id, expectedRevision: snapshot.revisions.files,
-    reason: 'Рассмотрим ещё один способ восстановления поиска', change: { documents } })
-  needsDesign(await connected.preview(begin))
-  const revised = ready(await connected.read({ action: 'continue', id }))
-  const current = revised.planning.nodes.find(node => node.id === 'design')
-  assert.deepEqual(revised.plan.documents, documents)
-  assert.notEqual(current.revision, old.revision)
-  assert.equal(current.approved, false)
-  decisions.push({ ...key, revision: current.revision, reviewer: 'bob',
-    authorized: true, approved: true, revoked: false })
-  const resumed = open()
-  for (const unit of ['T-01', 'T-02']) {
-    await change(resumed, { action: 'begin', id, unit })
-    await change(resumed, { action: 'finish', id, unit })
+test("Superpowers · отзыв после просмотра, неполное или чужое решение исключают запись",async()=>{
+  const {api,id,activate,preview,set,approve,root}=await draft();
+  const valid=approve(preview.scope.target);
+  set(valid);
+  const {digest,operationId,scope}=ready(await api.preview(activate));
+  ready(scope.admission);
+  for(const patch of [{type:"code"},{target:"other"},{authorized:false},{principal:"alice"},
+    {independent:false},{id:""},{decision:"rejected"},{revoked:true}]) {
+    set({...valid,...patch});
+    const result=await api.apply({...activate,digest,operationId});
+    assert.notEqual(result.status,"READY",JSON.stringify(patch));
   }
-  const completed = await change(resumed, { action: 'complete', id })
-  assert.equal(completed.plan.status, 'completed')
-  assert.equal(completed.receipt.plan, id)
-})
+  const offline=connectDesign(root,()=>{throw Error("offline");});
+  assert.equal((await offline.preview(activate)).status,"UNKNOWN");
+  assert.equal(ready(await api.read({action:"status",id})).plan.status,"draft");
+});
 
-test('Superpowers · чужое, отозванное или недоступное согласование не разрешает запись', async t => {
-  const { root, api } = await draft(t)
-  const { plan, nextNodes } = ready(await api.read({ action: 'continue', id }))
-  const key = { project: plan.project, plan: id, generation: plan.generation, node: 'design' }
-  const decision = { ...key, revision: nextNodes[0].revision,
-    reviewer: 'alice', authorized: true, approved: true, revoked: false }
-  let record = null
-  const connected = connectDesign(root, async scope => {
-    assert.deepEqual(scope, key)
-    return record
-  })
-  needsDesign(await connected.preview(activate))
-  for (const wrong of [{ project: 'other' }, { plan: 'other' }, { generation: 2 }, { node: 'options' },
-    { authorized: false }, { reviewer: '' }, { approved: false }, { revoked: true }]) {
-    record = { ...decision, ...wrong }
-    needsDesign(await connected.preview(activate))
-  }
-  record = decision
-  const { operationId, digest } = ready(await connected.preview(activate))
-  record = { ...decision, revoked: true }
-  needsDesign(await connected.apply({ ...activate, operationId, digest }))
-  assert.equal(ready(await connected.read({ action: 'status', id })).plan.status, 'draft')
-  const offline = connectDesign(root, () => { throw Error('offline') })
-  assert.equal((await offline.preview(activate)).status, 'UNKNOWN')
-})
+test("Superpowers · отзыв голоса после активации меняет допуск и сохраняет историю",async()=>{
+  const {api,id,activate,preview,set,approve}=await draft();
+  const valid=approve(preview.scope.target);
+  set(valid);
+  await call(api,activate);
+  const scope=async()=>ready(await api.read({action:"status",id})).scope;
+  const initial=await scope();
+  ready(initial.admission);
+  set({...valid,revoked:true});
+  const next=await api.read({action:"next",id});
+  assert.equal(next.status,"BLOCKED");
+  const current=await scope();
+  assert.equal(current.target,initial.target);
+  assert.equal(current.admission.status,next.status);
+  assert.deepEqual(current.admission.reasons,next.reasons);
+  assert.deepEqual(current.admission.votes,[]);
+  const {events}=ready(await api.read({action:"history",id}));
+  assert.deepEqual(events.find(e=>e.type==="activate").scope,initial);
+  set({...valid,unavailable:true});
+  assert.equal((await scope()).admission.status,"UNKNOWN");
+  set(valid);
+  assert.deepEqual(await scope(),initial);
+});
 
-test('Superpowers · практикум разделяет согласие с решением и запись активации', () => {
-  const demo = answers => JSON.parse(execFileSync(process.execPath, ['examples/core/superpowers/demo.mjs'], {
-    input: answers, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
-  }))
-  assert.deepEqual(demo('записать\n'), { plan: 'draft', planning: 'BLOCKED' })
-  assert.deepEqual(demo('записать\nсогласовать\nнет\n'), { plan: 'draft', planning: 'READY' })
-  assert.deepEqual(demo('записать\nсогласовать\nзаписать\n'), { plan: 'active', planning: 'READY' })
-})
+test("Superpowers · практикум разделяет согласие с решением и запись активации",()=>{
+  const demo=input=>JSON.parse(execFileSync(process.execPath,["examples/core/superpowers/demo.mjs"],{
+    input,encoding:"utf8",stdio:["pipe","pipe","pipe"]}));
+  assert.deepEqual(demo("записать\n"),{plan:"draft",approved:false});
+  assert.deepEqual(demo("записать\nсогласовать\nнет\n"),{plan:"draft",approved:true});
+  assert.deepEqual(demo("записать\nсогласовать\nзаписать\n"),{plan:"active",approved:true});
+});
