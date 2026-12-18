@@ -4,6 +4,8 @@
 
 ## Минимальный план через CLI
 
+Начните с `planstage core doctor --json`. Если каталог удалось прочитать, `doctor` и `list` возвращают `READY`. При этом проверьте поле `setup`. В нём `PROJECT_MISSING` означает, что требуется инициализация PlanStage, а `OPENSPEC_ROOT_MISSING` указывает на недостающую настройку OpenSpec. Следуйте подсказке в `setup.reasons` и повторите `doctor`. Эти команды не создают файлы и не проверяют содержимое всех схем.
+
 В свежем проекте с настроенным OpenSpec выполните `planstage init --json`. Появится `.planstage/core.yaml` версии 4. Схему, корень и шаблоны определяет OpenSpec. Один план соответствует одному change. Граф `stages.yaml` формата 6 хранится рядом с материалами. Единственный редактируемый список задач определён `apply.tracks`.
 
 ```sh
@@ -28,6 +30,8 @@ planstage create --slug search --name "Поиск" --issue CAT-1 --json
 | Завершение | `complete` для публикации архива и спецификаций, `receipt` для протокола, `history` для событий |
 | Восстановление | `status.pending` и `nextActions`, затем исходный `apply` при `retryHint` либо `recover` по журналу |
 
+Для подключённого черновика сначала запросите `status`. Если запрос `next`, `context`, `checks` или `delivery` вернул `ACTIVATION_REQUIRED`, проверьте доступные действия в `nextActions`. Через `continue` можно изучить подготовку плана, через просмотр `activate` — условия активации. Требования доверенного приложения сохраняются. При `STALE_REVISION` перечитайте `status`, если это разрешено, и соберите запрос заново. Не подставляйте текущий `stamp` в старое подтверждение.
+
 ## Библиотека
 
 `createPlanStageCore(options)` предоставляет `read`, `preview`, `apply` и `recover`. В запросе библиотеки укажите `action`, кроме ключа восстановления. Для `read()` по умолчанию выбран `list`. Долгоживущий [createCoreClient](core-clients.ru.md) дополнительно поддерживает рабочий сеанс и Desktop.
@@ -42,6 +46,28 @@ export function previewChange(options, request) {
 ```
 
 Укажите физический абсолютный `root`. Локальный клиент может работать без списка прав. Доверенное приложение передаёт участника, источники данных, рабочие факты и ограничения отдельно от запроса. Для активации укажите проверенное условие `archiveFacts.required`, для завершения единицы — подтверждение критерия в `finishFacts.criteria`, для закрытия — действительные данные результата и право на публикацию. Обычный CLI не может получить эти сведения из JSON. Во встроенном CLI настройте `runCLI(argv,{core:options})`. При недоступности источника верните неизвестный исход.
+
+## Восстановление после потери ответа
+
+До отправки сохраните подтверждённый запрос `saved` для `apply` вместе с действием, `id`, исходными `operationId` и `digest`. После перезапуска сначала проверьте `status.pending` и `nextActions`. Для `preparing` исключите `recover`. При `retryHint` допустим только повтор исходного `apply`. Если журнал указывает `recover` для `pending` или `external`, используйте ключ этой записи.
+
+Когда незавершённых операций нет, для `attach`, `create` и `propose` найдите в `history` единственное событие `prepare` того же плана с теми же `action` и `operationId`. Для `activate` нужно событие `activate` с тем же `expected`, что и в запросе.
+
+```js
+import {coreRecoveryKey} from 'planstage'
+
+export async function recoverSaved(core, saved) {
+  const status = await core.read({action: 'status', id: saved.id})
+  if (status.status !== 'READY' || status.pending?.length !== 0 || status.retryHint) return
+  const history = await core.read({action: 'history', id: saved.id})
+  const key = coreRecoveryKey(saved, history)
+  if (key) return core.recover(key)
+}
+```
+
+В CLI передайте `{"id":"add-catalog"}` через stdin командам `planstage core status --json` и `planstage core history --json`. Для `planstage core recover --json` соберите JSON ровно из трёх полей. Возьмите `expected` (Stamp) из события, `operationId` и `digest` из сохранённого запроса. Для регистрации `preview.expected` описывает состояние до регистрации. Текущий `status.stamp` уже мог измениться. Отпечаток события `event.digest` подтверждает только его содержимое.
+
+Функция `coreRecoveryKey` собирает ключ, его проверяет `recover`. Если запрос утрачен, ключ не найден (`undefined`) или исход не подтверждён, остановите зависимую запись. Первая сверка новым сеансом может добавить в журнал сведения об участнике сверки.
 
 ## Хранение и политика
 

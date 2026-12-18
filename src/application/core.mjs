@@ -485,7 +485,16 @@ export async function reconcile(input,options) {
     const who=access();
     if(who.status!=="READY") return who;
     const found=await state.operation(key);
-    if(found.status!=="READY") return found;
+    if(found.status!=="READY") {
+      const code=found.reasons?.[0]?.code;
+      if(code==="OPERATION_CONFLICT" || code==="OPERATION_NOT_FOUND") {
+        const message=code==="OPERATION_CONFLICT"?
+          "Сверьте expected с журналом и digest с исходным запросом. Отпечаток события для recover не подходит.":
+          "Сверьте operationId исходного запроса и поколение плана в expected. Исход не подтверждён.";
+        return {...found,reasons:[{...found.reasons[0],message},...found.reasons.slice(1)]};
+      }
+      return found;
+    }
     let row=found.value;
     const {unit,type}=row.events[0];
     const verify=()=>access(unit,who.value);

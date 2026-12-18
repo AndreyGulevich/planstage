@@ -106,3 +106,14 @@ test("N33. Установленные руководства и навыки о�
     }
   }
 });
+
+for(const action of ["attach","create","propose"])
+test("Пример восстановления получает исход "+action+" по сохранённому запросу",async t=>{
+  const {api,open,request:attach,pkg}=await catalog(t);
+  const request=action==="attach"?attach:{action,id:"clock",goal:"Таймер"};
+  const {operationId,digest}=ready(await api.preview(request));
+  const saved={...request,operationId,digest};
+  const {stamp}=ready(await api.apply(saved));
+  const restore=example("","recoverSaved",pkg);
+  assert.deepEqual(ready(await restore(open(),saved)).stamp,stamp);
+});

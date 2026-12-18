@@ -1,4 +1,4 @@
-import {failure} from "../kernel/hash.mjs";
+import {failure,digest} from "../kernel/hash.mjs";
 
 // Один перечень для проверки JSON и отображения клиентами.
 const step=["id","expected","unit"],plan=["id","expected"];
@@ -61,7 +61,9 @@ const checks={
 };
 export function invalidInput(method,input) {
   const kind=method==="read"?"read":method==="recover"?"recovery":"change";
-  const bad=failure("INVALID_REQUEST","BLOCKED","Проверьте операцию и поля запроса по каталогу Core.");
+  const bad=failure("INVALID_REQUEST","BLOCKED",method==="recover"?
+    "Проверьте expected (Stamp из журнала), operationId и digest исходного запроса. Для preparing проверьте retryHint.":
+    "Проверьте операцию и поля запроса по каталогу Core.");
   if(!record(input)||!plain(input)) return bad;
   // Разрешаем передавать строку status.pending целиком. Её метаданные
   // не выбирают действие, оно всегда устанавливается по журналу.
@@ -80,4 +82,25 @@ export function invalidInput(method,input) {
     if(key==="action"&&kind!=="recovery") continue;
     if(!parameters.some(p=>p.name===key)||!(checks[key]??string)(value)) return bad;
   }
+}
+
+/**
+ * @param {import("../kernel/types.js").CoreApplication} request
+ * @param {import("../kernel/types.js").CoreReply} history
+ * @returns {import("../kernel/types.js").CoreRecovery | undefined}
+ */
+export function coreRecoveryKey(request,history) {
+  if(history?.status!=="READY" || !Array.isArray(history.pending) || history.pending.length ||
+     !Array.isArray(history.events) || invalidInput("apply",request) || history.id!==request.id) return;
+  const {action,id,operationId}=request;
+  const matches=history.events.filter(event=>event?.operationId===operationId);
+  if(matches.length!==1) return;
+  const event=matches[0];
+  if(event.subject!==id || event.expected?.id!==id || !stamp(event.expected)) return;
+  const {digest:eventDigest,...details}=event;
+  if(eventDigest!==digest(details)) return;
+  if(action==="activate") {
+    if(event.type!=="activate" || digest(request.expected)!==digest(event.expected)) return;
+  } else if(!["attach","create","propose"].includes(action) || event.type!=="prepare" || event.action!==action) return;
+  return {expected:structuredClone(event.expected),operationId,digest:request.digest};
 }

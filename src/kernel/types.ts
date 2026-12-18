@@ -91,7 +91,11 @@ export type CoreChange = {operationId?:string} & (
     | {action:"supersede";reason:string;replacement:string}
   )
 );
-export type CoreRecovery = Pick<Request,"expected"|"operationId"|"digest">;
+// Обе строки передаются в JSON без изменения. Отпечаток события не является ключом запроса.
+declare const digestKind: unique symbol;
+export type CoreEventDigest = string & {readonly [digestKind]?: "event"};
+export type CoreRequestDigest = string & {readonly [digestKind]?: "request"};
+export type CoreRecovery = Pick<Request,"expected"|"operationId"> & {digest:CoreRequestDigest};
 export type CorePendingOperation =
   | (Pick<RegisterRequest,"expected"|"operationId"|"digest"> & {
       phase:"preparing"; action?:never; stage?:never; reference?:never;
@@ -100,7 +104,7 @@ export type CorePendingOperation =
       phase:"pending"|"external"; action:string; stage?:ClosureProgress["stage"]; reference?:string;
     });
 export type CorePublicationKey = Pick<CoreRecovery,"operationId"|"digest"> & {sha256:string};
-export type CoreApplication = {operationId:string;digest:string} & (
+export type CoreApplication = {operationId:string;digest:CoreRequestDigest} & (
   | Exclude<CoreChange,{action:"claim"|"renew"|"release"|"begin"|"finish"|"progress"}>
   | Existing & {action:"begin"|"finish"|"progress";unit:string;confirmation?:Fields}
   | Existing & {action:"claim"|"release"|"renew";unit:string}
@@ -164,6 +168,7 @@ export interface CoreResult<Pending=Fields> extends Fields {
   history?:{id:string;status:string;present:boolean;archived:boolean;stamp:Stamp}[]|RevisionPreview["history"];
   pending?:Pending[];
   changes?:{id:string;managed:false}[];
+  setup?:{version:1;status:"UNKNOWN";reasons:CoreResult["reasons"]};
   parts?:DeliveryPart[];
   context?:Fields & {
     recoveries?:CoreRecovery[];
@@ -492,7 +497,7 @@ export interface CoreEvent extends Fields {
   checking?:boolean;
   reviewBasis?:string; reviews?:Fields[]; reconciledReviews?:Fields[]; reconciledBy?:LeaseIdentity;
   checkProofs?:FinishCheckProof[];
-  type:string; subject:string; actor:string; operationId:string; expected:Stamp; digest:string;
+  type:string; subject:string; actor:string; operationId:string; expected:Stamp; digest:CoreEventDigest;
   intent?:string; paths?:string[]; receipt?:{id:string; sha256:string};
 }
 export interface RevisionSource {

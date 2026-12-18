@@ -1,6 +1,6 @@
 import {readdirSync} from "node:fs";
 import {safe,stat} from "../config/roots.mjs";
-import {readBoundProject} from "../kernel/project.mjs";
+import {configPath,readBoundProject} from "../kernel/project.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
 import {publishedWork} from "../kernel/closure.mjs";
 import {verifyCurrent,bindingProof,reviewedChoice} from "./core-change-files.mjs";
@@ -87,9 +87,12 @@ async function list(options,input) {
   for(const row of previous(root)) if(row.id.includes(query)&&await allowed(row.id)) skipped.push(row);
   const plans=[],changes=[],history=[];
   const names=new Set();
+  let hasOpenSpec=false;
   if(state||stat(safe(root,"openspec"))) {
-    const {store}=await verifiedStore(options);
+    const {store,storeId}=await verifiedStore(options);
     if(options.projectBinding&&options.projectBinding.store!==store) return failure("PROJECT_BINDING");
+    const hasConfig=["config.yaml","config.yml"].some(name=>stat(safe(store,"openspec/"+name))?.isFile());
+    hasOpenSpec=hasConfig || !storeId && ["changes","specs"].some(name=>stat(safe(store,"openspec/"+name))?.isDirectory());
     for(const dir of directories(store,"openspec/changes")) {
       if(dir.name!=="archive"&&dir.isDirectory()) names.add(dir.name);
     }
@@ -103,7 +106,16 @@ async function list(options,input) {
     (["active","draft"].includes(status)?plans:history).push(row);
   }
   for(const id of names) if(id.includes(query)&&await allowed(id)) changes.push({id,managed:false});
-  return ready({plans,changes,history,skipped,nextActions:plans.length?["status"]:changes.length?["attach"]:["create"]});
+  const catalog={plans,changes,history,skipped};
+  if(!options.config||!hasOpenSpec) {
+    const prepare=options.openSpec?.store?
+      "В привязанном хранилище настройте OpenSpec в файле openspec/config.yaml. Сохраните указатель проекта.":
+      "Настройте OpenSpec. Создайте каталог openspec/changes и файл openspec/config.yaml со строкой «schema: spec-driven».";
+    const setup=options.config?failure("OPENSPEC_ROOT_MISSING","UNKNOWN",prepare):
+      failure("PROJECT_MISSING","UNKNOWN","Нет файла "+configPath+". "+(hasOpenSpec?"":prepare+" ")+"Выполните planstage init --json.");
+    return ready({...catalog,setup,nextActions:plans.length||changes.length?["status"]:[]});
+  }
+  return ready({...catalog,nextActions:plans.length?["status"]:changes.length?["attach"]:["create"]});
 }
 
 export async function withWork(options,input,purpose,run) {

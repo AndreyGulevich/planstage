@@ -425,6 +425,9 @@ test("R20 add-catalog через CLI и API, два сеанса, подтвер
   await compare({action:"status",id});
   assert.equal(cli({action:"activate",id,expected:draft.stamp},"--preview",2,session,false).reasons[0].code,"ARCHIVE_POLICY");
   const active=apply({action:"activate",id,expected:draft.stamp});
+  const stale=cli({action:"verify",id,expected:draft.stamp},"--preview",1,session,false);
+  assert.equal(stale.reasons[0].code,"STALE_REVISION");
+  assert.deepEqual(stale.nextActions,["status"]);
   const step={id,unit,expected:active.stamp};
   const unchanged=snapshot(root);
   const evaluate={request:{...step,action:"claim",operationId:"nested-claim"}};
@@ -569,4 +572,49 @@ test("R07 R24 добровольная передача правок при не
   const {events}=ready(await checked.read({id,action:"history"}));
   assert.deepEqual(events.filter(e=>e.type==="begin").map(e=>e.actor),["alice","carol"]);
   assert.equal(events.some(e=>e.type==="revise"),false);
+});
+
+test("UX-03. Чтение черновика и устаревшая редакция требуют разных действий в API и CLI",async t=>{
+  const {root,api,open,id,request,run}=await catalog(t);
+  const {stamp:expected}=await call(api,request);
+  const verify={action:"verify",id,expected};
+  const before=snapshot(root);
+  for(const action of ["next","context","checks","delivery"]) {
+    const result=await api.read({action,id});
+    assert.equal(result.status,"BLOCKED");
+    assert.equal(result.reasons[0].code,"ACTIVATION_REQUIRED");
+    assert.match(result.reasons[0].message,/черновик.*активир/iu);
+    assert.deepEqual(result.nextActions,["continue","activate"]);
+    assert.deepEqual(run(["core",action],1,JSON.stringify({id})),result);
+  }
+  const client=permissions=>open({observe:()=>({permissions})});
+  assert.deepEqual((await client({continue:false}).read({id,action:"next"})).nextActions,["activate"]);
+  assert.deepEqual((await client({activate:null}).read({id,action:"next"})).nextActions,["continue"]);
+  const denied=await client({next:false}).read({id,action:"next"});
+  assert.equal(denied.reasons[0].code,"PERMISSION_DENIED");
+  assert.deepEqual(denied.nextActions,[]);
+  const command={...verify,operationId:"blocked-verify",digest:"a".repeat(64)};
+  assert.equal((await api.preview(verify)).reasons[0].code,"ACTIVATION_REQUIRED");
+  assert.equal((await api.apply(command)).reasons[0].code,"ACTIVATION_REQUIRED");
+  assert.deepEqual(snapshot(root),before);
+
+  let active;
+  const racing=open({observe:async ({action,stamp})=>{
+    if(action==="next" && stamp && !active) active=await call(api,{action:"activate",id,expected});
+    return {};
+  }});
+  const stale=await racing.read({id,action:"next"});
+  assert.equal(stale.status,"BLOCKED");
+  assert.equal(stale.reasons[0].code,"STALE_REVISION");
+  assert.match(stale.reasons[0].message,/status/);
+  assert.deepEqual(stale.nextActions,["status"]);
+  const after=snapshot(root);
+  const rejected=await api.preview(verify);
+  assert.equal(rejected.status,"BLOCKED");
+  assert.equal(rejected.reasons[0].code,"STALE_REVISION");
+  assert.deepEqual(rejected.nextActions,["status"]);
+  assert.equal((await api.apply(command)).reasons[0].code,"STALE_REVISION");
+  assert.deepEqual((await client({status:false}).preview(verify)).nextActions,[]);
+  assert.deepEqual(snapshot(root),after);
+  assert.deepEqual(ready(await api.read({id,action:"next"})).stamp,active.stamp);
 });

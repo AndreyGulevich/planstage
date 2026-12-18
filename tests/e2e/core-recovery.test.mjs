@@ -1,3 +1,7 @@
+import {execFileSync} from "node:child_process";
+import {randomBytes} from "node:crypto";
+import {bin} from "../helpers/packed.mjs";
+import {catalog,snapshot,call,ready as reply} from "../helpers/core-public.mjs";
 import assert from "node:assert/strict";
 import {statSync,writeFileSync,renameSync} from "node:fs";
 import {join} from "node:path";
@@ -440,4 +444,65 @@ test("III-2 III-4 R29 восстановление после отметки с�
   const finish=current.events.find(e=>e.type==="finish");
   assert.equal(finish.actor,"alice");
   assert.deepEqual(finish.checkProofs,[{unit:"T-01",check:"C",actor:"alice",integrity:observations[0].integrity}]);
+});
+
+for(const action of ["attach","activate"]) test("Потерянный ответ "+action+" восстанавливается из истории в новом процессе",async t=>{
+  const {request,id,api,open,pkg,root}=await catalog(t);
+  const input=action==="attach"?request:{action,id,expected:(await call(api,request)).stamp};
+  const preview=reply(await api.preview(input));
+  const saved={...input,operationId:preview.operationId,digest:preview.digest};
+  reply(await api.apply(saved));
+  const before=snapshot(root);
+  const fresh=open();
+  const history=reply(await fresh.read({action:"history",id}));
+  const event=history.events.find(e=>e.operationId===saved.operationId);
+  const conflict=await fresh.recover(key(event));
+  fail(conflict,"BLOCKED","OPERATION_CONFLICT");
+  assert.match(conflict.reasons[0].message,/digest/);
+  assert.ok(!JSON.stringify(conflict).includes(event.digest));
+  const recovery=pkg.coreRecoveryKey(saved,history);
+  assert.equal(pkg.coreRecoveryKey(saved,{...history,events:[{...event,digest:"0".repeat(64)}]}),undefined);
+  assert.deepEqual(recovery,{expected:event.expected,operationId:saved.operationId,digest:saved.digest});
+  // Достоверный отпечаток не заменяет проверку принадлежности события запросу.
+  const {digest:originalDigest,...details}=event;
+  assert.equal(digest(details),originalDigest);
+  const changes=[{subject:"other"},{type:"revise"}];
+  if(action==="attach") changes.push({action:"create"});
+  for(const change of changes) {
+    const changed={...details,...change};
+    const events=[{...changed,digest:digest(changed)}];
+    assert.equal(pkg.coreRecoveryKey(saved,{...history,events}),undefined,JSON.stringify(change));
+  }
+  for(const events of [[],[event,event]])
+    assert.equal(pkg.coreRecoveryKey(saved,{...history,events}),undefined);
+  assert.equal(pkg.coreRecoveryKey(saved,{...history,pending:[{phase:"preparing"}]}),undefined);
+  if(action==="attach") {
+    const invalid=await fresh.recover(key(preview));
+    fail(invalid,"BLOCKED","INVALID_REQUEST");
+    assert.match(invalid.reasons[0].message,/expected/);
+  }
+  const missing=await fresh.recover({...recovery,operationId:"unknown-secret"});
+  fail(missing,"UNKNOWN","OPERATION_NOT_FOUND");
+  assert.match(missing.reasons[0].message,/operationId/);
+  assert.ok(!JSON.stringify(missing).includes("unknown-secret"));
+  assert.deepEqual(reply(await fresh.recover(recovery)).stamp,history.stamp);
+  const env={PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",
+    PLANSTAGE_SESSION:randomBytes(32).toString("hex")};
+  const cli=()=>reply(JSON.parse(execFileSync(process.execPath,[bin,"core","recover","--json"],{
+    cwd:root,input:JSON.stringify(recovery),env,encoding:"utf8"
+  })));
+  assert.deepEqual(cli().stamp,history.stamp);
+  // Первая сверка каждым участником сохраняет reconciledBy в журнале.
+  const recorded=snapshot(root);
+  const files=rows=>rows.filter(([path])=>!/^\.git\/planstage-core-[a-f0-9]+\/project\.json$/.test(path));
+  assert.deepEqual(files(recorded),files(before));
+  const journal=rows=>JSON.parse(Buffer.from(rows.find(([path])=>path.endsWith("/project.json"))[1],"base64")).state;
+  const original=journal(before),updated=journal(recorded);
+  const row=Object.values(updated.plan).find(row=>row.request.operationId===saved.operationId);
+  assert.equal(row.reconciledBy.length,2);
+  delete row.reconciledBy;
+  assert.deepEqual(updated,{...original,version:original.version+2});
+  assert.deepEqual(cli().stamp,history.stamp);
+  assert.deepEqual(await fresh.read({action:"history",id}),history);
+  assert.deepEqual(snapshot(root),recorded);
 });

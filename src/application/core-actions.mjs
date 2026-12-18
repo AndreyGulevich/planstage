@@ -2,7 +2,7 @@ export {operationCatalog} from "./core-catalog.mjs";
 import {digest,failure} from "../kernel/hash.mjs";
 import {randomUUID} from "node:crypto";
 import {safe} from "../config/roots.mjs";
-import {outcomeSnapshot} from "./core-access.mjs";
+import {accessFor,outcomeSnapshot} from "./core-access.mjs";
 import {continuationContext} from "./core-continuation.mjs";
 import {coveragePlan} from "./core-extension-results.mjs";
 import {workCoverage} from "../kernel/planning/coverage.mjs";
@@ -114,6 +114,18 @@ function checkActive(options,plan,choice) {
   }
 }
 
+async function blockedWork(options,stamp,draft) {
+  const nextActions=[];
+  for(const action of draft?["continue","activate"]:["status"]) {
+    const access=await accessFor(options,{id:stamp.id,action},action==="activate"?"preview":"read",stamp);
+    if(access.status==="READY" && same(access.value.actor,options.actor)) nextActions.push(action);
+  }
+  const result=draft
+    ? failure("ACTIVATION_REQUIRED","BLOCKED","План пока черновик. Для начала работы его нужно активировать.")
+    : failure("STALE_REVISION","BLOCKED",nextActions.length?"Редакция плана изменилась. Обновите данные через status.":"Редакция плана изменилась.");
+  return {...result,nextActions};
+}
+
 // Вызывается внутри withVerifiedBinding. Возвращает также проверенные
 // байты списка и данные журнала, нужные для последующего finish.
 export async function activeSnapshot(options,input,context,recovery,purpose="begin",closure,resuming=false) {
@@ -132,7 +144,10 @@ export async function activeSnapshot(options,input,context,recovery,purpose="beg
   requireChange(control.policyHash===policy && (project.coordination?.registry!=="shared" || state.shared),"POLICY_CHANGED");
   const {status,stamp,events,pending,cancelled}=unwrap(await state.inspect(expected));
   const statuses=archive?["cancelled","superseded"]:cancel?["draft","active"]:["active"];
-  requireChange(statuses.includes(status) && same(stamp,expected),"STALE_REVISION");
+  if(!same(stamp,expected)) unwrap(await blockedWork(options,stamp,false));
+  if(!archive && !cancel && status==="draft" && !pending.length)
+    unwrap(await blockedWork(options,stamp,true));
+  requireChange(statuses.includes(status),"STALE_REVISION");
   if(archive) requireChange(!events.some(event=>event.type==="archive"),"ALREADY_ARCHIVED");
   if(closure) requireChange((purpose==="complete" || archive) && pending.length===1 && same(pending[0],closure) &&
     closure.events[0].type===purpose && closure.events[0].closure &&

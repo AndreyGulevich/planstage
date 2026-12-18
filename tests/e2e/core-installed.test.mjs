@@ -1,11 +1,11 @@
 import {createHash} from "node:crypto";
 import {installedModule,withoutGlobalOpenSpec} from "../helpers/openspec.mjs";
-import {catalog,ready,call} from "../helpers/core-public.mjs";
+import {catalog,ready,call,snapshot} from "../helpers/core-public.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {delimiter,join,dirname} from "node:path";
 import {execFileSync} from "node:child_process";
-import {symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
+import {symlinkSync,cpSync,existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,unlinkSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 import {bin,emptyProject,manifest,legacyProject} from "../helpers/packed.mjs";
 
@@ -76,7 +76,7 @@ test("Установленный архив содержит оба API, тип�
 test("Строгий TypeScript-потребитель видит типы версии 6 и различает просмотр и запись",()=>{
   const {cwd}=emptyProject();
   writeFileSync(join(cwd,"consumer.mts"),`
-    import {createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
+    import {coreRecoveryKey, type CoreApplication, createPlanStageCore, createCoreClient, type CoreClient, createExtensions, type ExtensionByKind, type ExtensionInput, type CoreOptions, type CoreChange} from "planstage";
     const compare=(input:Extract<ExtensionInput<"requirements">,{capability:"compare"|"preview"}>)=>input.delta.rule;
     const source:ExtensionByKind["requirements"]={id:"src",kind:"requirements",version:"1",apiVersion:1,
       capabilities:["read","search","compare","preview","apply","lookup"],invoke(method,input) {
@@ -134,6 +134,7 @@ test("Строгий TypeScript-потребитель видит типы ве�
     const options:CoreOptions={root:".",actor:{id:"alice",source:"local",session:"a",workspace:"clone"}};
     options.revisionFacts={deliveryCapabilities:{main:{preservation:true,jobs:{tests:true},allJobs:true}}};
     const app=createPlanStageCore(options);
+    (await app.read({action:"doctor"})).setup?.reasons[0].message.toUpperCase();
     const settings=await app.read({action:"settings",proposedOpenSpec:"schema: spec-driven"});
     settings.affected?.map(({id,after})=>[id,after.schema,after.tasks.map(t=>t.sourcePath)]);
     const input:CoreChange={action:"create",id:"catalog",goal:"Сохранить"};
@@ -142,6 +143,13 @@ test("Строгий TypeScript-потребитель видит типы ве�
     const client:CoreClient=createCoreClient(options);
     const history=await client.read({action:"history",id:"catalog"});
     history.continuations?.[0]?.remaining;
+    declare const saved:CoreApplication;
+    const restored=coreRecoveryKey(saved,history);
+    if(restored) await client.recover(restored);
+    for(const {expected,operationId,digest} of history.events??[]) {
+      // @ts-expect-error Отпечаток события не подтверждает запрос
+      await client.recover({expected,operationId,digest});
+    }
     const context=(await client.read({action:"context",id:"catalog"})).context;
     const recovery=context?.recoveries?.[0]??context?.attempts?.[0]?.recoveries?.[0];
     if(recovery) await client.recover(recovery);
@@ -471,4 +479,88 @@ test("A2 A3 A5 add-catalog в двух клонах, сверка попытки
   assert.equal(existsSync(join(root,path)),false);
   assert.deepEqual(readdirSync(join(root,"openspec/changes/archive")),[bundle.archivedAs]);
   assert.equal(repo.read(spec),title+after);
+});
+
+test("UX-02. doctor и list отличают доступный каталог от готовности к созданию",async()=>{
+  const {cwd,run}=emptyProject();
+  const {createPlanStageCore}=await import(pathToFileURL(join(bin,"../../dist/index.js")));
+  const api=createPlanStageCore({root:realpathSync(cwd)});
+  async function check(nextActions,missing,existing=false) {
+    const before=snapshot(cwd);
+    for(const action of ["doctor","list"]) {
+      const result=ready(await api.read({action}));
+      assert.deepEqual(run(["core",action]),result);
+      if(action==="doctor"&&missing) {
+        const plain=execFileSync(process.execPath,[bin,"core","doctor"],{cwd,encoding:"utf8",input:""});
+        assert.match(plain,missing==="openspec"?/Настройте OpenSpec/:/planstage init --json/);
+      }
+      assert.deepEqual(result.nextActions,nextActions);
+      assert.deepEqual(result.changes,existing?[{id:"search",managed:false}]:[]);
+      assert.deepEqual(result.skipped.map(row=>row.id),existing?["old"]:[]);
+      if(missing) {
+        assert.equal(result.setup.status,"UNKNOWN");
+        const [reason]=result.setup.reasons;
+        assert.equal(reason.code,missing==="openspec"?"OPENSPEC_ROOT_MISSING":"PROJECT_MISSING");
+        if(missing==="openspec") assert.doesNotMatch(reason.message,/planstage init/);
+        else assert.match(reason.message,/\.planstage\/core\.yaml.*planstage init --json/);
+        assert.equal(reason.message.includes("openspec/changes"),missing!=="planstage");
+        if(missing!=="planstage") assert.match(reason.message,/openspec\/config\.yaml.*schema: spec-driven/);
+      } else assert.equal(result.setup,undefined);
+    }
+    assert.deepEqual(snapshot(cwd),before);
+  }
+  await check([],"both");
+  mkdirSync(join(cwd,"openspec"));
+  await check([],"both");
+  mkdirSync(join(cwd,"openspec/changes"));
+  await check([],"planstage");
+  writeFileSync(join(cwd,"openspec/config.yaml"),"schema: spec-driven\n");
+  await check([],"planstage");
+  mkdirSync(join(cwd,"openspec/changes/search"));
+  mkdirSync(join(cwd,"docs/plans"),{recursive:true});
+  writeFileSync(join(cwd,"docs/plans/old.md"),"# Old\n");
+  await check(["status"],"planstage",true);
+  rmSync(join(cwd,"openspec/changes/search"),{recursive:true});
+  unlinkSync(join(cwd,"docs/plans/old.md"));
+  run(["init"]);
+  await check(["create"]);
+  rmSync(join(cwd,"openspec/changes"),{recursive:true});
+  renameSync(join(cwd,"openspec/config.yaml"),join(cwd,"openspec/config.yml"));
+  await check(["create"]);
+  unlinkSync(join(cwd,"openspec/config.yml"));
+  await check([],"openspec");
+  mkdirSync(join(cwd,"openspec/specs"));
+  await check(["create"]);
+});
+
+test("UX-02. Для привязанного хранилища нужны настройки OpenSpec в самом хранилище",async t=>{
+  const {root,put,open,options}=await catalog(t);
+  const store=realpathSync(emptyProject().cwd);
+  put("openspec/config.yaml","store: team\n");
+  mkdirSync(join(store,".openspec-store"));
+  writeFileSync(join(store,".openspec-store/store.yaml"),"version: 1\nid: team\n");
+  mkdirSync(join(store,"openspec"));
+  const api=open({openSpec:{store:{id:"team",path:store}},
+    projectBinding:{...options.projectBinding,store,storeId:"team"}});
+  async function check(configured) {
+    const before=[snapshot(root),snapshot(store)];
+    for(const action of ["doctor","list"]) {
+      const result=ready(await api.read({action}));
+      assert.deepEqual(result.nextActions,configured?["create"]:[]);
+      if(configured) assert.equal(result.setup,undefined);
+      else {
+        const [reason]=result.setup.reasons;
+        assert.equal(reason.code,"OPENSPEC_ROOT_MISSING");
+        assert.match(reason.message,/привязанном хранилище.*openspec\/config\.yaml/);
+        assert.doesNotMatch(reason.message,/planstage init/);
+      }
+    }
+    assert.deepEqual([snapshot(root),snapshot(store)],before);
+  }
+  await check(false);
+  mkdirSync(join(store,"openspec/changes"));
+  mkdirSync(join(store,"openspec/specs"));
+  await check(false);
+  writeFileSync(join(store,"openspec/config.yaml"),"schema: spec-driven\n");
+  await check(true);
 });
