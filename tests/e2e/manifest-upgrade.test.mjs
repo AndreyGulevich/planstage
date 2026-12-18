@@ -6,19 +6,14 @@ import { dirname, join } from "node:path";
 import { emptyProject, legacyProject, manifest } from "../helpers/packed.mjs";
 import fixture from "../fixtures/managed-0.1.0.json" with { type: "json" };
 
-test("В проекте только v5 прежние команды навыков направляют к просмотру Core без записи",()=>{
+test("В проекте только v6 прежние команды навыков направляют к каталогу Core без записи",()=>{
   const {cwd,run}=emptyProject();
-  assert.equal(run(["init"]).schemaVersion,5);
-  let input;
+  assert.equal(run(["init"]).schemaVersion,6);
   for(const args of [["install","--agents","codex"],["install","--dry-run"],["update","--agents","codex"],["list"]]) {
     const message=run(["agent",...args],2).errors[0].message;
-    const example=message.match(/echo '([^']+)' \| planstage core clients preview --json/);
-    assert.ok(example,message);
-    input=example[1];
-    assert.deepEqual(JSON.parse(input),{clients:["codex"]});
+    assert.match(message,/planstage core catalog --json/);
   }
-  const preview=run(["core","clients","preview"],0,input);
-  assert.equal(preview.status,"READY");
+  assert.ok(run(["core","catalog"]).operations.some(op=>op.id==="attach"));
   assert.equal(existsSync(join(cwd,".agents")),false);
 });
 

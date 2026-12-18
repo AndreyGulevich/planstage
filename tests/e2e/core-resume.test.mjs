@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
@@ -41,7 +42,7 @@ function fixture(t,exclusivity) {
   put(".planstage/core.yaml",JSON.stringify(config));
   const projectBinding={root,store:root,project:key.project,projectHash:sha256(JSON.stringify(config))};
   const state=createStateClient({...key,root,source,coordination,policyHash:policyProof({projectBinding},config)});
-  const client=(session,workspace)=>({state,root,projectBinding,actor:actor(session,workspace)});
+  const client=(session,workspace)=>({state,root,archiveFacts:{required:true},projectBinding,actor:actor(session,workspace)});
   const registry=o=>state.registry({actor:o.actor.id,session:o.actor.session,workspace:o.actor.workspace});
   async function lease(o,expected,unit="T-01",held) {
     const r=registry(o);
@@ -85,6 +86,10 @@ test("R20 R24 R28 P30 А оставил правки, Б исчез до begin, 
   const second=await lease(b,stamp);
   control.now=second.expiresAt;
   await lease(c,stamp);
+  const review=ready(await prepareBegin(c,input(stamp)));
+  fail(review.context.resume,"UNKNOWN","ATTEMPT_REVIEW");
+  assert.deepEqual(review.context.attempts[0].changed,["index","working","untracked"]);
+  c.inspectAttempt=(row,{current})=>({status:"READY",value:{mode:"continue",proof:digest([row.baseline,current]),complete:true}});
   const preview=ready(await prepareBegin(c,input(stamp)));
   assert.equal(preview.context.attempts.some(a=>a.id===first.id),true);
   assert.equal(preview.context.resume.value.mode,"continue");
@@ -187,8 +192,17 @@ test("R25 R35 без paths, T-01 → T-02/T-03 → объединение с T-0
   }
   const split=await revise(fourth.stamp,[task("T-02","src/api"),task("T-03","src/ui"),task("T-04","src/docs")],
     {"T-01":["T-02","T-03"]});
-  await lease(b,split,"T-02");
-  fail(await start(b,input(split,"T-02")),"UNKNOWN");
+  for(const unit of ["T-02","T-03"]) {
+    await lease(b,split,unit);
+    const review=ready(await prepareBegin(b,input(split,unit)));
+    assert.deepEqual(review.context.attempts.map(row=>row.id),[first.attempt.id]);
+    fail(review.context.resume,"UNKNOWN","ATTEMPT_UNAVAILABLE");
+    const refused=await applyBegin(b,review);
+    fail(refused,"UNKNOWN","ATTEMPT_UNAVAILABLE");
+    assert.equal(refused.reasons[0].target,first.attempt.id);
+    assert.deepEqual(ready(await state.read(split)),split);
+    assert.deepEqual(ready(await r.read()).entries,[]);
+  }
   b.inspectAttempt=row=>({status:"READY",value:{mode:"transfer",proof:digest(row.id)}});
   const partial=await lease(b,split,"T-02");
   const second=ready(await start(b,input(split,"T-02")));
@@ -200,4 +214,152 @@ test("R25 R35 без paths, T-01 → T-02/T-03 → объединение с T-0
   const preview=ready(await prepareBegin(b,input(merged,"T-05")));
   assert.deepEqual(preview.context.attempts.map(row=>row.id),[first.attempt.id,fourth.attempt.id]);
   fail(await applyBegin(b,preview),"UNKNOWN");
+});
+
+test("R28 новая пересекающаяся попытка после просмотра, без резервов",async t=>{
+  const {client,active,state}=fixture(t);
+  const a=client("a"),b=client("b","other");
+  const x=await active(),y=await active([task("T-02","src/api/items")],"second");
+  const p=ready(await prepareBegin(b,input(y,"T-02")));
+  ready(await start(a,input(x)));
+  fail(await applyBegin(b,p),"BLOCKED","STALE_PREVIEW");
+  assert.deepEqual(ready(await state.read(y)),y);
+  fail(await start(b,input(y,"T-02")),"UNKNOWN");
+});
+
+test("R11 R17 R19 R26 выбор текущего сеанса и согласование начала",()=>{
+  const units=[stage,task("B",null,{assignee:"bob"}),task("A",null,{assignee:"alice"})];
+  const stamp={...key,id:"demo",generation:1};
+  const plan={version:6,units,status:"active",settings:{execution:{}},stamp,coordination:{registry:"shared",exclusivity:"task"},
+    progress:{},facts:{},attempts:[]};
+  const lease={actor:"alice",session:"me",workspace:"copy",expected:stamp,scope:{unit:"B",members:["B"]}};
+  const choose=(patch={},session="me")=>selectWork({...plan,...patch},actor(session),[lease]);
+  assert.equal(ready(choose()).id,"B");
+  assert.equal(ready(choose({},"second")).id,"A");
+  fail(choose({identitySource:"gitlab"}),"UNKNOWN");
+  assert.equal(ready(choose({beginReviews:{B:{status:"UNKNOWN",reasons:[{code:"APPROVAL_INCOMPLETE"}]}}})).id,"A");
+});
+
+test("R24 R25 R26 сверка прежнего состояния одного сеанса, замена под блокировкой",async t=>{
+  const {client,active,lease,put,control,registry,state}=fixture(t,"task");
+  const a=client("a"),b=client("b","other");
+  const expected=await active();
+  const first=await lease(a,expected);
+  const {stamp}=ready(await start(a,input(expected)));
+  put("src/api/a","result");
+  control.now=first.expiresAt;
+  await lease(b,stamp);
+  let observations=0;
+  b.inspectAttempt=()=>++observations<3?
+    {status:"READY",value:{mode:"transfer",proof:digest("checked"),complete:true}}:
+    {status:"UNKNOWN",reasons:[{code:"LOST"}]};
+  const begin=await start(b,input(stamp));
+  fail(begin,"UNKNOWN","ATTEMPT_UNAVAILABLE");
+  assert.equal(ready(await registry(b).read()).entries.length,0);
+  assert.deepEqual(ready(await state.read(stamp)),stamp);
+});
+
+test("R17 при занятом этапе отказ соседу сохраняет текущую работу",async t=>{
+  const {client,active,lease,registry}=fixture(t,"stage");
+  const a=client("a");
+  const expected=await active([task("T-01","src/api"),task("UI","src/ui")]);
+  const first=await lease(a,expected);
+  const {stamp}=ready(await start(a,input(expected)));
+  a.inspectAttempt=()=>({status:"BLOCKED",reasons:[{code:"CONFLICT"}]});
+  a.stageIdle=()=>true;
+  fail(await start(a,input(stamp,"UI")),"BLOCKED","ATTEMPT_CONFLICT");
+  const view=ready(await registry(a).read());
+  assert.equal(view.entries[0].leaseId,first.leaseId);
+  assert.equal(view.attempts.length,1);
+  assert.equal(ready(await nextWork(a,{expected:stamp})).id,"T-01");
+});
+
+function conflictIndex({git,put,root},path) {
+  const entries=["base","first","second"].map((data,index)=>{
+    put(path,data);
+    return "100644 "+git("hash-object","-w",path)+" "+(index+1)+"\t"+path+"\n";
+  });
+  execFileSync("git",["update-index","--index-info"],{cwd:root,input:entries.join(""),
+    env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:""}});
+  assert.equal(git("ls-files","--unmerged").split("\n").length,3);
+  return readFileSync(join(root,".git/index"));
+}
+
+for(const previous of [false,true]) test("R26 R27 конфликт индекса, limit: 1, "+(previous?"прежняя область":"целевая область"),async t=>{
+  const f=fixture(t,"files");
+  const {client,active,lease,registry,control,root}=f;
+  const a=client("a"),b=client("b");
+  if(previous) {
+    const source=await active();
+    const held=await lease(a,source);
+    ready(await start(a,input(source)));
+    control.now=held.expiresAt;
+  }
+  const expected=await active([task("T-02","src/api/items"),task("UI","src/ui")],"second");
+  const held=await lease(b,expected,"T-02");
+  const before=conflictIndex(f,previous?"src/api/left":"src/api/items");
+  const preview=ready(await prepareBegin(b,input(expected,"T-02")));
+  fail(preview.context.resume,"BLOCKED","INDEX_CONFLICT");
+  assert.equal(ready(await registry(b).read()).entries[0].leaseId,held.leaseId);
+  fail(await applyBegin(b,preview),"BLOCKED","INDEX_CONFLICT");
+  assert.equal(ready(await registry(b).read()).entries.length,0);
+  for(let n=0;n<2;n++) assert.equal(ready(await nextWork(b,{expected})).id,"UI");
+  await lease(b,expected,"UI");
+  ready(await start(b,input(expected,"UI")));
+  assert.deepEqual(readFileSync(join(root,".git/index")),before);
+});
+
+test("R25 R27 stage с неполной областью расширяет снимок и поиск между планами",async t=>{
+  const {client,active,lease,put,control,git}=fixture(t,"stage");
+  const a=client("a"),b=client("b","other");
+  const expected=await active([task("T-01"),task("UI","src/ui")]);
+  const other=await active([task("API","src/api")],"second");
+  const held=await lease(a,expected);
+  const preview=ready(await prepareBegin(a,input(expected)));
+  put("src/api/extra","outside known paths");
+  fail(await applyBegin(a,preview),"BLOCKED","STALE_PREVIEW");
+  put(".gitignore","src/ui/local.json\n");
+  put("src/ui/local.json","{}");
+  assert.equal(git("check-ignore","src/ui/local.json"),"src/ui/local.json");
+  const ignored=ready(await prepareBegin(a,input(expected)));
+  put("src/ui/local.json",'{"changed":true}');
+  fail(await applyBegin(a,ignored),"BLOCKED","STALE_PREVIEW");
+  const {attempt,stamp}=ready(await start(a,input(expected)));
+  put("src/ui/local.json","{}");
+  const again=ready(await prepareBegin(a,input(stamp)));
+  fail(again.context.resume,"UNKNOWN","ATTEMPT_REVIEW");
+  assert.deepEqual(again.context.attempts[0].changed,["untracked"]);
+  assert.equal(attempt.pathsComplete,false);
+  assert.deepEqual(attempt.paths,["src/ui"]);
+  control.now=held.expiresAt;
+  await lease(b,other,"API");
+  const inspected=ready(await prepareBegin(b,input(other,"API")));
+  assert.equal(inspected.context.attempts[0].id,attempt.id);
+  fail(await applyBegin(b,inspected),"UNKNOWN","ATTEMPT_UNAVAILABLE");
+});
+
+test("R24 R26 прежняя копия после смены HEAD и индекса требует подтверждения",async t=>{
+  const {client,active,lease,git,put,control,registry}=fixture(t,"task");
+  const a=client("a"),b=client("b");
+  const initial=await active();
+  const first=await lease(a,initial);
+  const {stamp,attempt}=ready(await start(a,input(initial)));
+  put("src/api/change","new commit");
+  git("add","src/api/change");
+  git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","Fixture changed");
+  put("src/api/change","index");
+  git("add","src/api/change");
+  put("src/api/change","working");
+  control.now=first.expiresAt;
+  await lease(b,stamp);
+  const p=ready(await prepareBegin(b,input(stamp)));
+  fail(p.context.resume,"UNKNOWN","ATTEMPT_REVIEW");
+  assert.deepEqual(p.context.attempts[0].changed,["head","index","working"]);
+  fail(await applyBegin(b,p),"UNKNOWN","ATTEMPT_REVIEW");
+  assert.equal(ready(await registry(b).read()).attempts[0].id,attempt.id);
+  await lease(b,stamp);
+  b.inspectAttempt=(row,{current})=>({status:"READY",value:{mode:"continue",proof:digest([row.baseline,current]),complete:true}});
+  const confirmed=ready(await start(b,input(stamp)));
+  assert.deepEqual(confirmed.attempt.previous.map(row=>row.id),[attempt.id]);
+  assert.deepEqual(ready(await registry(b).read()).attempts.map(row=>row.id),[confirmed.attempt.id]);
 });

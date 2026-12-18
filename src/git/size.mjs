@@ -1,5 +1,6 @@
 import { rmSync } from 'node:fs';
-import { changes, comparisonDirectory, hunks } from './snapshot.mjs';
+import { digest, sha256 } from '../kernel/hash.mjs';
+import { changes, compareSnapshot, comparisonDirectory, hunks } from './snapshot.mjs';
 import { typescriptAnalyzer } from './typescript.mjs';
 
 function count(lines, start, length = '1') {
@@ -45,7 +46,11 @@ function measureFile(dir, before, after, analyze) {
 
 // base — уже выбранная база сравнения. Оба снимка могут быть коммитами или
 // деревьями. У исключённых путей в files показана текстовая разница без фильтра кода.
-export function measureChanges({ cwd, base, head }, policy = {}) {
+export function measureChanges(input, policy = {}) {
+  return measure(input, policy);
+}
+
+function measure({ cwd, base, head }, policy, fingerprints) {
   const { analyzer, warning = 350, limit = 400, classify = () => null } = policy;
   if (!['git', 'typescript'].includes(analyzer))
     throw Error('Укажите анализатор git или typescript');
@@ -67,6 +72,10 @@ export function measureChanges({ cwd, base, head }, policy = {}) {
       const file = measureFile(dir, before, after, analyze);
       files.push(file);
       if (!file.excluded) {
+        if (fingerprints) {
+          const side = row => row && [row.path, sha256(row.data)];
+          fingerprints.push(digest([side(before), side(after)]));
+        }
         added += file.added;
         deleted += file.deleted;
       }
@@ -84,5 +93,25 @@ export function measureChanges({ cwd, base, head }, policy = {}) {
     };
   } finally {
     rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+// Один общий предок на единицу, даже если задачи этапа правили одни строки.
+// Снимок рабочего дерева включает неиндексированные изменения.
+export function measureWork(root, base, progress = []) {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) return {};
+  try {
+    return compareSnapshot(root, { base }, snapshot => {
+      if (snapshot.base !== base) return {};
+      const files = [];
+      const { added, deleted, total } = measure(snapshot, {
+        analyzer: 'git',
+        classify: path => progress.includes(path) || /^\.planstage\/local-core(?:\.registered|\/|$)/.test(path)
+          ? 'Состояние исполнения' : null,
+      }, files);
+      return { from: base, added, deleted, actual: total, files };
+    });
+  } catch {
+    return {};
   }
 }

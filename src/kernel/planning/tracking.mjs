@@ -67,3 +67,38 @@ export function track(binding,reply,files,{draft=false}={}) {
     return blocked("TASK_EMPTY","В каждом файле должен быть хотя бы один пункт.");
   return {status:"READY",value};
 }
+
+import {sha256} from "../hash.mjs";
+
+// Координаты и весь текст пункта получены через instructions apply.
+// Меняем байт исходного буфера, включая случай BOM и многострочного текста.
+/**
+ * @param {Uint8Array} file
+ * @param {import("../types.js").TrackedTask} task
+ * @returns {import("../types.js").CoreOperationResult<Uint8Array>}
+ */
+export function markTask(file,task) {
+  const invalid=()=>blocked("TASK_CHANGED","Повторно проверьте пункт "+task?.sourcePath+"#"+task?.line);
+  if(!(file instanceof Uint8Array) || task?.sha256!==sha256(file) || task.done!==false ||
+      !Number.isSafeInteger(task.line) || task.line<1 || !task.unitId || !task.description) return invalid();
+  const lines=Buffer.from(file).toString("utf8").split("\n");
+  const index=task.line-1;
+  const match=/^(\s*(?:[-+*]|\d{1,9}[.)])\s*\[) \](.*)/.exec(lines[index]);
+  if(!match) return invalid();
+  const words=task.description.split(/\s+/);
+  const position=task.taskFormat==="spec-driven"?1:task.taskFormat==="planstage"?0:words.indexOf(task.unitId);
+  if(words[position]!==task.unitId) return invalid();
+  let text=match[2].trim();
+  for(let i=index+1;text!==task.description && i<lines.length;i++) {
+    if(!lines[i].trim() || /^\s*(?:[-+*]|\d{1,9}[.)])\s*\[/.test(lines[i])) return invalid();
+    text=text.replace(/(?<!\\)(?:\\\\)*\\$/,s=>s.slice(0,-1)).trimEnd();
+    text=(text+" "+lines[i].trim()).trim();
+    if(text.length>task.description.length+1) return invalid();
+  }
+  if(text!==task.description) return invalid();
+  const offset=lines.slice(0,index).reduce((n,line)=>n+Buffer.byteLength(line)+1,Buffer.byteLength(match[1]));
+  if(file[offset]!==32) return invalid();
+  const value=Buffer.from(file);
+  value[offset]=120;
+  return {status:"READY",value};
+}

@@ -114,6 +114,20 @@ export async function runOpenSpec(root,argv,expectedId,home) {
     if (stderr.trim()) return failed("UNKNOWN","OPENSPEC_DIAGNOSTIC","OpenSpec вывел диагностику.");
     value=JSON.parse(stdout);
   } catch (error) {
+    if(error.code===1 && !error.stderr?.trim() && (command==="archive" ||
+        command==="validate" && argv.includes("--archived"))) {
+      try {
+        const report=JSON.parse(error.stdout);
+        if(report.root?.path===root && !("error" in report) && !("lifecycleError" in report)) {
+          if(command==="archive" && report.archive===null && report.status?.length===1 &&
+              report.status[0]?.code==="archive_target_exists" && report.status[0]?.severity==="error")
+            return failure("BLOCKED","ARCHIVE_TARGET_EXISTS","OpenSpec сообщил о занятом пути архива.");
+          if(command==="validate" && Array.isArray(report.items) &&
+              report.items.some(i=>i?.valid===false && i.issues?.some(issue=>issue?.level==="ERROR")))
+            return {...failure("BLOCKED","ARCHIVE_INVALID","Обнаружены ошибки проверки архивов."),report};
+        }
+      } catch { /* Нет подтверждённого отчёта. */ }
+    }
     if (command==="validate" && expectedId && error.code===1 && !error.stderr?.trim() && argv.includes("--type")) {
       try {
         const {items}=JSON.parse(error.stdout);

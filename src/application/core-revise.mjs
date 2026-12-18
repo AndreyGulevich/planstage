@@ -3,18 +3,19 @@ import {writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {parseDocument} from "yaml";
 import {safe,stat} from "../config/roots.mjs";
-import {lockedAsync} from "../storage/transactions.mjs";
+import {lockedChange} from "../storage/transactions.mjs";
 import {digest,failure,sha256} from "../kernel/hash.mjs";
 import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
-import {readProjectConfig,readStageGraph,policyProof} from "../kernel/project.mjs";
+import {readBoundProject,readStageGraph,policyProof} from "../kernel/project.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {bindTasks} from "../kernel/document.mjs";
 import {revisionHistory,revisionReadiness} from "../kernel/lifecycle.mjs";
 import {reviewRevision,revisionAdmission} from "../kernel/decision/review.mjs";
 import {withVerifiedBinding,trackVerified} from "./core-root.mjs";
-import {archivePath,bindingInputs,bindingProof,changeFiles,changeIntent,fileDiff,
+import {archivePath,materialBasis,bindingInputs,bindingProof,changeFiles,changeIntent,fileDiff,
   requireChange,verifyCurrent,writeChange} from "./core-change-files.mjs";
 import {prepareVerified} from "./core-preparation.mjs";
+import {revisionSpecEffects} from "./core-archive.mjs";
 import {validateDeltas} from "./core-deltas.mjs";
 
 const ok=value=>({status:"READY",value});
@@ -45,19 +46,6 @@ function patchBytes(bytes,before,after) {
   return Buffer.from(doc.toString());
 }
 
-function materialBasis(files,tasks) {
-  const values={...files};
-  delete values["stages.yaml"];
-  const lists=new Map();
-  for(const task of tasks) {
-    const {sourcePath:path,line}=task;
-    if(!lists.has(path)) lists.set(path,files[path].toString("utf8").split("\n"));
-    lists.get(path)[line-1]="";
-  }
-  for(const [path,lines] of lists) values[path]=lines.join("\n");
-  return snapshotEntries({before:{},after:values}).after;
-}
-
 function specInputs(store,graph) {
   const entries=[];
   for(const {area} of graph.preparation?.areas??[]) {
@@ -73,7 +61,7 @@ async function currentRevision(options,input,binding) {
   if(!state || !projectBinding) unwrap(failure("PROJECT_UNCONFIRMED","UNKNOWN"));
   requireChange(options.actor?.id?.trim() && expected?.id===id && expected.project===projectBinding.project &&
     expected.store===(binding.storeId??"main") && ["activate","revise"].includes(input.action),"REVISION_REQUEST");
-  const project=unwrap(readProjectConfig(binding.root,projectBinding,binding));
+  const project=unwrap(readBoundProject(options,binding));
   const policy=policyProof(options,project);
   const control=unwrap(await state.project());
   requireChange(control.policyHash===policy && (project.coordination?.registry!=="shared" || state.shared),"POLICY_CHANGED");
@@ -94,7 +82,15 @@ async function currentRevision(options,input,binding) {
   return {current,project,policy,prior:event.snapshot};
 }
 
+function archivePolicy(options) {
+  const value=options.archiveFacts?.required;
+  if(typeof value!=="boolean") unwrap(failure("ARCHIVE_POLICY","UNKNOWN"));
+  return value;
+}
+
 function verifyFacts(options,choice) {
+  if(choice.archivePolicy!==undefined)
+    requireChange(choice.archivePolicy===archivePolicy(options),"ARCHIVE_POLICY");
   const {reviews,reviewsComplete,...facts}=options.revisionFacts??{};
   requireChange(choice.factHash===digest({facts,proofs:options.proofs,actor:options.actor}),"STALE_PROPOSAL");
   const result=revisionAdmission(choice.scope,options.revisionFacts,now(options),choice.input.id);
@@ -106,7 +102,7 @@ function guard(options,binding,snapshot,phase) {
   try {
     const {choice}=snapshot;
     verifyCurrent(options,binding,snapshot,phase);
-    requireChange(choice.policy===policyProof(options,unwrap(readProjectConfig(binding.root,options.projectBinding,binding))),
+    requireChange(choice.policy===policyProof(options,unwrap(readBoundProject(options,binding))),
       "POLICY_CHANGED");
     requireChange(archivePath(options,binding)===choice.archive,"ARCHIVE_CHANGED");
     requireChange(same(specInputs(binding.store,choice.effective.graph),choice.specs),"SPEC_CHANGED");
@@ -120,13 +116,17 @@ async function propose(options,input,operationId,context) {
   const {current,project,policy,prior}=await currentRevision(options,input,binding);
   const {id,action,expected,mapping={},exclusions={}}=input;
   const proof=bindingProof(binding,schemaHash);
-  requireChange(same(current.proof,proof),"OPENSPEC_CHANGED");
+  // Новый источник допускается только как предмет явного revise.
+  // Обе привязки входят в предложение и его отпечаток, а действующие
+  // правила контролируют полное повторное согласование.
+  const changed=!same(current.proof,proof);
+  requireChange(!changed || action==="revise","OPENSPEC_CHANGED");
   requireChange(mapping && typeof mapping==="object" && !Array.isArray(mapping),"REVISION_MAP");
   requireChange(exclusions && Object.getPrototypeOf(exclusions)===Object.prototype,"EXCLUSION_INVALID");
   const before=changeFiles(change);
   requireChange(before["stages.yaml"],"GRAPH_REQUIRED");
   const saved=unwrap(readStageGraph(binding,{...options.projectBinding,id,fingerprint:binding.fingerprint,
-    graphHash:sha256(before["stages.yaml"])}));
+    graphHash:sha256(before["stages.yaml"])},options.policy?.declarations));
   const effective=unwrap(resolveSettings(project,saved,input.graph,options.policy?.constraints));
   const {graph}=effective;
   const bytes=patchBytes(before["stages.yaml"],saved,graph);
@@ -134,40 +134,54 @@ async function propose(options,input,operationId,context) {
   if(bytes!==before["stages.yaml"]) writeFileSync(join(change,"stages.yaml"),bytes);
   const tracked=unwrap(await trackVerified(context,{graphSha256:sha256(bytes)}));
   const tasks=unwrap(bindTasks(tracked.tasks,graph));
+  const schemaChange=changed?{before:{...current.proof,tasks:current.tasks},after:{...proof,tasks}}:undefined;
   const preparation=unwrap(await prepareVerified(context,graph,options.proofs));
   const editing=action==="revise" && current.status==="draft";
   if(!editing && !preparation.complete)
-    unwrap(failure("PREPARATION_INCOMPLETE","BLOCKED",JSON.stringify({missing:preparation.missing,available:preparation.available})));
+    unwrap(failure("PREPARATION_INCOMPLETE","BLOCKED",JSON.stringify({
+      missing:preparation.missing,available:preparation.available,
+      missingPaths:preparation.nodes.flatMap(node=>node.missingPaths??[])
+    })));
   const facts=structuredClone(options.revisionFacts??{});
   const {moves,retirements,links=[]}=facts;
   const deltas=editing && !preparation.complete?[]:
     unwrap(await validateDeltas(context,{id,...graph},{moves,retirements}));
   const intent=changeIntent(proof,graph,after,tasks);
-  const candidate={id,action,actor:options.actor,stamp:expected,effective,graph,proof,intent,policy,tasks,deltas,links,
+  const candidate={id,action,editing,actor:options.actor,stamp:expected,effective,graph,proof,intent,policy,tasks,deltas,links,
     mapping,exclusions,preparation,materials:materialBasis(after,tasks),facts,now:now(options)};
   const readiness=unwrap(revisionReadiness(candidate));
   Object.assign(candidate,readiness);
-  const scope=unwrap(reviewRevision(current,candidate,expected));
-  const history=unwrap(revisionHistory(current,candidate,scope));
   const diff=fileDiff(before,after);
   const {reviews,reviewsComplete,...inputs}=facts;
   const archive=archivePath(options,binding);
-  const choice={input,actor:options.actor.id,proof,policy,prior,archive,controls:bindingInputs(binding),writes:diff.map(r=>r.path),
-    specs:specInputs(copy,graph),effective,tasks,preparation,deltas,links,...readiness,scope,firstApproval:current.firstApproval??"activate",
+  const policyInput=editing?undefined:archivePolicy(options);
+  const archiveRequired=editing?undefined:current.archiveRequired===true || policyInput;
+  // Сохранить основание до archive, пока дельты ещё не применены к копии.
+  const specs=specInputs(copy,graph),controls=bindingInputs(binding);
+  const specEffects=await revisionSpecEffects(context,archive,deltas);
+  if(deltas.length) {
+    requireChange(same(specInputs(binding.store,graph),specs),"SPEC_CHANGED");
+    requireChange(archivePath(options,binding)===archive,"ARCHIVE_CHANGED");
+  }
+  candidate.specEffects=specEffects;
+  const scope=unwrap(reviewRevision(current,candidate,expected));
+  const history=unwrap(revisionHistory(current,candidate,scope));
+  const choice={input,actor:options.actor.id,proof,schemaChange,policy,prior,archive,archivePolicy:policyInput,archiveRequired,controls,writes:diff.map(r=>r.path),
+    specs,specEffects,effective,tasks,preparation,deltas,links,...readiness,scope,firstApproval:current.firstApproval??"activate",
     factHash:digest({facts:inputs,proofs:options.proofs,actor:options.actor}),...history};
   const entries=snapshotEntries({before,after});
   // Голоса могут поступить после просмотра. Они подтверждают target и
   // сверяются отдельно, в том числе перед каждой попыткой условной записи.
   const fingerprint=digest({choice:{...choice,scope:{...scope,admission:undefined}},entries,intent,operationId});
-  const preview={input,operationId,digest:fingerprint,expected,intent,archive,effective,tasks,preparation,deltas,scope,diff,
+  const preview={input,operationId,digest:fingerprint,expected,intent,schemaChange,archive,archiveRequired,specEffects,effective,tasks,preparation,deltas,scope,diff,
     ...entries,...readiness,...history};
   return {preview,snapshot:{before,after,choice}};
 }
 
 export function prepareRevision(options,input) {
-  const body=structuredClone(input);
+  const {operationId=randomUUID(),...body}=structuredClone(input);
   return withVerifiedBinding(options,{id:body.id},context=>attempt(async()=>
-    ok((await propose(options,body,randomUUID(),context)).preview)));
+    ok((await propose(options,body,operationId,context)).preview)));
 }
 
 const origin=({root,store})=>digest({root,store});
@@ -198,7 +212,7 @@ async function rejectLocal(state,binding,request,events,lock,rejection) {
 async function commitRevision(options,binding,request,events,snapshot,starting) {
   const {state}=options,{intent}=events[0];
   const {operationId,digest:fingerprint,effect}=request;
-  return lockedAsync(binding.root,async lock=>{
+  return lockedChange(binding.root,async lock=>{
     const verify=()=>{lock.check();return guard(options,binding,snapshot,"after");};
     if(effect) {
       if(effect.origin!==origin(binding)) return failure("RECOVERY_REQUIRED","UNKNOWN");
@@ -209,6 +223,7 @@ async function commitRevision(options,binding,request,events,snapshot,starting) 
       const current=unwrap(await state.inspect(request.expected));
       requireChange(same(current.stamp,request.expected) &&
         current.pending.some(row=>same(row.request,request)),"STALE_REVISION");
+      if(options.recheck) unwrap(await options.recheck());
     }
     const result=await attempt(async()=>{
       let proof;

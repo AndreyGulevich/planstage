@@ -782,3 +782,28 @@ test('C20 R1.3. Скрытый дополнительный вход не соз
     assert.doesNotMatch(JSON.stringify(view),/secret/);
   }
 });
+
+// Предыдущие испытания используют отдельные внутренние функции.
+// Из публичной библиотеки нельзя запустить старую запись или импорт.
+test('P14 C20. Общедоступные связи сверяют обе редакции, источник и поколение до выдачи обратной связи',async()=>{
+  const {corePlanning}=await import('../../dist/index.js');
+  for(const method of ['createRequirements','createWorkspaceUpdates','applyStep','planningStatus','evaluateWorkspace'])
+    assert.equal(corePlanning[method],undefined);
+  const snapshot=(project,id)=>({project,id,store:'main',generation:1,revision:2,
+    units:[{kind:'task',id:'T-01'}]});
+  const a=snapshot('product','catalog'),b=snapshot('backend','api');
+  const ref=({revision,units,...key})=>({key,revision,kind:'task',id:units[0].id});
+  const link={from:ref(a),to:ref(b),type:'depends-on',condition:'done',source:'registry'};
+  const run=(peers,input=link)=>corePlanning.workspaceWaits({...a,workspacePlans:peers},[input]);
+  assert.deepEqual(run([b]).value.blocks,[{...link,type:'blocks',from:link.to,to:link.from}]);
+  for(const other of [[],[{...b,revision:3}],[{...b,generation:2}],[{...b,store:'other'}],[{...b,project:'other'}]]) {
+    const view=run(other);
+    assert.equal(view.status,'UNKNOWN');
+    assert.equal(view.value,undefined);
+  }
+  assert.equal(run([b],{...link,source:null}).status,'UNKNOWN');
+  assert.equal(run([b],{...link,from:{...link.from,revision:1}}).status,'UNKNOWN');
+  assert.equal(run([b,b]).status,'BLOCKED');
+  assert.equal(run([{...b,status:'cancelled'}]).status,'BLOCKED');
+  assert.deepEqual(run([b],{...link,type:'related-to'}).value.blocks,[]);
+});

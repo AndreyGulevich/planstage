@@ -1,3 +1,4 @@
+import { dependencyDeliveries } from './delivery.mjs'
 import { done, own, outcome } from './common.mjs'
 
 function checkSize({ facts, policy }, item, out) {
@@ -136,6 +137,8 @@ import { waitKey, waitUnits } from './links.mjs'
 // конкретного ребра с поколениями, предметами и всеми целями поставки.
 export function workAdmission(plan, item) {
   const {facts = {},progress = {},effective,stamp,waits} = plan
+  const review = own(plan.beginReviews,item.id)
+  if (review && review.status!=='READY') return review
   const lineage = [], warnings = []
   for (let row=item; row; row=plan.units.find(parent=>parent.id===row.parent)) {
     lineage.push(row.id)
@@ -161,12 +164,34 @@ export function workAdmission(plan, item) {
         return failure('DELIVERY_UNKNOWN','UNKNOWN',id)
     }
   }
+  const deliveries=[]
   for (const edge of waits?.edges ?? []) {
     if (waitKey(edge.from.key)!==waitKey(stamp)) continue
     if (edge.from.kind!=='plan' && !waitUnits(plan,edge.from).some(row=>lineage.includes(row.id))) continue
+    if (plan.cancelled?.includes(waitKey(edge.to.key))) return failure('DEPENDENCY_CANCELLED','BLOCKED',edge.to.id)
     if (edge.source==='local' && edge.condition==='done' && waitKey(edge.to.key)===waitKey(stamp)) continue
+    if (edge.condition==='delivered') {
+      deliveries.push(edge)
+      continue
+    }
     const met = facts.satisfies?.(structuredClone(edge),structuredClone(stamp))
     if (met !== true) return failure('DEPENDENCY_CONDITION',met===false?'BLOCKED':'UNKNOWN',edge.to.id)
   }
+  const proof=dependencyDeliveries(plan,deliveries)
+  if (proof.status!=='READY') return proof
   return {status:'READY',value:warnings}
+}
+
+// При завершении используем только фактические измерения. Оценка из
+// предложения плана для этой проверки не подходит.
+export function finishSizes(effective, lineage, sizes) {
+  const warnings = [], measurements = []
+  for (const {id,kind} of lineage) {
+    const {actual,allowed,added,deleted,from,files} = own(sizes,id) ?? {}
+    const result = measureSize(effective,kind,actual,allowed)
+    if (result.status !== 'READY') return result
+    for (const code of result.value.warnings) warnings.push({code,unit:id})
+    if (actual !== undefined || allowed !== undefined) measurements.push({unit:id,actual,allowed,added,deleted,from,files})
+  }
+  return {status:'READY',value:{warnings,measurements}}
 }

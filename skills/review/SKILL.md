@@ -5,6 +5,8 @@ description: Use when reviewing a PlanStage v2–v4 stage, checking a revised pr
 
 # Review immutable snapshots
 
+**Format boundary.** For OpenSpec changes, use the separate `planstage` skill and stop before the legacy instructions below. Read status, scope and comparison for the exact generation. Check the schema, source of rules, author independence, mandatory remarks and evidence. Keep the review read-only. Core does not import or execute previous plans, including v5. Preserve their files, history and Git index. The following instructions apply only to the earlier installation described above.
+
 Keep the review read-only. Run `planstage doctor --json` for local orientation. Resolve the plan ID, stage ST and full commit SHAs for the agreed base, previous review and current head. Keep unrelated worktree edits out of the comparison.
 
 ```sh

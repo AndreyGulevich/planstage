@@ -2,7 +2,7 @@
 
 [Русский](schemas.ru.md) · [Installation](../README.md#первый-план) · [Delivery options](plan-delivery.md)
 
-This reference covers plan formats v2–v4. In a new project, plain `init` and `create` use [Core v5](../README.md#первый-план). For v4, pass `--schema-version 4` to both commands.
+This reference covers plan formats v2–v4. In a new project, plain `init` and `create` use [Core 6](../README.md#первый-план). For v4, pass `--schema-version 4` to both commands.
 
 A schema defines section headings and which sections a plan must contain. Plans in v2 use the project schema. [Each managed v3 or v4 plan](#two-plans-in-one-project) can select its own schema. Create a local schema to customize sections. To change only how stages ship,
 for portable profiles configure `provider`, `workflow.delivery` and, if needed, `planDelivery` in the project configuration.

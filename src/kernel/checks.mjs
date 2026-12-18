@@ -226,7 +226,7 @@ export async function analyze(input) {
   return {...snapshot,complete:!unknown.length,inputDigest:digest(snapshot)};
 }
 
-/** @param {Pick<import("./types.js").CoreChange,"mode"|"focus"|"unit"|"selectionMode">} input */
+/** @param {Pick<import("./types.js").VerificationScope,"mode"|"focus"|"unit"|"selectionMode">} input */
 export function verificationScope({mode,focus,unit,selectionMode}) {
   const explain=mode==="plan";
   if(!explain && selectionMode!==undefined) throw Error("CHECK_POLICY");
@@ -239,7 +239,7 @@ export function verificationScope({mode,focus,unit,selectionMode}) {
 }
 
 /** @param {{plan?:object, checks?:object[], rules?:object[], policy?:string, analysis?:object} &
- * Pick<import("./types.js").CoreChange,"mode"|"focus"|"selectionMode">} input */
+ * Pick<import("./types.js").VerificationScope,"mode"|"focus"|"selectionMode">} input */
 export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit",focus,analysis,selectionMode}) {
   if(mode==="plan") {
     try {mode=verificationScope({mode,focus,selectionMode}).mode;}
@@ -258,7 +258,9 @@ export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit
   for(const [list,explicit] of [[checks,true],[rules,false]]) for(const row of list) {
     if(!checkTypes.includes(row?.type)||!text(row.id)||row.unit!=null&&plan&&!plan.units.some(u=>u.id===row.unit)||
       row.required!=null&&typeof row.required!=="boolean" || !validTtl(row.ttl) ||
-      ["files","resources","scenarios"].some(k=>row[k]!=null&&(!Array.isArray(row[k])||!row[k].every(text))))
+      ["files","resources"].some(k=>row[k]!=null&&(!Array.isArray(row[k])||!row[k].every(text))) ||
+      row.scenarios!=null&&(!Array.isArray(row.scenarios)||!row.scenarios.every(ref=>
+        text(ref)||plan?.version===6&&text(ref?.delta)&&text(ref.scenario))))
       return failure("INVALID_CHECK");
     const required=policy==="strict" || row.required===true || (explicit && row.required!==false) ||
       mandatory.has(row.id) || (policy==="adaptive" && affected.has(row.id));
@@ -291,7 +293,7 @@ export function planChecks({plan,checks=[],rules=[],mode="full",policy="explicit
   return {...result,mode,focus,selected,excluded,analysis};
 }
 
-function verified(check,report) {
+export function verified(check,report) {
   if(!report || report.passed!==true || report.revoked || report.complete===false ||
     typeof report.observed!=="string" || !report.observed.trim()) return false;
   if(tests.has(check.type) && !(Number.isSafeInteger(report.selected) && report.selected>0 &&
@@ -357,6 +359,23 @@ function reusable(record,key,runner,check) {
     record.integrity===digest([key,record.report,record.at]);
 }
 
+// Один порядок использования ресурсов для старого клиента и наблюдений OpenSpec.
+export async function scheduleChecks(selected,runners,run) {
+  const pending=[...selected],results=[];
+  while(pending.length) {
+    const active=new Set(),batch=[];
+    for(const check of [...pending]) {
+      const resources=[...(check.resources??[]),...(own(runners,check.id)?.resources??[])];
+      if(resources.some(name=>active.has(name))) continue;
+      for(const name of resources) active.add(name);
+      batch.push(check);
+      pending.splice(pending.indexOf(check),1);
+    }
+    results.push(...await Promise.all(batch.map(run)));
+  }
+  return results;
+}
+
 // Обработчики передаются доверенной стороной по ID. Из документа не исполняется строка команды.
 export async function runChecks(input) {
   const plan=planChecks(input);
@@ -382,18 +401,7 @@ export async function runChecks(input) {
       return {...row,key,at,report,status:valid?"READY":"BLOCKED",integrity:digest([key,report,at])};
     } catch {return {...row,status:"UNKNOWN",code:"CHECK_UNAVAILABLE"};}
   };
-  const pending=[...plan.selected],results=[];
-  while(pending.length) {
-    const active=new Set(),batch=[];
-    for(const check of [...pending]) {
-      const resources=[...(check.resources??[]),...(input.runners?.[check.id]?.resources??[])];
-      if(resources.some(name=>active.has(name))) continue;
-      for(const name of resources) active.add(name);
-      batch.push(check);
-      pending.splice(pending.indexOf(check),1);
-    }
-    results.push(...await Promise.all(batch.map(run)));
-  }
+  const results=await scheduleChecks(plan.selected,input.runners,run);
   // Поздний обработчик может изменить вход уже проверенного задания.
   // В таком случае даже предыдущий успешный отчёт нельзя сохранить для повтора.
   for(const [index,{id,type,required}] of results.entries()) {

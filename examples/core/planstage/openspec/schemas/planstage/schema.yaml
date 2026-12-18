@@ -1,0 +1,32 @@
+name: planstage
+version: 1
+description: Подготовка изменения каталога
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Подготовьте proposal.md
+    template: proposal.md
+    requires: []
+  - id: specs
+    generates: specs/**/spec.md
+    description: Подготовьте specs/**/spec.md
+    template: specs.md
+    requires: [proposal]
+  - id: design
+    generates: design.md
+    description: Подготовьте design.md
+    template: design.md
+    requires: [proposal]
+  - id: stages
+    generates: stages.yaml
+    description: Подготовьте stages.yaml
+    template: stages.yaml
+    requires: [specs, design]
+  - id: tasks
+    generates: stages/*/tasks.md
+    description: Подготовьте stages/*/tasks.md
+    template: tasks.md
+    requires: [stages]
+apply:
+  requires: [proposal, specs, design, stages, tasks]
+  tracks: stages/*/tasks.md

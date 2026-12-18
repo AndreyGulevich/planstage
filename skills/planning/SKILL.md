@@ -5,6 +5,8 @@ description: Use only for a bound PlanStage v4 planning request in its dedicated
 
 # Prepare one PlanStage v4 plan
 
+**Format boundary.** For OpenSpec changes, use the separate `planstage` skill and stop before the legacy instructions below. Use the session client and a bound planning chat. Check Desktop capabilities, independent review, required remarks, design, exact text and permissions before confirming the draft. Recover a lost reply using the original Desktop operation ID. Core does not import or execute previous plans, including v5. Preserve their files, history and Git index. The following instructions apply only to the earlier installation described above.
+
 Use `planstage-plan` for ordinary search and standalone creation. In this chat reuse only its search, analysis and composition guidance. Follow repository rules first. Never run `init`, `init --independent`, standalone `create`, `builder create` or retries via `--operation-id`. Do not edit documents or indexes directly, create duplicate Superpowers files, commit automatically or publish the basis.
 
 ## Inspect the project

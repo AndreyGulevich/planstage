@@ -67,9 +67,11 @@ function overlaps(left,right) {
 // плана остаётся защищённой даже при разных путях его задач.
 export function pendingConflict(state,key,paths) {
   for(const journal of [state.plan,state.lease]) for(const entry of Object.values(journal)) {
-    if(entry.phase==="done") continue;
+    if(entry.phase==="done" || entry.phase==="checking") continue;
     if(entry.stamp.id===key.id || !paths?.length || !entry.paths?.length ||
       paths.some(a=>entry.paths.some(b=>overlaps(a,b)))) return true;
   }
   return false;
 }
+
+export const workKey=({project,store,id,generation},unit)=>digest([project,store,id,generation,unit]);

@@ -1,7 +1,7 @@
-import {lookupOperation,reserveOperation,confirmation as confirmView} from "./operations.mjs";
+import {operationKey,lookupOperation,reserveOperation,confirmation as confirmView} from "./operations.mjs";
 import {ownerChallenge} from "./decision/authority.mjs";
 import {uniqueSpecName} from "./planning/specifications.mjs";
-import {migrationRecord} from "./legacy/guard.mjs";
+import {migrationRecord} from "./migration-guard.mjs";
 import {mkdirSync,writeFileSync,unlinkSync,realpathSync,linkSync,readdirSync,renameSync} from "node:fs";
 import {hostname} from "node:os";
 import {dirname,relative} from "node:path";
@@ -9,13 +9,21 @@ import {randomUUID} from "node:crypto";
 import {safe,stat,pathParts} from "../config/roots.mjs";
 import {read,replace} from "../storage/transactions.mjs";
 import {gitIdentity,marker,claim,durable,syncDirectory} from "../storage/git-files.mjs";
-import {sha256,digest,failure} from "./hash.mjs";
+import {sha256,digest,failure,operationFingerprint} from "./hash.mjs";
+
+// Клиент Desktop использует проверенные операции этого журнала, но
+// никогда не читает записи прежних версий. Область привязана к вызову
+// (включая его асинхронные проверки), а не к глобальному флагу процесса.
+import {AsyncLocalStorage} from "node:async_hooks";
+const desktopRoot=new AsyncLocalStorage();
+export const withDesktopJournal=(root,run)=>desktopRoot.run(root,run);
 
 export function localArea(root) {
   const local=realpathSync(root);
-  if(!marker(local)) return safe(local,".planstage/local-v5");
+  const desktop=desktopRoot.getStore()===root;
+  if(!marker(local)) return safe(local,desktop?".planstage/local-desktop":".planstage/local-v5");
   const {top,common}=gitIdentity(local);
-  return safe(common,"planstage-v5/"+digest(relative(top,local)));
+  return safe(common,(desktop?"planstage-desktop/":"planstage-v5/")+digest(relative(top,local)));
 }
 
 function binding(root) {
@@ -591,4 +599,24 @@ export function localRevisionSource(root) {
     compareAndSwap(expected,next) {return compareAndSwapTimed(expected,()=>next);},
     compareAndSwapTimed
   };
+}
+
+// Внутреннее чтение под проверенной привязкой источника. Преемник
+// передаёт только основание. Эффект, автор и события берутся из журнала.
+export function journalOperation(state,input,check) {
+  const {expected,operationId}=input;
+  const row=state.plan[operationKey(expected,operationId,"plan")];
+  check(row,"OPERATION_NOT_FOUND","UNKNOWN");
+  const {request,events,phase,result}=row;
+  check(request.digest===input.digest && digest(request.confirmedExpected??request.expected)===digest(expected),"OPERATION_CONFLICT");
+  check(["pending","external","checking","done"].includes(phase) && events?.length &&
+    operationFingerprint("plan",request,events)===row.fingerprint,"JOURNAL_CORRUPT","UNKNOWN");
+  if(phase==="done") {
+    check(result?.operationId===operationId && result.digest===request.digest &&
+      (request.verification?["BLOCKED","READY","UNKNOWN"]:["BLOCKED","READY"]).includes(result.status) &&
+      digest(result.stamp)===digest(row.stamp),"JOURNAL_CORRUPT","UNKNOWN");
+  } else if(phase==="checking") check(events[0].type==="verify" && request.verification?.caller &&
+    !request.verification.result && !result,"JOURNAL_CORRUPT","UNKNOWN");
+  else check(request.effect?.external===(phase==="external"),"JOURNAL_CORRUPT","UNKNOWN");
+  return row;
 }

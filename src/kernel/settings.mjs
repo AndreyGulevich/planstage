@@ -3,6 +3,7 @@ import {validId} from "./document.mjs";
 import {cycles} from "./planning/common.mjs";
 import {checkTypes,planChecks} from "./checks.mjs";
 import {digest} from "./hash.mjs";
+import {reviewTypes,supportsReview} from "./decision/review-action.mjs";
 
 function need(ok,path,code="INVALID_SETTINGS") {
   if(!ok) throw Object.assign(Error(path),{code});
@@ -41,8 +42,8 @@ const subject=fields({kind:validId,id:validId},["kind","id"]);
 const source=one("user","agent","gitlab","github","external");
 const vote={source,sources:list(source,1),independent:flag,quorum:positive};
 const hasSources=v=>Boolean(v.source)!==Boolean(v.sources);
-const reviewRule=fields({...vote,required:flag,type:validId,subject,
-  actions:list(one("create","activate","revise","begin","finish","deliver","accept","complete"),1)});
+const reviewRule=(v,p)=>fields({...vote,required:flag,type:one(...reviewTypes),subject,
+  actions:list(action=>supportsReview(v.type,action),1)})(v,p);
 const rule=(v,p)=>reviewRule(v,p)&&(v.required===false||hasSources(v));
 const group=(v,p)=>fields({minimum:positive,rules:list(rule,1)},["rules"])(v,p)&&(v.minimum??1)<=v.rules.length;
 const review={plan:(v,p)=>reviewRule(v,p)&&(!v.required||hasSources(v)),rules:list(rule),groups:list(group)};
@@ -231,7 +232,7 @@ function obligationsFor(graph,layers,declared){
 const definitions=new WeakMap();
 export function registerDeclarations(project,declared){
   need(checks(declared,"declarations.checks"),"declarations.checks");
-  definitions.set(project,{digest:digest(project.declarations),declared});
+  definitions.set(project,{digest:digest(project.declarations??{}),declared});
 }
 
 /**

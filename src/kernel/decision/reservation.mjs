@@ -125,6 +125,7 @@ export function leaseScope(graph,unit,exclusivity,check,verifyPath) {
   }
   const rows=graph.units.filter(row=>row.id===target||ancestors(row.id).includes(target));
   const members=rows.map(row=>row.id).sort();
+  const pathsComplete=rows.every(row=>!executable.has(row.id)||row.paths?.length);
   const paths=new Set();
   for(const row of rows) {
     if(exclusivity==="files" && executable.has(row.id)) check(row.paths?.length,"PATHS_UNKNOWN","UNKNOWN");
@@ -144,7 +145,8 @@ export function leaseScope(graph,unit,exclusivity,check,verifyPath) {
   if(exclusivity==="files") check(paths.size,"PATHS_UNKNOWN","UNKNOWN");
   const tree=rows.map(({id,parent,kind,paths=[]})=>({id,parent,kind,paths:[...paths].sort()}))
     .sort((a,b)=>a.id<b.id?-1:1);
-  return {unit:target,ancestors:ancestors(target),members,paths:[...paths].sort(),tree:digest(tree)};
+  return {unit:target,ancestors:ancestors(target),members,paths:[...paths].sort(),
+    pathsComplete:pathsComplete && paths.size>0,tree:digest(tree)};
 }
 
 export function leaseConflict(entries,expected,scope,coordination,caseSensitive,check) {

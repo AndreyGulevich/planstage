@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createPlanStageCore, coreDecision as api } from '../../dist/index.js'
+// Внутренние расчёты по прежним снимкам не являются операциями публичного Core.
+import * as api from '../../dist/kernel/decision/index.mjs'
+import { catalog, ready, call, snapshot } from '../helpers/core-public.mjs'
 
 const now = '2026-03-10T12:00:00Z'
 const until = '2026-03-11T00:00:00Z'
@@ -108,7 +110,7 @@ test('Последовательный порядок, оценка и лими�
   assert.equal(warning.warnings.length, 1)
 })
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -400,9 +402,8 @@ for (const [stageTarget, target] of [['topic', 'refs/heads/topic'], ['refs/heads
   })
 }
 
-test('C13. Политика переноса не позволяет снять обязательный CI или поменять способ слияния', async () => {
-  const { effectivePolicy } = await import('../../dist/kernel/legacy/parity.mjs')
-  const { policy, records, evaluate } = epicStage('mr', { workflow: { requireSuccessfulCI: true },
+test('C13. Обязательный CI должен относиться к версии продвижения', () => {
+  const { records, evaluate } = epicStage('mr', { workflow: { requireSuccessfulCI: true },
     provider: 'gitlab', enterpriseGitlab: true, server: 'demo' })
   const promoted = records.map(r => ({ ...r, server: 'demo', authorVerified: true, epic: 'topic',
     epicIntegrated: true, epicMerge: 'mr', finalTarget: 'main' }))
@@ -411,19 +412,18 @@ test('C13. Политика переноса не позволяет снять 
   expect(run({ passed: false }), 'BLOCKED', 'JOB_REQUIRED')
   expect(run({ revision: 'other' }), 'BLOCKED', 'JOB_REQUIRED')
   expect(run({}), 'READY')
-  for (const delivery of [{ integrationRequired: false }, { workflow: { requireSuccessfulCI: false } }]) {
-    assert.throws(() => effectivePolicy({ delivery }, { legacy: {}, delivery: policy.delivery }), /LEGACY_DELIVERY_CHANGED/)
-  }
 })
 
-test('C13. Неопределённые значения не стирают маршрут и CI после переноса', async () => {
-  const { effectivePolicy } = await import('../../dist/kernel/legacy/parity.mjs')
-  const { policy } = epicStage('mr', { workflow: { requireSuccessfulCI: true } })
-  const migrated = { legacy: {}, delivery: policy.delivery }
+test('C13. Переопределение маршрута поставки прежним клиентом отвергается до записи', async t => {
+  const { request, open, root } = await catalog(t)
+  const before = snapshot(root)
   for (const key of ['stageTarget', 'epic', 'epicMerge', 'integrationRequired', 'workflow']) {
-    assert.deepEqual(effectivePolicy({ delivery: { [key]: undefined } }, migrated).delivery[key], policy.delivery[key])
-    assert.throws(() => effectivePolicy({ delivery: { [key]: null } }, migrated), /LEGACY_DELIVERY_CHANGED/)
+    for (const value of [undefined, null, false]) {
+      const core = open({ policy: { delivery: { [key]: value } } })
+      expect(await core.preview(request), 'BLOCKED', 'INVALID_POLICY')
+    }
   }
+  assert.deepEqual(snapshot(root), before)
 })
 
 test('Общий результат, группа и отдельные поставки требуют точного покрытия без выбора случайного кандидата', () => {
@@ -489,22 +489,20 @@ test('Доверенные клиенты выбираются по полити
   expect(api.decide({ ...request, facts: unavailable.facts }), 'UNKNOWN')
 })
 
-test('Передача требует действующего владельца и одобрения преемника, старое поколение делегации теряет силу', () => {
-  const request = { ...owned(), unit: undefined, successor: { id: 'bob', source: 'local' }, reason: 'смена команды' }
-  const transfer = signed(request.policy, { from: 'alice', to: 'bob', ownershipGeneration: 1 })
-  const input = { ...request, facts: { ...request.facts, transfer } }
-  const granted = api.transferOwnership(input)
-  expect(granted, 'READY')
-  assert.equal(granted.owner.ownershipGeneration, 2)
-  assert.equal(granted.owner.id, 'bob')
-  expect(api.transferOwnership({ ...input, actor: { id: 'bob' } }), 'BLOCKED')
-  expect(api.transferOwnership({ ...input, successor: { id: 'eve' } }), 'BLOCKED')
-  expect(api.transferOwnership(request), 'UNKNOWN')
-  const delegate = { ...owned(), actor: { id: 'eve' }, policy: { coordination: { ...coordination, delegation: 'explicit' } },
-    facts: { owner: granted.owner, delegations: [{ from: 'bob', to: 'eve', unit: 'A', generation: 1, actions: ['implement'], expiresAt: until }] } }
-  expect(api.decide(delegate), 'BLOCKED')
-  delegate.facts.delegations[0].ownershipGeneration = 2
-  expect(api.decide(delegate), 'READY')
+test('R36. Старое подтверждение преемника и делегация не дают доступа к новой выдаче', async t => {
+  const { open, api: core, request, id, unit, root } = await catalog(t, { coordination: { registry: 'local', exclusivity: 'task' } })
+  const draft = await call(core, request)
+  const { stamp: expected } = await call(core, { action: 'activate', id, expected: draft.stamp })
+  await call(core, { action: 'claim', unit, id, expected })
+  // Чтение реестра обновляет его монотонные часы.
+  const recorded = () => snapshot(root).filter(([file]) => !/^\.git\/planstage-core-[a-f0-9]+\/clock$/.test(file))
+  const before = recorded()
+  const transfer = signed(owned().policy, { from: 'alice', to: 'bob', ownershipGeneration: 1 })
+  const bob = open({ actor: { id: 'bob', session: 'b', workspace: 'other' },
+    observe: () => ({ transfer, owner: { id: 'bob' }, delegations: [{ from: 'alice', to: 'bob', unit }] }) })
+  expect(await bob.preview({ id, action: 'transfer', transfer }), 'BLOCKED', 'INVALID_REQUEST')
+  for (const action of ['begin', 'release', 'renew']) expect(await bob.preview({ id, unit, action, expected }), 'BLOCKED')
+  assert.deepEqual(recorded(), before)
 })
 
 test('Один непроверенный источник оставляет UNKNOWN. Нельзя закрыть план одной задачей или назначить в verifying', () => {
@@ -924,18 +922,30 @@ const stage = (id, ...dependsOn) => task(id, { kind: 'stage', dependsOn })
 const merged = id => ({ id, condition: 'merged' })
 const optionalDelivery = task('b', { parent: 'B', required: false, dependsOn: [merged('D')] })
 
-async function waitProject(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'planstage-cycle-'))
-  t.after(() => rm(root, { force: true, recursive: true }))
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
-  execFileSync('git', ['init', '-q', root], { env })
-  return root
-}
-
-async function applySetup(core, input) {
-  const view = await core.preview(input)
-  expect(view, 'READY')
-  expect(await core.apply({ ...input, digest: view.digest, operationId: view.operationId }), 'READY')
+// В v6 порядок задаётся зависимостями. Граф можно исправить в черновике,
+// но активировать цикл или внести его в действующую редакцию нельзя.
+for (const action of ['activate', 'revise']) {
+  for (const mode of ['done', 'delivered']) test('D03 D05. Цикл ' + mode + ' запрещает ' + action, async t => {
+    const { api: core, root, request, id, path: dir, put } = await catalog(t)
+    const ids = ['A', 'B', 'C', 'D']
+    put(dir + 'tasks.md', '## 1. Каталог\n' + ids.map((id, i) => '- [ ] 1.' + (i + 1) + ' ' + id + ' Работа\n').join(''))
+    const units = ids.map(id => ({ id, kind: 'stage', criterion: id + ' ready' }))
+    const graph = { units, settings: { delivery: grouped([['A', 'B'], ['C', 'D']]) } }
+    const draft = await call(core, { ...request, graph: { ...request.graph, ...graph } })
+    const { stamp: expected } = action === 'activate' ? draft :
+      await call(core, { id, action: 'activate', expected: draft.stamp })
+    const input = { id, action, expected, graph }
+    const before = snapshot(root)
+    const depends = id => [{ id, condition: mode }]
+    units[0].dependsOn = depends('C')
+    const view = ready(await core.preview(input))
+    units[mode === 'done' ? 2 : 3].dependsOn = depends(mode === 'done' ? 'A' : 'B')
+    for (const reply of [await core.preview(input), await core.apply({ ...input, operationId: view.operationId, digest: view.digest })]) {
+      expect(reply, 'BLOCKED', mode === 'done' ? 'DEPENDENCY_CYCLE' : 'WAIT_CYCLE')
+      assert.match(reply.reasons[0].message, mode === 'done' ? /units.dependsOn/ : /A.*C|C.*A/)
+    }
+    assert.deepEqual(snapshot(root), before)
+  })
 }
 
 function assessed(units, policy, action = 'complete') {
@@ -971,32 +981,6 @@ for (const { name, units, policy, control, code } of [
     control: { execution: { order: 'parallel' }, delivery: grouped([['A', 'C'], ['B']]) }, code: 'DELIVERY_CYCLE'
   }
 ]) {
-  for (const action of ['create', 'activate', 'revise']) test(name + ' блокирует ' + action + ' до записи', async t => {
-    const root = await waitProject(t)
-    const core = createPlanStageCore({ root, policy })
-    const create = { id: 'cycle', action: 'create', title: 'Порядок', units }
-    let input = create
-    if (action !== 'create') {
-      const setup = action === 'activate' ? { ...create, action: 'propose' } :
-        { ...create, units: units.map(u => ({ ...u, dependsOn: [] })) }
-      await applySetup(core, setup)
-      input = { id: create.id, action, ...(action === 'revise' && { reason: 'Зависимости', change: { units } }) }
-    }
-    const file = path.join(root, 'docs/plans/cycle.md')
-    const before = action === 'create' ? null : await readFile(file)
-    const view = await core.preview(input)
-    expect(view, 'BLOCKED', code)
-    const reason = view.reasons.find(r => r.code === code)
-    assert.match(reason.message, /A.*B|B.*A/)
-    if (action === 'create') {
-      const valid = await createPlanStageCore({ root, policy: control }).preview(input)
-      expect(valid, 'READY')
-      expect(await core.apply({ ...input, operationId: valid.operationId, digest: valid.digest }), 'BLOCKED', code)
-    }
-    if (before) assert.deepEqual(await readFile(file), before)
-    else await assert.rejects(readFile(file), { code: 'ENOENT' })
-  })
-
   test(name + ' блокирует приёмку и закрытие даже при положительных фактах', () => {
     for (const action of ['accept', 'complete']) {
       expect(assessed(units, control, action), 'READY')
@@ -1005,40 +989,27 @@ for (const { name, units, policy, control, code } of [
   })
 }
 
-test('D03+D05. Явное слияние задачи без обязательной поставки плана требует её завершения', async t => {
-  const root = await waitProject(t)
+test('D03+D05. Явное слияние задачи без обязательной поставки плана требует её завершения', () => {
   const delivery = { strategy: 'stage', provider: 'git', target: 'main' }
   const units = [stage('A', merged('b')), task('b', { required: false })]
-  const input = { action: 'create', id: 'outside', title: 'Порядок', units }
   const policy = { execution: sequential, delivery }
-  expect(await createPlanStageCore({ root, policy }).preview(input), 'BLOCKED', 'DELIVERY_CYCLE')
-  expect(await createPlanStageCore({ root, policy: { delivery } }).preview(input), 'READY')
-  expect(await createPlanStageCore({ root, policy: { execution: sequential } }).preview(input), 'READY')
+  expect(assessed(units, { delivery }), 'UNKNOWN', 'DELIVERY_REQUIRED')
+  expect(assessed(units, { execution: sequential }), 'READY')
   for (const action of ['accept', 'complete'])
     expect(assessed(units, policy, action), 'BLOCKED', 'DELIVERY_CYCLE')
 })
 
-test('D03. Ожидание этапа целиком не требует поставки необязательной задачи', async t => {
+test('D03. Ожидание этапа целиком не требует поставки необязательной задачи', () => {
   const policy = { delivery: grouped([['A', 'D'], ['B']]) }
   const units = [stage('A', merged('B')), stage('D'), stage('B'), optionalDelivery]
-  const core = createPlanStageCore({ root: await waitProject(t), policy })
-  await applySetup(core, { action: 'create', id: 'whole', title: 'Этап', units })
   expect(assessed(units, policy), 'READY')
 })
 
 for (const order of ['sequential', 'parallel']) {
-  test('D05. Необязательная задача не может подтвердить done в режиме ' + order, async t => {
+  test('D05. Необязательная задача не может подтвердить done в режиме ' + order, () => {
     const policy = { execution: { order } }
-    const core = createPlanStageCore({ root: await waitProject(t), policy })
     const units = [task('A', { required: false }), task('B', { dependsOn: ['A'] })]
-    const input = { action: 'create', id: 'empty', title: 'Порядок', units }
-    expect(await core.preview(input), 'BLOCKED', 'DEPENDENCY_INVALID')
-    await applySetup(core, { ...input, action: 'propose' })
-    expect(await core.preview({ action: 'activate', id: input.id }), 'BLOCKED', 'DEPENDENCY_INVALID')
     const external = [units[0], task('B', { dependsOn: [merged('A')] })]
-    await applySetup(core, { ...input, id: 'external', units: external })
-    expect(await core.preview({ action: 'revise', id: 'external', reason: 'Порядок', change: { units } }),
-      'BLOCKED', 'DEPENDENCY_INVALID')
     for (const action of ['accept', 'complete']) {
       expect(assessed(units, policy, action), 'BLOCKED', 'DEPENDENCY_INVALID')
       expect(assessed(external, policy, action), 'READY')
@@ -1048,19 +1019,10 @@ for (const order of ['sequential', 'parallel']) {
   })
 }
 
-test('D05. Последовательный шаг не может ждать пустую обязательную группу после снятия задачи', async t => {
+test('D05. Последовательный шаг не может ждать пустую обязательную группу после снятия задачи', () => {
   const policy = { execution: sequential }
-  const core = createPlanStageCore({ root: await waitProject(t), policy })
   const units = [task('G', { kind: 'group' }), task('B')]
-  const input = { action: 'create', id: 'empty', title: 'Группа', units }
-  expect(await core.preview(input), 'BLOCKED', 'GROUP_EMPTY')
-  expect(await core.preview({ ...input, units: [{ ...units[0], required: false }, units[1]] }), 'READY')
   const child = task('X', { parent: 'G' })
-  await applySetup(core, { ...input, units: [...units, child] })
-  expect(await core.preview({ action: 'retire', id: input.id, unit: 'X', reason: 'Снятие' }), 'BLOCKED', 'GROUP_EMPTY')
-  const optional = [...units, { ...child, required: false }]
-  expect(await core.preview({ action: 'revise', id: input.id, reason: 'Состав', change: { units: optional } }),
-    'BLOCKED', 'GROUP_EMPTY')
   for (const action of ['accept', 'complete']) {
     expect(assessed([...units, { ...child, retired: true }], policy, action), 'BLOCKED', 'GROUP_EMPTY')
     expect(assessed([...units, child], policy, action), 'READY')

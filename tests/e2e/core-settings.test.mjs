@@ -96,11 +96,21 @@ test("N21 N23 N24 route reset only in requests, direct and intermediate routes",
     blocked(resolve({delivery},{delivery:{epic:null,[key]:epic[key]}}));
   blocked(resolve({delivery},{delivery:{targets:[{id:"refs/heads/main",required:true}]}}));
   blocked(resolve({delivery},{delivery:{integrationRequired:false}}));
+  blocked(resolve({delivery},{delivery:{epicMerge:"none",integrationRequired:true}}));
   const {epicMerge,...missing}=delivery;
   blocked(resolve({delivery:{...missing,integrationRequired:false}},{}));
 });
 
 test("N02 N17 N26 closed project and graph fields, dependencies and duplicate IDs",()=>{
+  const delta={id:"D",area:"catalog",operation:"ADDED",rule:"R",name:"Query",sync:"done"};
+  for(const [result,path] of [
+    [resolveSettings({...project,constraints:{allowedSchemas:[]}}),"project.constraints.allowedSchemas"],
+    [resolveSettings({...project,sync:"done"}),"project.sync"],
+    [resolve({},{sync:"done"}),"request.settings.sync"],
+    [resolveSettings(project,undefined,{requirements:[delta]}),"request.requirements[0].sync"]]) {
+    blocked(result,"INVALID_SETTINGS");
+    assert.equal(result.reasons[0].message,path);
+  }
   for(const extra of [{permissions:{}},{workflow:"x"},{sync:"done"},{allowedSchemas:[]},{constraints:{allowedSchemas:[]}},
     {defaults:{preset:"x"}},{defaults:{schema:"x"}},{defaults:{execution:{dependency:"merged"}}},
     {coordination:{mode:"off"}},{coordination:{registry:"local",limit:0}},{constraints:{execution:{size:{task:{mode:"off"}}}}}])
@@ -230,4 +240,33 @@ test("N06 N10 общий отпечаток включает обязатель�
     {extensions:{required:["review"]}},{trustedPolicy:"v1"}]) assert.notEqual(policyProof(options,{...project,...patch}),proof);
   for(const opt of [{openSpec:{store:{id:"team"}}},{projectBinding:{project:"shop",files:{}}},
     {policy:{constraints:{allowedTypes:["research"]}}}]) assert.notEqual(policyProof({...options,...opt},project),proof);
+});
+
+test("R06 R08 R10 новый YAML исключает permissions, настройки плана и прежние режимы резервов",t=>{
+  const {root,put,id,changeDir}=temporaryProject(t);
+  const path=join(root,".planstage/core.yaml");
+  mkdirSync(join(root,".planstage"));
+  const expected={project:"shop",root,store:root,id,fingerprint:"a".repeat(64)};
+  const read=(extra,registry="local")=>{
+    const text="version: 4\nproject: shop\ncoordination:\n  registry: "+registry+"\n"+extra;
+    writeFileSync(path,text);
+    return readProjectConfig(root,{...expected,projectHash:sha256(text)});
+  };
+  for(const registry of ["none","external","other"]) blocked(read("",registry));
+  for(const registry of ["local","shared"])
+    for(const mode of ["task","stage","files"]) ready(read("  exclusivity: "+mode+"\n",registry));
+  for(const field of ["permissions: {}","  mode: single-owner","  identity: local","  delegation: {}",
+    "  exclusivity: none","  exclusivity: advisory","  exclusivity: other"]) blocked(read(field+"\n"));
+  ready(read(""));
+  expected.projectHash=sha256(readFileSync(path));
+  const unit={id:"T",kind:"task",criterion:"test"};
+  const graph=ready(resolveSettings(project,undefined,{units:[unit]})).graph;
+  const load=changes=>{
+    const text=JSON.stringify({...graph,...changes});
+    put("stages.yaml",text);
+    return readStageGraph({...expected,changeDir},{...expected,graphHash:sha256(text)});
+  };
+  ready(load({}));
+  for(const patch of [{permissions:{}},{units:[{...unit,permissions:{}}]},{coordination:null},
+    {settings:{...graph.settings,coordination:{registry:"none"}}}]) blocked(load(patch));
 });

@@ -1,10 +1,29 @@
 import { branch as validBranch } from "../core/strategy.js";
 import { configPath } from "../storage/profiles.mjs";
+import { read } from "../storage/transactions.mjs";
+import { configPath as coreConfig } from "../kernel/project.mjs";
 import { selectAgents } from "../agents/adapters.js";
 import { stringify } from "yaml";
 import { resolveProject } from "../config/resolve.js";
 import { renderTemplate } from "../schemas/document.js";
 import { rules, type Data, type Language } from "../schemas/registry.js";
+
+// Разделяем установщики до проверки формата. Ошибка чтения одного
+// файла не служит поводом создать конфигурацию другого формата.
+export function usesCoreSetup(root: string, format?: string, legacyOperation = false) {
+  if (format !== undefined && !["4", "6"].includes(format)) throw Error("Укажите --schema-version 4 или 6");
+  if (format === "6") {
+    if (legacyOperation) throw Error("Для прежнего реестра укажите init --schema-version 4");
+    return true;
+  }
+  const core = read(root, coreConfig) !== null;
+  const previous = read(root, ".planstage/config.yaml") !== null || read(root, ".planflow/config.yaml") !== null;
+  if (legacyOperation || format === "4") {
+    if (core && !previous) throw Error("В этом проекте уже настроен Core");
+    return false;
+  }
+  return core || !previous;
+}
 
 export interface InitOptions {
   registry?: import("../core/registry.js").Registry;

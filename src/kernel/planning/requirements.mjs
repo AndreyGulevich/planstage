@@ -287,7 +287,10 @@ function checkAddress(area,areas) {
 }
 
 // Как поиск, так и чтение по полному адресу используют разбор из сравнения.
-export function findSpecRules(contents,{area,name}={}) {
+/** @param {Iterable<[string,string]>} contents
+ * @param {{area?:string,name?:string}} [query] */
+export function findSpecRules(contents,query={}) {
+  const {area,name}=query;
   const matches=[],areas=new Map();
   try {
     if(area!==undefined) checkAddress(area,areas);
@@ -431,7 +434,7 @@ function checkRemovals(plan,views,{moves=[],retirements=[]},retired,snapshot,con
       plan.checks?.some(c=>c.id===row.absenceCheck),'ABSENCE_CHECK',{id:view.id});
   }
   requireSpec(retired.length===retirements.length && (!retired.length || snapshot.meta.retire_capabilities===true) &&
-    retired.every(({path,sha256})=>retirements.some(r=>r.path===path && r.sha256===sha256 && r.consent===true &&
+    retired.every(({path,sha256})=>retirements.some(r=>r?.path===path && r.sha256===sha256 && r.consent===true && filled(r.saved) &&
       r.saved.startsWith(snapshot.root) && !r.saved.startsWith(snapshot.root+'specs/') &&
       contents.get(r.saved)?.includes(contents.get(path)))),'RETIRE_CONSENT',{retired});
 }

@@ -532,8 +532,14 @@ export function prepareMaterials(binding,plan) {
     const state=status.artifacts.find(a=>a.id===node.id)?.status;
     const skip=state==="skipped" && metadata.skip_specs===true && node.id==="specs";
     let present=node.paths.length>0 && node.paths.every(path=>materialContent(contents.get(path),node.template));
-    if(node.output.startsWith("specs/") && !skip)
-      for(const {area} of preparation.areas) if(!node.paths.includes("specs/"+area+"/spec.md")) present=false;
+    if(node.output.startsWith("specs/") && !skip) {
+      const expected=preparation.areas.map(({area})=>"specs/"+area+"/spec.md");
+      const missing=expected.filter(path=>!node.paths.includes(path));
+      if(missing.length) {
+        node.missingPaths=missing;
+        present=false;
+      }
+    }
     if(node.id===tasks) {
       present=present && tracking.status==="READY" && tracking.value.tasks.length>0;
       if(present && contents.has("stages.yaml")) present=bound.status==="READY";

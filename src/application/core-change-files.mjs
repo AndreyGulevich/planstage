@@ -1,9 +1,11 @@
 import {snapshotEntries} from "../kernel/revisions.mjs";
-import {mkdirSync,readFileSync,readdirSync,realpathSync} from "node:fs";
+import {closeSync,fstatSync,fsyncSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,
+  realpathSync,renameSync,unlinkSync,writeFileSync} from "node:fs";
+import {randomUUID} from "node:crypto";
 import {join,relative,sep} from "node:path";
 import {safe,stat} from "../config/roots.mjs";
 import {digest,sha256} from "../kernel/hash.mjs";
-import {policyProof,readProjectConfig} from "../kernel/project.mjs";
+import {policyProof,readBoundProject} from "../kernel/project.mjs";
 import {replace} from "../storage/transactions.mjs";
 
 export function requireChange(condition,code,message=code) {
@@ -25,6 +27,26 @@ export function changeFiles(dir) {
   return files;
 }
 
+export function materialBasis(files,tasks) {
+  const values={...files};
+  delete values["stages.yaml"];
+  const lists=new Map();
+  for(const task of tasks) {
+    const {sourcePath:path,line}=task;
+    if(!lists.has(path)) lists.set(path,files[path].toString("utf8").split("\n"));
+    lists.get(path)[line-1]="";
+  }
+  for(const [path,lines] of lists) values[path]=lines.join("\n");
+  return snapshotEntries({before:{},after:values}).after;
+}
+
+// Для уже утверждённого замысла используем те же адреса и контрольные
+// суммы, что и при согласовании. Файлы текущей копии могли измениться.
+export function reviewedChoice({choice,after}) {
+  const files=Object.fromEntries(Object.entries(after).map(([k,v])=>[k,Buffer.from(v,"base64")]));
+  return {...choice,materials:materialBasis(files,choice.tasks??[])};
+}
+
 export function archivePath(options,{id,store}) {
   const now=options.now?.()??new Date();
   const date=[now.getFullYear(),now.getMonth()+1,now.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
@@ -41,13 +63,15 @@ export function archivePath(options,{id,store}) {
 
 // Привязка пути к локальной копии проверяется отдельно. Относительное имя
 // схемы проекта сопоставимо между клонами того же доверенного хранилища.
-export function bindingProof(binding,schemaHash) {
+export function bindingProof(binding,schemaHash=binding.schemaHash) {
   const {store,storeId,id,schema,preset,source,fingerprint,taskFormat}=binding;
   const selected=binding.presetInputs?.find(item=>item.name===preset);
-  if(selected) return {version:"2.4.1",storeId,id,schema,preset,taskFormat,schemaHash,
+  const proof={version:"2.4.1",storeId,id,schema,preset,taskFormat,schemaHash,
+    schemaVersion:binding.schemaVersion,tracks:binding.apply?.tracks};
+  if(selected) return {...proof,
     source:{origin:selected.origin,definition:selected.schemaHash===null?"builtin":"collection"}};
   const local=source.startsWith(join(store,"openspec/schemas")+sep);
-  return {version:"2.4.1",storeId,id,schema,preset,taskFormat,schemaHash,
+  return {...proof,
     source:local?relative(store,source).split(sep).join("/"):source,
     fingerprint:local?undefined:fingerprint};
 }
@@ -89,7 +113,7 @@ export function fileDiff(before,after) {
 export function verifyCurrent(options,binding,snapshot,phase) {
   const {before,after,choice}=snapshot;
   const {store,changeDir,id}=binding;
-  const config=readProjectConfig(binding.root,options.projectBinding,binding);
+  const config=readBoundProject(options,binding);
   if(config.status!=="READY") throw Object.assign(Error(),{result:config});
   if(phase!=="after") requireChange(policyProof(options,config.value)===choice.policy,"POLICY_CHANGED");
   requireChange(bindingInputs(binding)===choice.controls,"OPENSPEC_CHANGED");
@@ -109,7 +133,7 @@ export function verifyCurrent(options,binding,snapshot,phase) {
   return current;
 }
 
-export function writeChange(options,binding,snapshot,lock) {
+export function writeChange(options,binding,snapshot,lock,publish) {
   const {before,after,choice}=snapshot;
   const {id,store,changeDir}=binding;
   const check=()=>{
@@ -130,7 +154,8 @@ export function writeChange(options,binding,snapshot,lock) {
     if(current[path]?.toString("base64")===after[path]) continue;
     check();
     requireChange(choice.writes.includes(path),"CHANGE_PATH",path);
-    replace(store,"openspec/changes/"+id+"/"+path,before[path]??null,after[path],check,undefined,undefined,true);
+    if(publish) publish(path,check);
+    else replace(store,"openspec/changes/"+id+"/"+path,before[path]??null,after[path],check,undefined,undefined,true);
   }
   check();
   verifyCurrent(options,binding,snapshot,"after");
@@ -142,8 +167,76 @@ export function changeIntent(proof,graph,files,tasks) {
   for(const {sourcePath,line} of tasks) {
     if(!rows.has(sourcePath)) rows.set(sourcePath,files[sourcePath].toString("utf8").split("\n"));
     const lines=rows.get(sourcePath);
-    lines[line-1]=lines[line-1].replace(/^(\s*[-+*]\s+\[)[xX]\]/,"$1 ]");
+    lines[line-1]=lines[line-1].replace(/^(\s*(?:[-+*]|\d{1,9}[.)])\s*\[)[xX]\]/,"$1 ]");
   }
   for(const [path,lines] of rows) materials[path]=Buffer.from(lines.join("\n"));
   return digest({proof,graph,materials:snapshotEntries({before:{},after:materials}).after});
+}
+
+// Время изменения метаданных исходного файла обнаруживает даже возврат
+// прежнего текста. Для подготовленного файла оно изменится при rename,
+// поэтому проверяем устойчивую идентичность и отдельно точные байты.
+function fileIdentity(row,prepared) {
+  requireChange(row.isFile() && row.ino && row.birthtimeNs>0n,"CHANGE_PATH");
+  const parts=[row.dev,row.ino,row.birthtimeNs];
+  if(!prepared) parts.push(row.ctimeNs);
+  return digest(parts.map(String));
+}
+
+export function fileIdentities(binding,paths,prepared=false) {
+  return Object.fromEntries(paths.map(path=>{
+    const row=lstatSync(safe(binding.changeDir,path),{bigint:true});
+    return [path,fileIdentity(row,prepared)];
+  }));
+}
+
+// Создаём файлы на том же томе вне change. Идентификаторы попадут
+// в журнал до первой замены. При продолжении сохраняем подтверждённые
+// идентификаторы уже заменённых файлов и готовим только остаток.
+export async function writeMarks(options,binding,saved,lock,request,fence,verify,replacements) {
+  const {store,changeDir}=binding;
+  const {before,after,choice}=saved;
+  const pending=new Map();
+  const directory=binding.store===binding.root?".planstage/local-core":".openspec-store";
+  function prepare(guard) {
+    lock.check();
+    guard();
+    mkdirSync(safe(store,directory),{recursive:true,mode:0o700});
+    for(const path of choice.writes) {
+      const file=safe(changeDir,path);
+      if(readFileSync(file,"base64")===after[path]) continue;
+      const name=directory+"/.finish-"+randomUUID();
+      const fd=openSync(safe(store,name),"wx",lstatSync(file).mode & 0o777);
+      try {
+        const identity=fileIdentity(fstatSync(fd,{bigint:true}),true);
+        pending.set(path,{identity,name});
+        replacements[path]=identity;
+        writeFileSync(fd,Buffer.from(after[path],"base64"));
+        fsyncSync(fd);
+      } finally {closeSync(fd);}
+    }
+    return replacements;
+  }
+  function publish(path,check) {
+    const {name,identity}=pending.get(path);
+    check();
+    const target=safe(changeDir,path),temp=safe(store,name);
+    requireChange(fileIdentity(lstatSync(temp,{bigint:true}),true)===identity &&
+      readFileSync(temp,"base64")===after[path] && readFileSync(target,"base64")===before[path] &&
+      fileIdentity(lstatSync(target,{bigint:true}),false)===request.effect.identities[path],"CHANGE_CHANGED");
+    renameSync(temp,target);
+    pending.delete(path);
+  }
+  try {
+    return await options.state.writeFinish(request,fence,verify,prepare,guard=>{
+      writeChange(options,binding,saved,{check(){lock.check();guard();}},publish);
+      return true;
+    });
+  } finally {
+    for(const {name,identity} of pending.values()) {
+      const file=safe(store,name);
+      const row=lstatSync(file,{bigint:true,throwIfNoEntry:false});
+      if(row && fileIdentity(row,true)===identity) unlinkSync(file);
+    }
+  }
 }

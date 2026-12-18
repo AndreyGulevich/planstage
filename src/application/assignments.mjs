@@ -16,6 +16,12 @@ export const stale=(state,a)=>state.bases[a.plan]?.version!==a.basis;
 export function owns(current,input) {
   return current && current.actor===input.actor && current.assignmentVersion===input.assignmentVersion;
 }
+/**
+ * @param env
+ * @param input
+ * @param snapshot
+ * @param {{replace?:boolean,guards?:(()=>void)[],proofs?:Map<string,unknown>,target?:string,coordinated?:boolean,checks?:unknown[],write?:boolean}} [options]
+ */
 export async function inspect(env,input,snapshot,{replace=false,guards,proofs,target,coordinated=false,checks,write=false}={}) {
   const {plan:id,actor}=input;
   const {state,scope,version}=snapshot;

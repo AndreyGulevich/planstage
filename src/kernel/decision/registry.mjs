@@ -104,7 +104,7 @@ export function createSharedRegistryClient({ address, auth, transport, scope }) 
 // revisions. Публикация вместе с журналами принадлежит источнику проекта.
 import {leaseConflict} from "./reservation.mjs";
 import {validateProjectConfig} from "../settings.mjs";
-import {operationKey,pendingConflict} from "../operations.mjs";
+import {operationKey,pendingConflict,workKey} from "../operations.mjs";
 
 const same=(a,b)=>digest(a)===digest(b);
 const natural=n=>Number.isSafeInteger(n)&&n>=0;
@@ -139,7 +139,34 @@ export function registryView(state,now,check) {
   check(natural(now),"CLOCK_UNKNOWN","UNKNOWN");
   check(now>=observed,"CLOCK_ROLLBACK","UNKNOWN");
   return {coordination,protection,version,now,entries:entries.filter(e=>now<e.expiresAt),attempts,
-    pending:pending??null,projectVersion:state.version};
+    verifications:state.registry.verifications??[],
+    pending:pending??null,projectVersion:state.version,deferred:state.registry.deferred??{}};
+}
+
+// Запрет автоматического повтора не зависит от срока и номера выдачи.
+// Если место можно освободить, публикуем обе записи одной заменой.
+export function deferWork(state,now,command,identity,context) {
+  const {check,current}=context;
+  const {expected,unit,projectVersion,basis,status,code,release,lease}=command;
+  const r=state.registry;
+  check(projectVersion===state.version && same(current(state,expected),expected),"STALE_PROJECT");
+  check(text(unit) && text(code) && ["BLOCKED","UNKNOWN"].includes(status) &&
+    /^[a-f0-9]{64}$/.test(basis),"INVALID_ATTEMPT");
+  if(r.coordination) {
+    const {entries}=registryView(state,now,check);
+    const held=currentLease(entries,expected,unit,lease,check);
+    check(!held.recoveryOf && same(binding(held),binding(identity)),"LEASE_REQUIRED");
+    if(release) {
+      check(release.action==="release" && same(release.expected,expected) && release.unit===unit &&
+        held.leaseId===release.leaseId && held.leaseGeneration===release.leaseGeneration,"INVALID_RELEASE");
+      leaseTransition(state,now,release,identity,context);
+    }
+  } else check(!lease && !release,"REGISTRY_DISABLED");
+  r.deferred??={};
+  const failed=command.failed??[];
+  check(Array.isArray(failed) && failed.every(hash=>/^[a-f0-9]{64}$/.test(hash)),"INVALID_ATTEMPT");
+  r.deferred[workKey(expected,unit)]={basis,status,code,failed};
+  return true;
 }
 
 function currentLease(entries,expected,unit,identity,check) {
@@ -153,6 +180,11 @@ function publish(r,entries,now) {
   r.observed=now;
   r.entries=entries;
   r.version++;
+}
+
+export function checkingLease({attempts,verifications},lease) {
+  return verifications?.some(row=>row.leases.includes(lease.leaseId)) || attempts.some(a=>a.lease?.leaseId===lease.leaseId && a.lease.leaseGeneration===lease.leaseGeneration &&
+    a.operations?.length);
 }
 
 export function leaseTransition(state,now,command,identity,context) {
@@ -188,6 +220,8 @@ export function leaseTransition(state,now,command,identity,context) {
   const {entries}=registryView(state,now,check);
   let lease;
   if(action==="claim") {
+    check(!Object.values(state.plan).some(row=>row.phase!=="done" && row.stamp.id===expected.id && row.stamp.generation===expected.generation &&
+      row.events?.[0]?.type==="complete"),"RECOVERY_REQUIRED","UNKNOWN");
     check(leaseGeneration===0 && command.leaseId===undefined,"INVALID_LEASE");
     const area=scope(state,plan,unit);
     const caseSensitive=c.exclusivity==="files"&&context.caseSensitive();
@@ -197,7 +231,8 @@ export function leaseTransition(state,now,command,identity,context) {
       leaseId:digest([id,++r.sequence]),leaseGeneration:r.sequence};
   } else {
     const held=currentLease(entries,expected,unit,{...owner,leaseGeneration,leaseId:command.leaseId},check);
-    if(action==="renew") check(same(held.scope,scope(state,plan,held.unit)),"SCOPE_CHANGED");
+    if(action==="release") check(!checkingLease(r,held),"WORK_IN_PROGRESS");
+    if(action==="renew") check(!held.cleanupOf && same(held.scope,scope(state,plan,held.unit)),"SCOPE_CHANGED");
     entries.splice(entries.indexOf(held),1);
     lease={...held};
   }
@@ -224,17 +259,20 @@ export function guardPlan(state,request,event,now,context,starting,prior,recover
   if(r.pending && !prior) check(r.coordination && type==="finish","REGISTRY_FROZEN");
   if(request.projectVersion!==undefined && !prior) check(request.projectVersion===state.version,"STALE_PROJECT");
   const execution=type==="begin"||type==="finish";
+  if(["complete","accept"].includes(type)) check(!context.cancelledDependencies(state,state.changes[expected.id]).length,
+    "DEPENDENCY_CANCELLED");
   if((type==="activate"||type==="revise") && event.snapshot)
     check(same(r.coordination,leasePolicy(context.settings(state,event.snapshot),check)),"POLICY_CHANGED");
   if(!r.coordination) {
     check(!lease&&!releaseLease,"REGISTRY_DISABLED");
     return;
   }
-  if(!execution&&!lease&&!["revise","accept","complete","cancel","supersede"].includes(type)) return;
+  if(!execution&&!lease&&!["revise","accept","complete","archive","cancel","supersede"].includes(type)) return;
   const {entries}=registryView(state,now,check);
   const held=entries.filter(e=>belongs(e,expected));
   if(execution||lease) {
     const entry=currentLease(held,expected,unit,recoveryLease??lease,check);
+    check(!entry.cleanupOf,"CLEANUP_PENDING");
     if(recoveryLease) {
       check(prior && !starting && entry.recoveryOf===request.operationId,"INVALID_RECOVERY");
     } else {
@@ -242,24 +280,38 @@ export function guardPlan(state,request,event,now,context,starting,prior,recover
       if(event.attempt) check(event.attempt.session===entry.session&&event.attempt.unit===unit,"INVALID_ATTEMPT");
     }
     check(same(entry.scope,scope(state,state.changes[expected.id],entry.unit)),"SCOPE_CHANGED");
-    // Прежний запрос не снимает новую выдачу. Преемник освободит её
-    // отдельно в своей сессии, в том числе при потере ответа commit.
+    if(type==="finish") {
+      const attempt=r.attempts.find(a=>belongs(a,expected) && a.unit===unit &&
+        a.expected.revision===expected.revision && a.expected.intent===expected.intent &&
+        a.actor===event.actor && a.session===lease.session && same(a.lease??null,lease) &&
+        event.resolvedAttempts?.includes(a.id));
+      check(attempt,"BEGIN_REQUIRED");
+    }
+    // Исходный запрос не снимает выдачу для сверки. Её освобождает
+    // только фиксация с отдельным доказательством преемника.
+    if(releaseLease && !recoveryLease) check(!checkingLease(r,entry),"WORK_IN_PROGRESS");
     if(releaseLease && !starting && !recoveryLease) {
-      check(type==="finish","INVALID_RELEASE");
-      publish(r,entries.filter(e=>e!==entry),now);
+      check(type==="finish" || type==="verify" && event.doneUnits?.includes(entry.scope.unit),"INVALID_RELEASE");
+      check(!r.attempts.some(row=>row.lease?.leaseId===entry.leaseId &&
+        (type!=="finish" || row.unit!==unit || !event.resolvedAttempts?.includes(row.id))),"ACTIVE_ATTEMPT");
+      if(request.separateRelease) {
+        check(type==="finish" && r.coordination.registry==="shared","INVALID_RELEASE");
+        entry.cleanupOf=request.operationId;
+        publish(r,entries,now);
+      } else publish(r,entries.filter(e=>e!==entry),now);
     }
   }
   if(type==="revise") {
     for(const entry of held)
       check(same(entry.scope,scope(state,null,entry.unit,event)),"SCOPE_CHANGED");
   }
-  if(["complete","cancel","supersede","accept"].includes(type)) check(!held.length,"ACTIVE_RESERVATION");
+  if(["complete","archive","cancel","supersede","accept"].includes(type)) check(!held.length,"ACTIVE_RESERVATION");
   r.observed=now;
 }
 
 // Для перехода с работы без защиты переносится и точка продолжения.
 // Не закрываем попытки по совпадению имени задачи или сеанса.
-export function recordAttempts(state,event,check) {
+export function recordAttempts(state,event,check,lease) {
   if(!["begin","finish","record"].includes(event.type)) return;
   const {expected,operationId,actor,unit,attempt,resolvedAttempts=[]}=event;
   const attempts=state.registry.attempts;
@@ -267,16 +319,24 @@ export function recordAttempts(state,event,check) {
   for(const id of resolvedAttempts) {
     const index=attempts.findIndex(row=>row.id===id&&belongs(row,expected));
     check(index!==-1,"STALE_ATTEMPT");
+    check(!attempts[index].operations?.length,"WORK_IN_PROGRESS");
     attempts.splice(index,1);
   }
   if(event.type==="begin") {
+    if(state.registry.deferred) delete state.registry.deferred[workKey(expected,unit)];
     const id=attempt?.id??operationId;
     check(text(id)&&!attempts.some(row=>row.id===id&&belongs(row,expected)),"INVALID_ATTEMPT");
-    attempts.push({...attempt,id,actor,expected,operationId,unit:unit??attempt?.unit});
+    for(const part of attempt?.previous??[]) if(part.remaining) {
+      const prior=attempts.find(row=>part.id===row.id && same(part.expected,row.expected));
+      check(prior && belongs(prior,expected) && same(part.remaining.expected,expected) &&
+        part.remaining.units?.length && !part.remaining.units.includes(unit),"STALE_ATTEMPT");
+      prior.remaining={...part.remaining,unit,operationId,proof:part.proof};
+    }
+    attempts.push({...attempt,id,actor,expected,operationId,unit:unit??attempt?.unit,...(lease&&{lease})});
   }
 }
 
-export function policyTransition(state,now,request,context,freeze) {
+export function policyTransition(state,now,request,context,freeze,confirm) {
   const {check,shared}=context;
   const {version,policyHash,operationId,coordination}=request;
   const next=leasePolicy(coordination,check);
@@ -308,8 +368,11 @@ export function policyTransition(state,now,request,context,freeze) {
   if(replacement) check(entries.length===0,"ACTIVE_RESERVATION");
   check(!pendingConflict(state,{}),"RECOVERY_REQUIRED","UNKNOWN");
   if(replacement) {
-    const reason=!next && r.attempts.length?"ATTEMPTS_UNRESOLVED":
-      next?.exclusivity==="files" && r.attempts.some(row=>row.pathsComplete===false||!context.completePaths(row.paths))?"PATHS_UNKNOWN":null;
+    const proofs=request.absent??[];
+    const remaining=r.attempts.filter(row=>row.operations?.length || !proofs.some(p=>p.id===row.id && same(p.expected,row.expected) &&
+      p.attempt===digest(row) && /^[a-f0-9]{64}$/.test(p.proof) && confirm?.(row)===p.proof));
+    const reason=remaining.length+proofs.length!==r.attempts.length || !next && remaining.length?"ATTEMPTS_UNRESOLVED":
+      next?.exclusivity==="files" && remaining.some(row=>row.pathsComplete===false||!context.completePaths(row.paths))?"PATHS_UNKNOWN":null;
     if(reason) {
       delete r.pending;
       publish(r,entries,now);
@@ -317,6 +380,7 @@ export function policyTransition(state,now,request,context,freeze) {
     }
     // Один источник для обоих журналов. Перенос ссылок и запрет старого
     // поколения видны одновременно с новой редакцией политики.
+    r.attempts=remaining;
     r.protection++;
     r.handoff={protection:r.protection,attempts:r.attempts.map(row=>({id:row.id,expected:row.expected,digest:digest(row)}))};
     delete r.pending;
@@ -326,6 +390,22 @@ export function policyTransition(state,now,request,context,freeze) {
   r.coordination=next;
   publish(r,entries,now);
   const value={policyHash,policyRevision:state.policyRevision,protection:r.protection,version:state.version+1};
-  r.changes[id]={fingerprint,value};
+  r.changes[id]={fingerprint,value,...(request.absent&&{absent:request.absent})};
   return value;
+}
+
+// Выдача для сверки принадлежит преемнику. В обычной записи старый
+// запрос не снимает её. Завершивший сверку указывает её отдельно.
+export function cleanupLease(state,row,now,check) {
+  const {request,proof}=row;
+  const fence=proof?.recoveryLease??request.lease;
+  const {entries}=registryView(state,now,check);
+  const held=entries.find(e=>e.leaseId===fence.leaseId);
+  if(held) {
+    check(held.leaseGeneration===fence.leaseGeneration && belongs(held,request.expected) &&
+      same(binding(held),binding(fence)) && (proof?.recoveryLease?held.recoveryOf:held.cleanupOf)===request.operationId,
+      "LEASE_REQUIRED");
+    publish(state.registry,entries.filter(e=>e!==held),now);
+  }
+  delete row.result.cleanupPending;
 }

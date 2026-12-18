@@ -18,8 +18,7 @@ export interface AgentOptions {
 function legacyConfig(root: string, load: (path: string) => string | null = path => read(root, path)) {
   const config = load(configPath(root));
   if (config === null && load(coreConfigPath) !== null)
-    throw Error(`Для проекта v5 выберите клиента через planstage core clients list --json. Пример для Codex
-echo '{"clients":["codex"]}' | planstage core clients preview --json`);
+    throw Error("Для проекта Core используйте planstage core catalog --json. Команда agent относится к прежней установке.");
   return config;
 }
 

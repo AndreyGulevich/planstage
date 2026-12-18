@@ -5,6 +5,8 @@ description: Use when checking final acceptance or closing a PlanStage v2–v4 p
 
 # Check acceptance before closure
 
+**Format boundary.** For OpenSpec changes, use the separate `planstage` skill and stop before the legacy instructions below. Check delivery, verification and authorization for the entire archive and specifications. If publication is pending, follow status.pending and recover the original complete. Never issue a second publication. Core does not import or execute previous plans, including v5. Preserve their files, history and Git index. The following instructions apply only to the earlier installation described above.
+
 Read the plan and project policy. Replace ID with the full plan ID.
 
 ```sh

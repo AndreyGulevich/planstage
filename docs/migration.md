@@ -2,14 +2,13 @@
 
 ## Default plan format
 
-Plain `planstage create` writes a v5 draft using Core. In a new directory, `planstage init` creates `.planstage/core.yaml`. With a previous project configuration, plain creation returns `MIGRATION_REQUIRED` until migration completes. Installing the package preserves the existing plan format.
+For a new OpenSpec project, `planstage init` creates `.planstage/core.yaml` version 4. Plain `planstage create` previews a draft. Apply it separately with the operation ID and digest. Installing the package preserves old files.
 
 | Goal | Procedure |
 | --- | --- |
 | Keep v2–v4 with configuration version 2 | For a supported local v2 installation or a connected format 3 registry, [update managed files and installed skills](#managed-installations) using separate previews. Check [registry compatibility](#registry-format-3) first. |
 | Convert v1 settings or plans to v2 | Follow [catalog migration](#catalog-migration) before managed updates. With a registry binding, only inventory is available. |
-| Switch v2–v4 to Core v5 | Start with `planstage core migrate inspect --json` on an isolated copy. Follow the [migration guide](core-migration.ru.md#просмотр) and supply a trusted `legacyAdmission` adapter for work on converted plans. |
-| Upgrade an existing v5 project | Test the new package on a copy, run `core doctor` and [repeat final CHECK verification](core-migration.ru.md#обновление-проекта-v5). Use [`core clients`](core-clients.ru.md#установка-в-проект) for the v5 skill. No catalog conversion is needed. |
+| Start an OpenSpec plan | No previous plans, including Core v5, can be imported or executed by this Core. Preserve history, local changes and the Git index. Reconcile outstanding operations. Configure a new project separately and use [attach for an existing OpenSpec change](core-migration.ru.md#просмотр). |
 
 In alpha.4 the CHECK reuse key includes the project, plan, generation and actor. Before accepting open work, obtain fresh reports through a trusted Core client with the project's `runners`. Preview and apply `verify` with `mode: "final"`, review the results and preview `complete` separately. The CLI alone cannot execute project handlers.
 
@@ -17,7 +16,7 @@ For scripts that use the format 3 registry, pass `--schema-version 4` to `init` 
 
 ### Empty v4 project
 
-If only the template exists, inspection returns `BLOCKED / NO_PLANS`. Stop before preview or apply. Both plain `create` and `init --schema-version 5` report `MIGRATION_REQUIRED`. Keep the configuration and registry. To try v5 now, use a separate clean project. To continue in v4, use the explicit format. For example, in a local project with a commit on `main`, create the first real plan as follows, substituting your own task.
+Core rejects the earlier configuration with `UNSUPPORTED_FORMAT` on plain creation. Keep the configuration and registry. To continue in v4, use the explicit format. For example, in a local project with a commit on `main`, create the first real plan as follows, substituting your own task.
 
 ```sh
 planstage create --schema-version 4 --name Timer --slug timer --issue DEV-1 --base main --json
@@ -97,15 +96,20 @@ from the root of the disposable checkout.
 
 This build reads v4 project and skill manifests from 0.16.0-alpha.2 and 0.16.0-alpha.3. The skill manifest must contain all seven managed skills. Earlier archives labelled alpha.3 could reject alpha.2 manifests with `REGISTRY_UNAVAILABLE` or `MIGRATION_UNCERTAIN`. Verify the exact archive before updating.
 
-Compare these independent checks with the original client's results on a disposable v4 copy. Use the Codex command only if Codex skills were installed.
+On a disposable v4 copy, set `OLD_PF` to the absolute path of the original CLI. Before updating, save its inventory outside the checkout. Stop if the command fails or reports errors.
+
+```sh
+"$OLD_PF" doctor --json
+```
+
+Record each ID and revision from `plans[].id` and `plans[].revision`. The two independent previews below cover managed files only. Use the Codex command only if Codex skills were installed.
 
 ```sh
 "$PF" update --dry-run --json
-"$PF" core migrate inspect --json < /dev/null
 "$PF" agent update --agents codex --dry-run --json
 ```
 
-Check the plan IDs and revisions against the original inventory. An [empty catalog](#empty-v4-project) still reports `NO_PLANS`. An unsupported version returns `UNSUPPORTED_MANIFEST_VERSION` with the manifest path in the update error. Core inspection reports `UNKNOWN / UNSUPPORTED_MANIFEST_VERSION` for an unsupported project manifest. Follow [managed installations](#managed-installations) to review conflicts, apply each update with its own revision and verify that repeating it produces no changes.
+Run the same doctor command again after the previews and compare the IDs and revisions against the saved inventory. An unsupported version returns `UNSUPPORTED_MANIFEST_VERSION` with the manifest path in the update error. Follow [managed installations](#managed-installations) to review conflicts, apply each update with its own revision and verify that repeating it produces no changes.
 
 Stop on failure. Preserve later changes separately and return to the original client with its matching configuration, manifests, managed files, registry, bindings and journals. Never edit versions or checksums to bypass validation.
 
@@ -307,7 +311,7 @@ can stay at v2. No catalog migration is needed for an existing v2 installation.
 These steps apply only to local v2 projects without a registry. Generate replacement
 files with **0.11.0**, then update them in place with 0.16.0-alpha.4. In a fresh Git project, 0.16.0-alpha.4
 `init --schema-version 4` writes `registryFormat: 3` into the project manifest.
-Plain `init` creates `.planstage/core.yaml` for v5. Copying the v4 manifest
+Plain `init` creates `.planstage/core.yaml` for OpenSpec. Copying the v4 manifest
 into an unbound local project blocks updates and local writes with `INIT_REQUIRED`.
 
 ### 1. Preserve and check the old installation
@@ -573,7 +577,7 @@ bindings and worktree journals together. Use a single compatible writer generati
 | Existing local v2 without a registry | Keep configuration 2, local edits, `complete --preview-digest` and ordinary managed file updates. No automatic migration or registry is added. |
 | Older registry, declared or verified | Document reads and diagnostics only. Use the original client with its original registry for writes. No registry history migration or downgrade is provided. Older clients must reject the new binding. |
 | Incomplete or damaged installation | Stop writes. Inspect the manifest, binding, snapshot and journals. Recover with the original source. After an interrupted initialization repeat the same init, preserving all files. Never remove state to force a new registry. |
-| New clone of a format 3 installation | With the existing `config.yaml`, manifest and no plans, plain `init` selects the previous installer and sets up the local registry. In a clean project it selects v5. With plans, connect to the shared source through the API or explicitly approve a separate start below. |
+| New clone of a format 3 installation | With the existing `config.yaml`, manifest and no plans, plain `init` selects the previous installer and sets up the local registry. In a clean project it selects Core format 6. With plans, connect to the shared source through the API or explicitly approve a separate start below. |
 
 The tracked installation manifest remains format 1 with `registryFormat: 3` on new
 installations. Configuration version is 2. New plans are v4. The registry snapshot

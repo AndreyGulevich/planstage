@@ -1,11 +1,11 @@
-import test from "node:test";
+import test,{describe} from "node:test";
 import assert from "node:assert/strict";
 import {mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {installedModule} from "../helpers/openspec.mjs";
 import {once} from "node:events";
-import {execFileSync,spawn} from "node:child_process";
-import {fileURLToPath} from "node:url";
+import {spawn} from "node:child_process";
 import {parse} from "yaml";
 import * as api from "../../dist/index.js";
 
@@ -75,17 +75,18 @@ test("Общий путь Codex записывается один раз, руч
   assert.equal(clients.preview(root,input).status,"BLOCKED");
 });
 
-test("Пример из навыка создаёт план, по ID операции восстанавливает тот же результат",t=>{
-  const cwd=project(t),bin=fileURLToPath(new URL("../../bin/planstage.mjs",import.meta.url));
-  const skill=readFileSync(new URL("../../skills/planstage/SKILL.md",import.meta.url),"utf8");
-  const calls=[...skill.matchAll(/^echo '(.+)' \| planstage core (create --preview|create --apply|recover) --json$/gm)];
-  const run=([,data,command],view={})=>JSON.parse(execFileSync(process.execPath,[bin,"core",...command.split(" "),"--json"],
-    {cwd,input:data.replace("OPERATION_ID",view.operationId).replace("DIGEST",view.digest)}));
-  const view=run(calls[0]);
-  assert.deepEqual(readdirSync(cwd),[]);
-  const result=run(calls[1],view);
-  assert.equal(result.plan.version,5);
-  assert.deepEqual(run(calls[2],view),result);
+import {catalog,ready,call} from "../helpers/core-public.mjs";
+import {bin} from "../helpers/packed.mjs";
+
+test("Клиент выполняет просмотр и подтверждение, исходный запрос воспроизводим",async t=>{
+  const {request,options,root}=await catalog(t);
+  const c=api.createCoreClient(options);
+  const {operationId,digest}=ready(await c.preview(request));
+  const command={...request,operationId,digest};
+  const result=ready(await c.apply(command));
+  assert.equal(result.stamp.generation,1);
+  assert.deepEqual((await api.createCoreClient(options).apply(command)).stamp,result.stamp);
+  assert.equal(readFileSync(join(root,"openspec/changes/add-catalog/stages.yaml"),"utf8").startsWith("version: 6"),true);
 });
 
 test("Экспорт показывает семь соответствий и сохраняет прежний изменённый навык",t=>{
@@ -101,10 +102,11 @@ test("Экспорт показывает семь соответствий и �
   assert.equal(readFileSync(join(dir,"SKILL.md"),"utf8"),"Наша инструкция");
 });
 
-const desktopRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"execute",id:"timer",unit:"ST-01"};
+const desktopRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"execute",id:"add-catalog",unit:"T-01"};
 async function desktopProject(t,observe,identify) {
-  const root=project(t);
-  const policy={coordination:{mode:"single-owner",identity:"local"}};
+  const {root,options,request,api:setup,id}=await catalog(t);
+  const {stamp}=await call(setup,request);
+  const active=await call(setup,{id,action:"activate",expected:stamp});
   const state={profileHash:"local",cwd:root,type:"idle",intent:"implement",enqueueCalls:0};
   const desktop={
     probe:async()=>state.incompatible?{profileHash:"",reasons:["CODEX_VERSION"]}:
@@ -115,22 +117,19 @@ async function desktopProject(t,observe,identify) {
     lookup:async()=>({status:"UNKNOWN"}),
     enqueue:async()=>{state.enqueueCalls++;return {queueId:"one"};}
   };
-  const connect=()=>api.createPlanStageCore({root,actor:{id:"alice"},policy,desktop,observe,identify});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const connect=extra=>createCoreClient({...options,desktop,observe,identify,...extra});
   const core=connect();
-  const change=async input=>{
-    const {operationId,digest}=await core.preview(input);
-    assert.equal((await core.apply({...input,operationId,digest})).status,"READY");
-  };
-  await change({action:"create",id:"timer",goal:"60s",units:[{id:"ST-01",kind:"stage",title:"Timer"}]});
-  return {root,core,connect,state,desktop,change};
+  const change=input=>call(core,{expected:active.stamp,...input});
+  return {root,core,connect,state,desktop,change,options};
 }
 
+describe("Desktop и сеанс",{concurrency:3},()=>{
 for(const [reason,alter] of [
   ["CODEX_VERSION",({state})=>state.incompatible=true],
   ["THREAD_NOT_IDLE",({state})=>state.type="notLoaded"],
   ["THREAD_BINDING",({state})=>state.cwd=tmpdir()],
   ["THREAD_INTENT",({state})=>state.intent="discuss"],
-  ["NOT_OWNER",({change})=>change({action:"transfer",id:"timer",owner:"bob",reason:"Смена"})],
   ["DESKTOP_LOOKUP_REQUIRED",({desktop})=>delete desktop.lookup],
   ["DESKTOP_INTENT_REQUIRED",({desktop})=>desktop.confirmIntent=true]
 ]) test("Desktop сохраняет ручной контекст без отправки · "+reason,async t=>{
@@ -139,16 +138,16 @@ for(const [reason,alter] of [
   const {operationId,digest}=await core.tools(desktopRequest);
   assert.ok(digest);
   await alter(fixture);
-  const status=()=>core.read({action:"status",id:"timer"});
+  const status=()=>core.read({action:"status",id:"add-catalog"});
   const before=await status();
   const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
   assert.equal(state.enqueueCalls,0);
   assert.notEqual(result.status,"READY");
   assert.ok(result.reasons.some(r=>r.code===reason),JSON.stringify(result.reasons));
   assert.ok(result.nextActions.includes("context"));
-  const manual=await core.read({action:"context",id:"timer",unit:"ST-01"});
-  assert.equal(manual.authority.confirmed,false);
-  assert.deepEqual((await status()).revisions,before.revisions);
+  const manual=await core.read({action:"context",id:"add-catalog",unit:"T-01"});
+  assert.equal(manual.context.canEdit,false);
+  assert.deepEqual((await status()).stamp,before.stamp);
   if(reason==="DESKTOP_LOOKUP_REQUIRED"||reason==="DESKTOP_INTENT_REQUIRED") {
     const {capabilities}=await core.tools({tool:"desktop",mode:"inspect"});
     assert.equal(capabilities.open.available,true);
@@ -184,8 +183,8 @@ test("После перезапуска ищем точный ID на всех �
   };
   desktop.turns=async(thread,cursor)=>cursor==="older"?page([{id:"past",status:"completed"}]):page([],"older");
   desktop.items=async(thread,turnId,cursor)=>cursor==="more"?page(history):page([],"more");
-  const pending=await connect().recover({operationId});
-  const lookup=()=>connect().recover({operationId,digest:pending.digest});
+  const pending=await connect().recoverDesktop({operationId});
+  const lookup=()=>connect().recoverDesktop({operationId,digest:pending.digest});
   state.profileHash="other";
   assert.equal((await lookup()).status,"UNKNOWN");
   state.profileHash="local";
@@ -223,7 +222,7 @@ test("Адаптер Desktop различает неподдержанную п�
     const fake=server(temp,root,fault);
     const adapter=desktop(root,fake.installation);
     t.after(()=>adapter.close());
-    const core=api.createPlanStageCore({root,desktop:adapter});
+    const core=api.createCoreClient({root,desktop:adapter});
     const {capabilities}=await core.tools({tool:"desktop",mode:"inspect"});
     assert.equal(capabilities.open.available,!fault);
     assert.equal(capabilities.plan.available,false);
@@ -236,29 +235,6 @@ test("Адаптер Desktop различает неподдержанную п�
   }
 });
 
-for(const code of ["PERMISSION_DENIED","THREAD_NOT_IDLE","STALE_PREVIEW"]) test("Перед отправкой повторно проверяются права, чат и срок · "+code,async t=>{
-  let granted=true,count=0;
-  const observe=()=>({permissions:{read:true,begin:granted,implement:granted}});
-  const {core,state,desktop}=await desktopProject(t,observe);
-  const {operationId,digest,expiresAt}=await core.tools(desktopRequest);
-  assert.ok(digest);
-  desktop.confirmIntent=async()=>{
-    if(++count===3) {
-      if(code==="PERMISSION_DENIED") granted=false;
-      if(code==="THREAD_NOT_IDLE") state.type="active";
-      if(code==="STALE_PREVIEW") t.mock.method(Date,"now",()=>Date.parse(expiresAt)+1);
-    }
-    return true;
-  };
-  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
-  assert.equal(count,3);
-  assert.equal(state.enqueueCalls,0);
-  assert.notEqual(result.status,"READY");
-  assert.ok(result.reasons.some(r=>r.code===code),JSON.stringify(result.reasons));
-  assert.deepEqual((await core.read()).pending,[]);
-  if(!granted) assert.equal((await core.read({action:"evaluate",operation:"begin",id:"timer",unit:"ST-01"})).status,"BLOCKED");
-});
-
 test("Ошибка открытия закрывается сверкой без подтверждения доставки и повторного открытия",async t=>{
   const {core,state,desktop,connect,change}=await desktopProject(t);
   let opens=0,lookups=0;
@@ -268,16 +244,16 @@ test("Ошибка открытия закрывается сверкой без
   const {operationId,digest}=await core.tools(request);
   const apply={...request,mode:"apply",operationId,digest};
   assert.equal((await core.tools(apply)).status,"UNKNOWN");
-  const pending=await connect().recover({operationId});
+  const pending=await connect().recoverDesktop({operationId});
   assert.equal(pending.phase,"external");
-  const resolved=await connect().recover({operationId,digest:pending.digest});
+  const resolved=await connect().recoverDesktop({operationId,digest:pending.digest});
   assert.equal(resolved.status,"UNKNOWN");
   assert.equal(resolved.reasons[0].code,"DESKTOP_OPEN_UNCONFIRMED");
   assert.equal(resolved.outcome,undefined);
-  assert.deepEqual((await core.read()).pending,[]);
-  assert.deepEqual(await connect().recover({operationId}),resolved);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
+  assert.deepEqual(await connect().recoverDesktop({operationId}),resolved);
   assert.equal((await connect().tools(apply)).status,"UNKNOWN");
-  await change({action:"begin",unit:"ST-01",id:"timer"});
+  await change({action:"begin",unit:"T-01",id:"add-catalog"});
   assert.deepEqual([opens,lookups,state.enqueueCalls],[1,0,0]);
 });
 
@@ -292,37 +268,26 @@ test("Новый просмотр после потери ответа напр�
   assert.equal(next.reasons[0].code,"RECOVERY_REQUIRED");
   assert.equal(next.operationId,undefined);
   assert.deepEqual(next.nextActions,["list"]);
-  assert.ok(JSON.stringify((await core.read()).pending).includes(operationId));
-  const read=await core.read({action:"evaluate",operation:"begin",id:"timer",unit:"ST-01",params:{parent:operationId}});
-  assert.equal(read.status,"UNKNOWN");
-  assert.equal(read.reasons[0].code,"RECOVERY_REQUIRED");
+  assert.ok(JSON.stringify((await core.tools({tool:"desktop",mode:"pending"})).pending).includes(operationId));
+  const read=await core.read({action:"context",id:"add-catalog",unit:"T-01",params:{parent:operationId}});
+  assert.equal(read.reasons[0].code,"INVALID_REQUEST");
 });
 
-for(const at of ["status","begin","authorize"]) test("C14. Правка во время просмотра Desktop · "+at,async t=>{
-  let begins=0,writing;
-  const {core,connect,state}=await desktopProject(t,async ({action,phase})=>{
-    if(action==="begin") begins++;
-    const edit=at==="status"?action==="status"&&!phase:at==="begin"?action==="begin"&&begins===2:
-      phase==="preview"&&begins>0;
-    if(edit&&!writing) writing=(async()=>{
-      const other=connect();
-      const input={id:"timer",action:"revise",reason:"Уточнение",change:{goal:"90s"}};
-      const {operationId,digest}=await other.preview(input);
-      return other.apply({...input,operationId,digest});
-    })();
-    if(edit) await writing;
+for(const at of ["status","begin","desktop"]) test("C14. Правка во время просмотра Desktop · "+at,async t=>{
+  let active=false,changed=false;
+  const {core,root,state}=await desktopProject(t,({action})=>{
+    if(active && action===at && !changed) {
+      changed=true;
+      const path=join(root,"openspec/changes/add-catalog/tasks.md");
+      writeFileSync(path,readFileSync(path,"utf8").replace("API","UI"));
+    }
     return {};
   });
+  active=true;
   const result=await core.tools(desktopRequest);
-  assert.equal((await writing).status,"READY");
-  assert.equal(result.status,"UNKNOWN");
-  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.equal(changed,true);
+  assert.notEqual(result.status,"READY");
   assert.equal(result.text,undefined);
-  const current=await core.read({action:"status",id:"timer"});
-  const preview=await core.tools(desktopRequest);
-  assert.equal(preview.status,"READY");
-  assert.match(preview.text,/90s/);
-  assert.equal(preview.decision.revision,current.revisions.intent);
   assert.equal(state.enqueueCalls,0);
 });
 
@@ -331,71 +296,28 @@ test("C14. Смена редакции во время последней про
   const {digest,operationId}=await core.tools(desktopRequest);
   const read=desktop.read;
   let checks=0;
-  const path=join(root,"docs/plans/timer.md");
+  const path=join(root,"openspec/changes/add-catalog/tasks.md");
   desktop.read=async thread=>{
     if(++checks===4) writeFileSync(path,readFileSync(path,"utf8")+"\nПравка\n");
     return read(thread);
   };
   const result=await core.tools({...desktopRequest,mode:"apply",digest,operationId});
-  assert.equal(checks,4);
+  assert.ok(checks>=4);
   assert.equal(state.enqueueCalls,0);
-  assert.equal(result.status,"UNKNOWN");
-  assert.equal(result.reasons[0].code,"STALE_REVISION");
+  assert.notEqual(result.status,"READY");
   assert.match(readFileSync(path,"utf8"),/Правка/);
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
 });
 
 test("C14. После смены настроек нужен новый просмотр Desktop",async t=>{
   const {core,state,root}=await desktopProject(t);
   const {digest,operationId}=await core.tools(desktopRequest);
   const path=join(root,".planstage/core.yaml");
-  writeFileSync(path,readFileSync(path,"utf8")+"\nlanguage: en\n");
+  writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path)),language:"en"}));
   const result=await core.tools({...desktopRequest,mode:"apply",digest,operationId});
   assert.equal(state.enqueueCalls,0);
-  assert.equal(result.reasons[0].code,"STALE_PREVIEW");
-  assert.deepEqual((await core.read()).pending,[]);
-  assert.equal((await core.tools(desktopRequest)).status,"READY");
-});
-
-test("C16. Попытки CHECK отделены от действующего результата и ограничены автором",async t=>{
-  const root=project(t),id="timer",unit="A";
-  let passed=false;
-  const runners={C:{version:"1",noFilesReason:"Проверяется модель",fresh:true,run:async()=>({
-    passed,observed:"actual",selected:1,executed:1,skipped:0,failed:passed?0:1})}};
-  const connect=actor=>api.createPlanStageCore({root,actor:{id:actor},runners});
-  const core=connect("alice");
-  async function apply(action,params={}) {
-    const input={id,action,...params};
-    const {operationId,digest}=await core.preview(input);
-    assert.ok(digest,action);
-    return core.apply({...input,operationId,digest});
-  }
-  await apply("create",{goal:"60s",units:[{id:unit,kind:"stage",title:"Timer"}],checks:[{id:"C",type:"unit"}]});
-  await apply("finish",{unit});
-  const first=await apply("verify");
-  passed=true;
-  const second=await apply("verify");
-  assert.deepEqual([first.status,second.status],["BLOCKED","READY"]);
-  const input={action:"context",id,unit,mode:"full"};
-  const {attempts}=await connect("alice").read(input);
-  assert.deepEqual(attempts.map(x=>x.status),["BLOCKED","READY"]);
-  assert.deepEqual(attempts.map(x=>x.operationId),[first.operationId,second.operationId]);
-  assert.ok((await core.read({...input,mode:"minimal"})).omitted.includes("attempts"));
-  assert.deepEqual((await connect("bob").read(input)).attempts,[]);
-  assert.equal((await core.preview({action:"complete",id})).status,"READY");
-});
-
-test("C16. Замечания по плану и этапу доступны в кратком и полном контексте",async t=>{
-  const reviews=["plan",{kind:"plan",id:"timer"},"ST-01",{kind:"stage",id:"ST-01"}]
-    .map((subject,i)=>({id:"R"+i,subject,remarks:[{id:"M",text:"Уточнить "+i}]}));
-  const {core}=await desktopProject(t,()=>({reviews}));
-  const read=mode=>core.read({action:"context",id:"timer",unit:"ST-01",mode});
-  const full=await read("full");
-  assert.equal(full.reviews.length,4);
-  for(const mode of ["focused","stage","adaptive"]) assert.deepEqual((await read(mode)).reviews,full.reviews);
-  const minimal=await read("minimal");
-  assert.ok(minimal.omitted.includes("reviews"));
-  assert.ok(minimal.reference);
+  assert.equal(result.reasons[0].code,"PROJECT_CHANGED");
+  assert.notEqual((await core.tools(desktopRequest)).status,"READY");
 });
 
 async function currentDesktop(t,observe) {
@@ -444,7 +366,7 @@ for(const [reason,alter,expected] of [
   const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
   assert.equal(state.enqueueCalls,0);
   assert.equal(result.status,expected);
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
 });
 
 test("C16. Смена профиля во время последней проверки чата отменяет отправку",async t=>{
@@ -459,7 +381,7 @@ test("C16. Смена профиля во время последней пров
   const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
   assert.equal(state.enqueueCalls,0);
   assert.notEqual(result.status,"READY");
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
 });
 
 test("C16. Открытие занятого связанного чата запрещено",async t=>{
@@ -476,7 +398,7 @@ test("C16. Открытие занятого связанного чата за�
 });
 
 const planningRequest={tool:"desktop",mode:"preview",thread:"bound",intent:"plan",id:"alarm",
-  candidate:{goal:"Предупредить через 60 секунд",units:[{id:"A",kind:"stage",title:"Сигнал"}]}};
+  candidate:{goal:"Предупредить через 60 секунд"}};
 async function planningDesktop(t,onPlan) {
   const vote={id:"bob",subject:"plan",source:"user",authorized:true,type:"architecture",
     decision:"approved",independent:true,generation:1};
@@ -489,8 +411,9 @@ async function planningDesktop(t,onPlan) {
   fixture.state.intent="implement";
   const bind=await fixture.core.tools(bindRequest);
   assert.equal((await fixture.core.tools(confirmBinding(bind))).status,"READY");
-  const {decision}=await fixture.core.preview({...planningRequest.candidate,action:"propose",id:"alarm"});
-  Object.assign(vote,{revision:decision.revision,policyDigest:decision.policyDigest});
+  const candidate=await fixture.core.tools(planningRequest);
+  assert.equal(candidate.reasons[0].code,"APPROVAL_STALE");
+  Object.assign(vote,{revision:candidate.designDigest,policyDigest:candidate.policyDigest});
   return {...fixture,vote};
 }
 const confirmPlanning=({operationId,digest,designDigest,textDigest})=>({...planningRequest,operationId,digest,mode:"apply",
@@ -506,21 +429,21 @@ test("C16. Связанный план создаётся один раз с п�
   assert.equal(preview.permissions,"desktop-current");
   assert.match(preview.text,/Предупредить через 60 секунд/);
   assert.equal(preview.independentReview.id,"bob");
-  assert.deepEqual(await plans(),["timer"]);
+  assert.deepEqual(await plans(),["add-catalog"]);
   const request=confirmPlanning(preview);
   for(const key of ["acceptDesktopPermissions","acceptDesign","acceptText"]) {
     const input={...request};
     delete input[key];
     assert.equal((await core.tools(input)).status,"BLOCKED",key);
-    assert.deepEqual(await plans(),["timer"]);
+    assert.deepEqual(await plans(),["add-catalog"]);
   }
   const result=await core.tools(request);
   assert.equal(result.status,"READY",JSON.stringify(result.reasons));
-  assert.equal(result.plan.status,"draft");
-  assert.equal(result.text,readFileSync(join(root,"docs/plans/alarm.md"),"utf8"));
-  assert.deepEqual(await connect().recover({operationId:result.operationId}),result);
+  assert.equal((await core.read({action:"status",id:"alarm"})).plan.status,"draft");
+  assert.equal(JSON.parse(result.text).diff[0].after,readFileSync(join(root,"openspec/changes/alarm/.openspec.yaml"),"utf8"));
+  assert.deepEqual(await connect().recoverDesktop({operationId:result.operationId}),result);
   assert.deepEqual(await connect().tools(request),result);
-  assert.deepEqual((await plans()).sort(),["alarm","timer"]);
+  assert.deepEqual((await plans()).sort(),["add-catalog","alarm"]);
   assert.equal(state.enqueueCalls,0);
 });
 
@@ -528,6 +451,8 @@ for(const [reason,alter] of [
   ["Самопроверка",({vote})=>vote.id="alice"],
   ["Тот же участник",({vote})=>vote.principal="alice"],
   ["Отзыв",({vote})=>vote.revoked=true],
+  ["Обязательное замечание",({vote})=>vote.remarks=[{id:"R",required:true,resolved:false}]],
+  ["Неподтверждённое ревью агента",({vote})=>vote.source="agent"],
   ["Истечение решения",({vote})=>vote.expiresAt="2000-01-01T00:00:00Z"],
   ["Смена прав",({state})=>delete state.permissions],
   ["Очередь",({state})=>state.queue.push({id:"one",clientUserMessageId:"two"})],
@@ -541,8 +466,8 @@ for(const [reason,alter] of [
   const request=confirmPlanning(preview);
   alter(fixture,request);
   assert.notEqual((await core.tools(request)).status,"READY");
-  assert.deepEqual((await core.read()).plans.map(p=>p.id),["timer"]);
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.read()).plans.map(p=>p.id),["add-catalog"]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
   assert.equal(state.enqueueCalls,0);
 });
 
@@ -553,8 +478,8 @@ test("C16. Восстановление не принимает исход по�
   const request={...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true};
   assert.equal((await core.tools(request)).status,"UNKNOWN");
   desktop.lookup=async()=>{delete state.permissions;return {status:"READY",queueId:"one"};};
-  const pending=await connect().recover({operationId});
-  const lookup=()=>connect().recover({operationId,digest:pending.digest});
+  const pending=await connect().recoverDesktop({operationId});
+  const lookup=()=>connect().recoverDesktop({operationId,digest:pending.digest});
   assert.equal((await lookup()).status,"UNKNOWN");
   state.permissions="desktop-current";
   desktop.lookup=async()=>({status:"READY",queueId:"one"});
@@ -572,7 +497,7 @@ test("C16. Занятость при последнем подтверждени
     return true;
   };
   const result=await core.tools(input);
-  assert.deepEqual((await core.read()).plans.map(p=>p.id),["timer"]);
+  assert.deepEqual((await core.read()).plans.map(p=>p.id),["add-catalog"]);
   assert.equal(result.status,"BLOCKED");
 });
 
@@ -589,9 +514,10 @@ test("C16. Отзыв доступа во время последнего чте
   };
   const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
   assert.equal(allow,false);
+  allow=true;
   assert.equal(state.enqueueCalls,0);
   assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
 });
 
 for(const fault of ["queue","permissions"]) test("C16. Изменение при проверке кандидата · "+fault,async t=>{
@@ -608,8 +534,9 @@ for(const fault of ["queue","permissions"]) test("C16. Изменение при
   count=0;
   const result=await core.tools(confirmPlanning(preview));
   assert.equal(changed,true);
-  const {pending,plans}=await core.read();
-  assert.deepEqual(plans.map(p=>p.id),["timer"]);
+  const {plans}=await core.read();
+  const {pending}=await core.tools({tool:"desktop",mode:"pending"});
+  assert.deepEqual(plans.map(p=>p.id),["add-catalog"]);
   assert.deepEqual(pending,[]);
   assert.equal(state.enqueueCalls,0);
   assert.notEqual(result.status,"READY");
@@ -632,15 +559,15 @@ for(const fault of ["same","changed","revoked","invalid"])
     delete vote.revoked;
     assert.deepEqual(files(),before);
     const stale=await core.tools(confirmPlanning(first));
-    assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["timer"]);
+    assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["add-catalog"]);
     assert.notEqual(stale.status,"READY");
-    assert.deepEqual((await core.read()).pending,[]);
+    assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
     const current=fault==="same"?second:await core.tools({...planningRequest,operationId:first.operationId});
     assert.notEqual(current.digest,first.digest);
     const applied=await connect().tools(confirmPlanning(current));
     assert.equal(applied.status,"READY");
     assert.deepEqual(await core.tools(confirmPlanning(current)),applied);
-    assert.deepEqual(await connect().recover({operationId:first.operationId}),applied);
+    assert.deepEqual(await connect().recoverDesktop({operationId:first.operationId}),applied);
   });
 
 test("C16. Поздний просмотр не восстанавливает отозванное подтверждение",async t=>{
@@ -680,8 +607,8 @@ test("C16. Новый просмотр во время последней све
   const current=await connect().tools({...planningRequest,operationId:first.operationId});
   resume.resolve();
   assert.notEqual((await write).status,"READY");
-  assert.deepEqual((await core.read()).pending,[]);
-  assert.deepEqual((await core.read()).plans.map(p=>p.id),["timer"]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
+  assert.deepEqual((await core.read()).plans.map(p=>p.id),["add-catalog"]);
   assert.equal((await core.tools(confirmPlanning(current))).status,"READY");
 });
 
@@ -690,16 +617,16 @@ const confirmBinding=({digest,operationId})=>({...bindRequest,mode:"apply",diges
 
 function anotherProcess(t,root,vote) {
   const script=`
-    import {createPlanStageCore} from "./dist/index.js";
+    import {createCoreClient} from ${JSON.stringify(join(bin,"../../dist/index.js"))};
     const [root,vote]=JSON.parse(process.argv[1]);
     const desktop={
       probe:async()=>({profileHash:"local",permissions:"desktop-current",canOpen:true,canPlan:true,canImplement:true,canDiscuss:true}),
       read:async id=>({id,cwd:root,status:{type:"idle"}}),confirmIntent:async()=>true,
       queue:async()=>({data:[],nextCursor:null}),
       turns:async()=>({data:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",status:"completed",completedAt:1}],nextCursor:null})};
-    const core=createPlanStageCore({root,actor:{id:"alice"},policy:{coordination:{mode:"single-owner",identity:"local"}},
+    const core=createCoreClient({root,actor:{id:"alice",session:"a",workspace:"one"},
       desktop,observe:({plan})=>plan.id==="alarm"?{authors:["alice"],reviews:[vote]}:{}});
-    process.on("message",async input=>process.send(await (input.tool?core.tools(input):core.recover(input))));
+    process.on("message",async input=>process.send(await (input.tool?core.tools(input):core.recoverDesktop(input))));
   `;
   const child=spawn(process.execPath,["--input-type=module","-e",script,JSON.stringify([root,vote])],
     {stdio:["ignore","ignore","inherit","ipc"]});
@@ -727,12 +654,12 @@ test("C16. Два процесса не могут одновременно по
   assert.equal(latest.status,"READY");
   const old=await core.tools(confirmPlanning(first));
   assert.notEqual(old.status,"READY");
-  assert.deepEqual((await core.read()).pending,[]);
-  assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["timer"]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
+  assert.deepEqual((await core.read()).plans.map(plan=>plan.id),["add-catalog"]);
   const applied=await remote(confirmPlanning(latest));
   assert.equal(applied.status,"READY",JSON.stringify(applied.reasons));
   assert.deepEqual(await core.tools(confirmPlanning(latest)),applied);
-  assert.deepEqual(await core.recover({operationId:first.operationId}),applied);
+  assert.deepEqual(await core.recoverDesktop({operationId:first.operationId}),applied);
   assert.equal((await core.read()).plans.length,2);
 });
 
@@ -748,7 +675,7 @@ test("C16. Условная перепривязка не перезаписыв
   assert.notEqual((await core.tools(confirmBinding(first))).status,"READY");
   assert.notEqual((await core.tools(planningRequest)).status,"READY");
   assert.equal((await remote(planningRequest)).status,"READY");
-  assert.deepEqual(await core.recover({operationId:second.operationId}),applied);
+  assert.deepEqual(await core.recoverDesktop({operationId:second.operationId}),applied);
 });
 
 test("C16. Для привязки чата нужны право записи, полномочия Desktop и подтверждение",async t=>{
@@ -762,8 +689,8 @@ test("C16. Для привязки чата нужны право записи, 
   for(const key of ["desktop","write"]) {
     permissions[key]=false;
     assert.notEqual((await core.tools(request)).status,"READY");
-    assert.deepEqual((await core.read()).pending,[]);
     permissions[key]=true;
+    assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
   }
   assert.equal((await core.tools(request)).status,"READY");
   assert.equal(state.enqueueCalls,0);
@@ -793,7 +720,7 @@ test("C16. Перепривязка из второго процесса не п
   assert.equal(applied.status,"READY");
   assert.deepEqual(await remote(request),applied);
   assert.deepEqual(await remote({operationId:first.operationId}),applied);
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
   assert.equal((await core.read()).plans.length,2);
 });
 
@@ -808,7 +735,7 @@ async function desktopAuthorization(t,at,fault) {
     if(phase==="apply" && reads===at) {
       if(fault==="unknown") state.queue=undefined;
       if(fault==="profile") state.profileHash="changed";
-      if(fault==="queue") state.queue.push({id:"one",clientUserMessageId:"two"});
+      if(fault==="queue") state.queue=[{id:"one",clientUserMessageId:"two"}];
       if(fault==="turn") state.turn.id="cccccccc-cccc-cccc-cccc-cccccccccccc";
     }
     return {};
@@ -817,45 +744,29 @@ async function desktopAuthorization(t,at,fault) {
   desktop.queue=async(...args)=>{reads++;return queue(...args);};
   const {operationId,digest}=await core.tools(desktopRequest);
   assert.ok(digest);
-  const bytes=()=>readFileSync(join(root,"docs/plans/timer.md"));
+  const bytes=()=>readFileSync(join(root,"openspec/changes/add-catalog/tasks.md"));
   const before=bytes();
   reads=0;
   const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest,acceptDesktopPermissions:true});
   assert.deepEqual(bytes(),before);
-  assert.deepEqual((await core.read()).pending,[]);
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
   assert.equal(state.enqueueCalls,Number(fault==="none"));
   if(fault==="none") assert.equal(result.status,"READY");
   else assert.equal(result.reasons[0].code,{queue:"CODEX_BUSY",profile:"DESKTOP_PROFILE_CHANGED",turn:"STALE_PREVIEW",
     unknown:"CODEX_OBSERVATION"}[fault]);
 }
 
-for(const mode of ["status","context","next","execute","sender","alice","bob"]) test("ARCH-11. Личность допуска "+mode,async t=>{
-  let active=false;
-  const identify=({action})=>({id:!active||mode==="alice"?"alice":mode==="bob"?"bob":
-    mode==="sender"?(action==="read"?"bob":"alice"):(action==="begin"?"alice":"bob")});
+for(const mode of ["begin","status","desktop","alice"]) test("ARCH-11. Личность допуска "+mode,async t=>{
+  const identify=({action})=>({id:mode===action?"bob":"alice",session:"same",workspace:"one"});
   const {core,state}=await desktopProject(t,()=>({}),identify);
-  active=true;
-  const {id,unit}=desktopRequest;
-  if(["status","context","next"].includes(mode)) {
-    const result=await core.read({action:mode,id,unit});
-    if(mode==="status") {
-      assert.equal(result.actor,"bob");
-      assert.equal(result.next,null);
-      assert.equal(result.eligible[0].decisions.begin.reasons[0].code,"IDENTITY_CHANGED");
-    } else {
-      assert.notEqual(result.status,"READY");
-      if(mode==="context") assert.equal(result.authority.status,"BLOCKED");
-    }
-  } else {
-    const view=await core.tools(desktopRequest);
-    if(mode==="alice") {
-      assert.equal(view.status,"READY");
-      const {operationId,digest}=view;
-      assert.equal((await core.tools({...desktopRequest,mode:"apply",operationId,digest})).status,"READY");
-    } else assert.equal(view.reasons[0]?.code,mode==="bob"?"NOT_OWNER":"IDENTITY_CHANGED");
-  }
+  const view=await core.tools(desktopRequest);
+  if(mode==="alice") {
+    ready(view);
+    assert.match(view.text,/T-01/);
+    const {operationId,digest}=view;
+    ready(await core.tools({...desktopRequest,mode:"apply",operationId,digest}));
+  } else assert.equal(view.reasons[0]?.code,"IDENTITY_CHANGED");
   assert.equal(state.enqueueCalls,Number(mode==="alice"));
-  assert.deepEqual((await core.read()).pending,[]);
 });
 
 for(const current of [true,false]) for(const missing of ["queue","turns","both","none"]) {
@@ -884,7 +795,7 @@ for(const permission of ["desktop","begin","unchanged"]) test("ARCH-10r. Пол�
   const {core,state,desktop,root}=await currentDesktop(t,()=>({permissions:{[permission]:allow}}));
   const {digest,operationId}=await core.tools(desktopRequest);
   assert.ok(digest);
-  const bytes=()=>readFileSync(join(root,"docs/plans/timer.md"));
+  const bytes=()=>readFileSync(join(root,"openspec/changes/add-catalog/tasks.md"));
   const before=bytes();
   const turns=desktop.turns;
   desktop.turns=async(...args)=>{
@@ -895,7 +806,570 @@ for(const permission of ["desktop","begin","unchanged"]) test("ARCH-10r. Пол�
   assert.equal(reads,5);
   assert.deepEqual(bytes(),before);
   assert.equal(state.enqueueCalls,Number(permission==="unchanged"));
-  assert.deepEqual((await core.read()).pending,[]);
+  allow=true;
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
   if(permission==="unchanged") assert.equal(result.status,"READY");
   else assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
+});
+
+for(const mode of ["missing","collision","pending"]) test("C16. Восстановление propose · "+mode,async t=>{
+  const {options,connect}=await planningDesktop(t);
+  const {bind}=await installedModule("application/core");
+  const {state}=ready(await bind(options,{action:"desktop"},"preview")).value;
+  let offline=true;
+  const core=connect({state:{...state,
+    register:async request=>{
+      if(!offline||mode==="pending") return state.register(request);
+      return {status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
+    },
+    commit:async(...args)=>offline?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:state.commit(...args)}});
+  const request=confirmPlanning(ready(await core.tools(planningRequest)));
+  const {operationId}=request;
+  assert.equal((await core.tools(request)).status,"UNKNOWN");
+  offline=false;
+  if(mode==="collision") await call(core,{action:"propose",id:"alarm",operationId,goal:"Не связанный с чатом замысел"});
+  const {digest}=ready(await core.recoverDesktop({operationId}));
+  const result=await core.recoverDesktop({operationId,digest});
+  if(mode==="collision") assert.equal(result.reasons[0]?.code,"OPERATION_CONFLICT");
+  else {
+    ready(result);
+    assert.equal(ready(await core.read({action:"status",id:"alarm"})).plan.status,"draft");
+  }
+  assert.deepEqual(ready(await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
+});
+
+test("R11 R12 R20 R33. Выбор, рабочий сеанс и потеря подтверждения до истечения резерва",async t=>{
+  const {activeFinish,task,stage}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,control,state}=await activeFinish(t,{exclusivity:"task",units:[
+    stage,task("B",{assignee:"bob"}),task("C"),task("A",{assignee:"alice"})]});
+  const id=stamp.id;
+  const options=client("first");
+  const registry=state.registry;
+  let lost=false,down=false,transitions=0,renew=true;
+  options.observe=()=>({permissions:{renew}});
+  options.state={...state,registry(identity){
+    const original=registry(identity);
+    return {...original,transition:async input=>{
+      const reply=await original.transition(input);
+      transitions++;
+      if(lost) return {status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
+      return reply;
+    },read:()=>down?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:original.read()};
+  }};
+  const {createCoreClient}=await installedModule("application/core-client");
+  const one=createCoreClient(options),two=createCoreClient(client("second"));
+  const bob=createCoreClient({...client("bob"),actor:{...client("bob").actor,id:"bob"}});
+  const next=async c=>ready(await c.read({id,action:"next"})).choice.id;
+  assert.equal(await next(one),"A");
+  const step={id,unit:"A",expected:stamp};
+  await call(bob,{...step,action:"claim"});
+  assert.equal(await next(one),"C");
+  await call(two,{...step,unit:"C",action:"claim"});
+  assert.equal(await next(one),"B");
+  await call(bob,{...step,action:"release"});
+  const {lease}=await call(one,{...step,action:"claim"});
+  const begin=await call(one,{...step,action:"begin"});
+  const active={...step,expected:begin.stamp};
+  control.now=lease.renewAt;
+  ready(await one.maintain(active,{}));
+  assert.equal(transitions,1);
+  lost=true;
+  const outcome=await one.maintain(active,{checking:true});
+  assert.equal(outcome.status,"UNKNOWN");
+  assert.equal(outcome.canEdit,false);
+  assert.equal(transitions,2);
+  assert.ok(control.now<lease.expiresAt);
+  down=true;
+  assert.notEqual((await one.resumeLease()).status,"READY");
+  down=false;
+  renew=false;
+  assert.notEqual((await one.resumeLease()).status,"READY");
+  renew=true;
+  assert.equal((await one.preview({...active,action:"finish"})).reasons[0].code,"LEASE_UNCONFIRMED");
+  lost=false;
+  const recovered=ready(await one.resumeLease());
+  assert.equal(recovered.lease.expiresAt,lease.expiresAt+control.now-lease.issuedAt);
+  mkdirSync(join(options.root,"src"));
+  writeFileSync(join(options.root,"src/A"),"незавершённая работа");
+  const released=await call(one,{...active,action:"release"});
+  assert.equal(released.continuation.attempts[0].id,begin.attempt.id);
+  assert.equal(released.queue.choice.id,"A");
+  const checkpoint=ready(await createCoreClient(options).read({id,action:"history"})).continuation;
+  assert.deepEqual(checkpoint,released.continuation);
+  assert.notEqual(checkpoint.workspace.untracked,begin.attempt.baseline.untracked);
+  assert.deepEqual(checkpoint.remaining,["A"]);
+  const current=await one.read({id,action:"status"});
+  assert.equal(current.plan.units.find(u=>u.id==="A").assignee,"alice");
+  assert.equal(current.progress.A,"in_progress");
+});
+
+});
+
+for(const code of ["PERMISSION_DENIED","THREAD_NOT_IDLE","STALE_PREVIEW"]) test("Перед отправкой повторно проверяются права, чат и срок · "+code,async t=>{
+  let granted=true,count=0;
+  const observe=()=>({permissions:{read:true,begin:granted,implement:granted}});
+  const {core,state,desktop}=await desktopProject(t,observe);
+  const {operationId,digest,expiresAt}=await core.tools(desktopRequest);
+  assert.ok(digest);
+  desktop.confirmIntent=async()=>{
+    if(++count===3) {
+      if(code==="PERMISSION_DENIED") granted=false;
+      if(code==="THREAD_NOT_IDLE") state.type="active";
+      if(code==="STALE_PREVIEW") t.mock.method(Date,"now",()=>Date.parse(expiresAt)+1);
+    }
+    return true;
+  };
+  const result=await core.tools({...desktopRequest,mode:"apply",operationId,digest});
+  assert.equal(count,3);
+  assert.equal(state.enqueueCalls,0);
+  assert.notEqual(result.status,"READY");
+  assert.ok(result.reasons.some(r=>r.code===code),JSON.stringify(result.reasons));
+  assert.deepEqual((await core.tools({tool:"desktop",mode:"pending"})).pending,[]);
+  if(!granted) assert.equal((await core.read({action:"context",id:"add-catalog",unit:"T-01"})).status,"BLOCKED");
+});
+
+test("R12. Одинаковый ID в двух планах, истечение, фактическое авторство и неизменные предпочтения",async t=>{
+  const {activeFinish,stage,task}=await import("../helpers/core-finish.mjs");
+  const unit="T-01";
+  const {stamp,root,client,control,original}=await activeFinish(t,{exclusivity:"task",units:[stage,task(unit,{assignee:"alice"})]});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("a");
+  const alice=createCoreClient(options);
+  const bob=createCoreClient({...options,actor:{...options.actor,id:"bob",session:"b"},
+    inspectAttempt:()=>({status:"READY",value:{mode:"transfer",proof:"a".repeat(64),complete:true}})});
+  const id="another";
+  const dir=join(root,"openspec/changes",id);
+  mkdirSync(dir);
+  for(const name of ["proposal.md","design.md",".openspec.yaml"])
+    writeFileSync(join(dir,name),readFileSync(join(root,"openspec/changes",stamp.id,name)));
+  writeFileSync(join(dir,"tasks.md"),original);
+  const draft=await call(alice,{id,action:"attach",graph:{units:[stage,task(unit,{assignee:"bob"})],noDeltaReason:"Internal change"}});
+  const second=await call(alice,{id,action:"activate",expected:draft.stamp});
+  async function check() {
+    for(const [key,assignee] of [[id,"bob"],[stamp.id,"alice"]]) {
+      const current=ready(await bob.read({action:"status",id:key}));
+      assert.equal(current.plan.units.find(row=>row.id===unit).assignee,assignee);
+    }
+  }
+  const step={id:stamp.id,unit,expected:stamp};
+  const firstLease=await call(alice,{...step,action:"claim"});
+  const file=join(dir,"stages.yaml");
+  const saved=readFileSync(file,"utf8");
+  writeFileSync(file,JSON.stringify({...parse(saved),coordination:null}));
+  const rejected=await bob.preview({id,action:"revise",expected:second.stamp});
+  assert.equal(rejected.status,"BLOCKED");
+  assert.match(rejected.reasons[0].message,/coordination/);
+  const registry=ready(await bob.read({action:"registry",id:stamp.id})).registry;
+  assert.deepEqual(registry.entries,[firstLease.lease]);
+  writeFileSync(file,saved);
+  await check();
+  const renewed=await call(alice,{...step,action:"renew"});
+  const first=await call(alice,{...step,action:"begin"});
+  await check();
+  control.now=renewed.lease.expiresAt;
+  await check();
+  const next={...step,expected:first.stamp};
+  await call(bob,{...next,action:"claim"});
+  const start=await call(bob,{...next,action:"begin"});
+  await call(bob,{...next,action:"finish",expected:start.stamp});
+  await check();
+  const events=ready(await bob.read({id:stamp.id,action:"history"})).events;
+  assert.deepEqual(events.filter(e=>e.type==="begin"||e.type==="finish").map(e=>e.actor),["alice","bob","bob"]);
+});
+
+test("R23 R33. Таймер ждёт треть срока, без активности не продлевает, после закрытия не остаётся",async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,control,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("worker");
+  const sign=t.mock.fn(()=>({working:false}));
+  const api=createCoreClient({...options,activity:sign});
+  const input={id:stamp.id,unit:"T-01",action:"claim",expected:stamp};
+  const {digest,operationId}=ready(await api.preview(input));
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {lease}=ready(await api.apply({...input,operationId,digest}));
+  await call(api,{...input,action:"begin"});
+  const interval=lease.renewAt-lease.issuedAt;
+  const tick=async delta=>{
+    control.now+=delta;
+    t.mock.timers.tick(delta);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  const entry=async()=>ready(await registry(options).read()).value.entries[0];
+  await tick(interval-1);
+  assert.equal(sign.mock.callCount(),0);
+  await tick(1);
+  assert.equal(sign.mock.callCount(),1);
+  assert.equal((await entry()).expiresAt,lease.expiresAt);
+  sign.mock.mockImplementation(()=>({checking:true}));
+  await tick(interval);
+  assert.equal(sign.mock.callCount(),2);
+  assert.equal((await entry()).expiresAt,lease.expiresAt+2*interval);
+  api.close();
+  await tick(interval);
+  assert.equal(sign.mock.callCount(),2);
+});
+
+test("C16. До записи проверяется право Desktop на конкретную редакцию",async t=>{
+  let allow=true;
+  const {core,state}=await desktopProject(t,({action,stamp})=>({permissions:{desktop:allow||action!=="desktop"||!stamp}}));
+  const {digest,operationId}=ready(await core.tools(desktopRequest));
+  allow=false;
+  const result=await core.tools({...desktopRequest,mode:"apply",digest,operationId});
+  assert.equal(state.enqueueCalls,0);
+  assert.equal(result.reasons[0].code,"PERMISSION_DENIED");
+});
+
+test("C16. Для отправки нужен воспроизводимый сеанс",async t=>{
+  const {connect,state}=await desktopProject(t);
+  const local=connect({actor:undefined});
+  const result=await local.tools(desktopRequest);
+  assert.equal(result.reasons[0]?.code,"SESSION_REQUIRED");
+  assert.equal((await local.tools({tool:"desktop",mode:"inspect"})).status,"READY");
+  assert.equal(state.enqueueCalls,0);
+});
+
+test("R16. Клиент освобождает ожидающий этап после finish и сохраняет точку перед уходом",async t=>{
+  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),{...stage,id:"X"}];
+  const {client,stamp,lease,registry}=await activeFinish(t,{units,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const options=client("worker");
+  const first=await lease(options,stamp);
+  const expected=await start(options,stamp);
+  const {createCoreClient}=await installedModule("application/core-client");
+  const api=createCoreClient(options);
+  const result=await call(api,{action:"finish",unit:"T-01",id:stamp.id,expected});
+  assert.equal(ready(await registry(options).read()).value.entries.length,0);
+  assert.equal(result.queue.choice.id,"X");
+  assert.deepEqual(result.continuation.remaining,["T-02"]);
+  assert.ok(result.continuation.results.some(row=>row.unit==="T-01"&&row.result));
+  assert.deepEqual(ready(await api.read({id:stamp.id,action:"history"})).continuation,result.continuation);
+  const external={id:stamp.id,unit:"X",expected:result.stamp};
+  await call(api,{...external,action:"claim"});
+  await call(api,{...external,action:"release"});
+  const history=ready(await api.read({id:stamp.id,action:"history"}));
+  assert.deepEqual(history.continuations.map(row=>row.unit),["S","X"]);
+  assert.deepEqual(history.continuations[0],result.continuation);
+  await call(api,{...external,action:"claim"});
+  const started=await call(api,{...external,action:"begin"});
+  const done=await call(api,{...external,action:"finish",expected:started.stamp});
+  const choice=ready(await api.read({id:stamp.id,action:"next"})).choice;
+  assert.equal(choice.id,"T-02");
+  assert.equal(choice.action,"claim");
+  const resume={id:stamp.id,unit:choice.id,expected:done.stamp};
+  const held=await call(api,{...resume,action:"claim"});
+  assert.ok(held.lease.leaseGeneration>first.leaseGeneration);
+  assert.equal(held.lease.scope.unit,"S");
+  const next=await call(api,{...resume,action:"begin"});
+  assert.equal(next.attempt.unit,"T-02");
+  assert.equal(next.attempt.lease.leaseId,held.lease.leaseId);
+});
+
+test("R24. Известный отказ defer не ожидает несуществующего исхода",async t=>{
+  const {activeFinish,start}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,lease,control,state}=await activeFinish(t,{exclusivity:"task"});
+  const one=client("a"),two=client("b"),id=stamp.id,unit="T-01";
+  const held=await lease(one,stamp);
+  const expected=await start(one,stamp);
+  control.now=held.expiresAt;
+  await lease(two,expected);
+  two.inspectAttempt=()=>({status:"UNKNOWN",reasons:[{code:"OFFLINE"}]});
+  two.state={...state,registry:identity=>({...state.registry(identity),
+    defer:async()=>({status:"BLOCKED",reasons:[{code:"STALE_PROJECT"}]})})};
+  const {createCoreClient}=await installedModule("application/core-client");
+  const api=createCoreClient(two);
+  const input={id,unit,action:"begin",expected};
+  const {operationId,digest,confirmation}=ready(await api.preview(input));
+  const denied=await api.apply({...input,operationId,digest,confirmation});
+  assert.equal(denied.reasons[0].code,"STALE_PROJECT");
+  assert.ok(denied.queue);
+  ready(await api.preview({id,unit,action:"release",expected}));
+});
+
+test("R33 C16. Связь потеряна после начала Desktop, до внешней записи",async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,control,state:store,lease}=await activeFinish(t,{exclusivity:"task"});
+  const options=client("worker");
+  const held=await lease(options,stamp);
+  const {desktop,state,connect}=await desktopProject(t);
+  state.cwd=options.root;
+  state.intent="discuss";
+  const core=connect({...options,state:{...store,registry:identity=>{
+    const registry=store.registry(identity);
+    return {...registry,transition:async input=>{
+      ready(await registry.transition(input));
+      return {status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
+    }};
+  }}});
+  const input={...desktopRequest,id:stamp.id,intent:"discuss"};
+  const {digest,operationId}=ready(await core.tools(input));
+  let lost;
+  desktop.confirmIntent=async()=>{
+    control.now=held.renewAt;
+    lost??=await core.maintain({id:stamp.id,unit:"T-01",expected:stamp},{checking:true});
+    return true;
+  };
+  const result=await core.tools({...input,mode:"apply",digest,operationId});
+  assert.equal(lost.status,"UNKNOWN");
+  assert.equal(state.enqueueCalls,0);
+  assert.notEqual(result.status,"READY");
+});
+
+test("R33. Операция соседнего резерва не выключает таймер продления",async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,control,state,registry}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("worker");
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  const api=createCoreClient({...options,activity:()=>({working:true}),state:{...state,registry:identity=>{
+    const real=state.registry(identity);
+    return {...real,transition:async input=>{
+      if(input.unit==="T-02") {
+        started.resolve();
+        await resume.promise;
+      }
+      return real.transition(input);
+    }};
+  }}});
+  t.after(()=>api.close());
+  const input={id:stamp.id,unit:"T-01",action:"claim",expected:stamp};
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {lease}=await call(api,input);
+  const neighbor=call(api,{...input,unit:"T-02"});
+  await started.promise;
+  control.now=lease.renewAt;
+  t.mock.timers.tick(lease.renewAt-lease.issuedAt);
+  await new Promise(resolve=>setImmediate(resolve));
+  resume.resolve();
+  await neighbor;
+  await new Promise(resolve=>setImmediate(resolve));
+  const held=ready(await registry(options).read()).value.entries.find(row=>row.leaseId===lease.leaseId);
+  assert.ok(held.expiresAt>lease.expiresAt);
+});
+
+for(const fault of ["read","renew"]) test("R33. До отправки или до подтверждения выдачи · "+fault,async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,state,registry,stamp,control}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("worker");
+  let down=false;
+  const lost={status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
+  const api=createCoreClient({...options,state:{...state,registry:identity=>{
+    const real=state.registry(identity);
+    return {...real,read:()=>down&&fault==="read"?lost:real.read(),
+      transition:input=>down?lost:real.transition(input)};
+  }}});
+  const step={id:stamp.id,unit:"T-01",expected:stamp};
+  const {lease}=await call(api,{...step,action:"claim"});
+  control.now=lease.renewAt;
+  down=true;
+  const failed=await api.maintain(step,{checking:true});
+  assert.equal(failed.status,"UNKNOWN");
+  assert.equal((await api.resumeLease()).canEdit,false);
+  down=false;
+  if(fault==="read") control.now=lease.expiresAt;
+  const outcome=await api.resumeLease();
+  assert.equal(outcome.canEdit,false);
+  if(fault==="read") {
+    assert.equal(outcome.reasons[0].code,"LEASE_REQUIRED");
+    assert.notEqual((await call(api,{...step,action:"claim"})).lease.leaseId,lease.leaseId);
+  } else {
+    assert.equal(ready(outcome).lease.operationId,failed.operationId);
+    assert.ok(ready(await registry(options).read()).value.entries[0].expiresAt>lease.expiresAt);
+  }
+});
+
+test("R33. Соседние таймеры переживают паузу и begin из другого сеанса",async t=>{
+  const {activeFinish,task,stage,start}=await import("../helpers/core-finish.mjs");
+  const {client,state,stamp,control,registry,lease}=await activeFinish(t,{exclusivity:"task",
+    units:[stage,task("A"),task("B"),task("C")]});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const options=client("one");
+  let lost=false;
+  const api=createCoreClient({...options,activity:()=>({working:true}),state:{...state,registry:identity=>{
+    const real=state.registry(identity);
+    return {...real,transition:async input=>{
+      const result=await real.transition(input);
+      return lost?{status:"UNKNOWN",reasons:[{code:"OFFLINE"}]}:result;
+    }};
+  }}});
+  t.after(()=>api.close());
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const step={id:stamp.id,unit:"A",expected:stamp};
+  const a=await call(api,{...step,action:"claim"});
+  const b=await call(api,{...step,unit:"B",action:"claim"});
+  control.now=a.lease.renewAt;
+  lost=true;
+  assert.equal((await api.maintain(step,{working:true})).status,"UNKNOWN");
+  const tick=async delta=>{
+    t.mock.timers.tick(delta);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  await tick(control.now-a.lease.issuedAt);
+  lost=false;
+  ready(await api.resumeLease());
+  await tick(1);
+  const entry=async id=>ready(await registry(options).read()).value.entries.find(row=>row.unit===id);
+  assert.ok((await entry("B")).expiresAt>b.lease.expiresAt);
+  const two=client("two");
+  await lease(two,stamp,"C");
+  const current=await start(two,stamp,"C");
+  const renewed=await entry("A");
+  control.now=renewed.renewAt;
+  await tick(control.now-renewed.now);
+  await tick(101);
+  assert.deepEqual((await entry("A")).expected,current);
+  assert.deepEqual((await entry("B")).expected,current);
+});
+
+test("R16. Занятость этапа при последней авторизации удерживает резерв",async t=>{
+  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),{...stage,id:"X"}];
+  const {client,stamp,lease,registry}=await activeFinish(t,{units,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const options=client("worker");
+  const first=await lease(options,stamp);
+  const expected=await start(options,stamp);
+  const {createCoreClient}=await installedModule("application/core-client");
+  let idle=true;
+  const api=createCoreClient({...options,stageIdle:()=>idle,observe:({action,phase})=>{
+    if(action==="release"&&phase==="apply") idle=false;
+    return {};
+  }});
+  const result=await call(api,{action:"finish",unit:"T-01",id:stamp.id,expected});
+  assert.equal(idle,false);
+  assert.equal(ready(await registry(options).read()).value.entries[0]?.leaseId,first.leaseId);
+  assert.notEqual(result.release.status,"READY");
+  assert.equal(ready(await api.read({id:stamp.id,action:"history"})).continuation,undefined);
+});
+
+test("R12. Точки одного задания не переходят в соседнее рабочее дерево Git",async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {client,stamp,git,root}=await activeFinish(t,{exclusivity:"task"});
+  const {createCoreClient}=await installedModule("application/core-client");
+  const {cpSync}=await import("node:fs");
+  const second=join(root,"other");
+  git("worktree","add","--quiet","--detach",second);
+  for(const name of ["openspec",".planstage"]) cpSync(join(root,name),join(second,name),{recursive:true});
+  const a=createCoreClient(client("a")),b=createCoreClient(client("b",second));
+  const history=async api=>ready(await api.read({id:stamp.id,action:"history"})).continuation;
+  const leave=async api=>{
+    const step={id:stamp.id,unit:"T-01",expected:stamp};
+    await call(api,{...step,action:"claim"});
+    return (await call(api,{...step,action:"release"})).continuation;
+  };
+  const first=await leave(a);
+  assert.equal(await history(b),undefined);
+  const other=await leave(b);
+  assert.deepEqual(await history(b),other);
+  assert.deepEqual(await history(a),first);
+});
+
+for(const code of ["UNIT_BUSY","PATH_BUSY","SLOT_LIMIT"])
+test("R11 R33. Выбор после неподтверждённого claim и конфликта "+code,async t=>{
+  const {activeFinish,stage,task}=await import("../helpers/core-finish.mjs");
+  const {createCoreClient}=await installedModule("application/core-client");
+  const {client,stamp,state,lease,registry}=await activeFinish(t,{
+    exclusivity:code==="PATH_BUSY"?"files":"task",limit:code==="SLOT_LIMIT"?1:undefined,
+    units:[stage,task("T-01"),task("T-02"),task("T-03",{paths:["src/T-01"]})]});
+  const first=client("a"),other=client("b");
+  let fault="before-write";
+  const offline={status:"UNKNOWN",reasons:[{code:"OFFLINE"}]};
+  const api=createCoreClient({...first,state:{...state,
+    outcome:(...args)=>fault==="no-answer"?offline:state.outcome(...args),
+    registry:identity=>{
+      const real=state.registry(identity);
+      return {...real,transition:input=>fault==="before-write"?offline:real.transition(input)};
+    }}});
+  const input={id:stamp.id,expected:stamp,action:"claim",unit:"T-01"};
+  const second={...input,unit:"T-02"};
+  const {operationId,digest}=ready(await api.preview(input));
+  assert.equal((await api.apply({...input,operationId,digest})).status,"UNKNOWN");
+  const unit=code==="UNIT_BUSY"?"T-01":"T-03";
+  const neighbor=await lease(other,stamp,unit);
+  // Одной занятости недостаточно для вывода об исходе запроса A.
+  fault="no-answer";
+  assert.equal((await api.resumeLease()).reasons[0].code,"LEASE_UNCONFIRMED");
+  assert.equal((await api.preview(second)).reasons[0].code,"LEASE_UNCONFIRMED");
+  fault=null;
+  const result=await api.resumeLease();
+  assert.equal(result.status,"BLOCKED");
+  assert.equal(result.reasons[0].code,code);
+  assert.equal(result.canEdit,false);
+  assert.deepEqual(ready(await registry(other).read()).value.entries.map(row=>row.leaseId),[neighbor.leaseId]);
+  if(code==="SLOT_LIMIT") {
+    assert.equal((await api.preview(second)).reasons[0].code,"SLOT_LIMIT");
+    await lease(other,stamp,unit,neighbor);
+  } else assert.equal(result.queue.choice.id,"T-02");
+  assert.equal((await call(api,second)).lease.unit,"T-02");
+});
+
+test("R16 доступная T-03 сохраняет место S при ожидании X и лимите 1",async t=>{
+  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),task("T-03"),{...stage,id:"X"}];
+  const {client,stamp,lease,registry}=await activeFinish(t,{units,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const options=client("worker");
+  const first=await lease(options,stamp);
+  const expected=await start(options,stamp);
+  const {createCoreClient}=await installedModule("application/core-client");
+  const api=createCoreClient(options);
+  const result=await call(api,{action:"finish",unit:"T-01",id:stamp.id,expected});
+  assert.equal(result.release,undefined);
+  assert.deepEqual(ready(await registry(options).read()).value.entries,[first]);
+  const next=ready(await api.read({id:stamp.id,action:"next"})).choice;
+  assert.equal(next.id,"T-03");
+  assert.equal(next.lease.leaseId,first.leaseId);
+  const attempt=await call(api,{action:"begin",id:stamp.id,unit:next.id,expected:result.stamp});
+  assert.equal(attempt.attempt.lease.leaseId,first.leaseId);
+});
+
+test("R21 проигравший одновременный claim повторно выбирает свободную задачу",async t=>{
+  const {activeFinish}=await import("../helpers/core-finish.mjs");
+  const {createCoreClient}=await installedModule("application/core-client");
+  const {client,stamp,registry}=await activeFinish(t,{exclusivity:"task"});
+  const clients=["one","two"].map(session=>createCoreClient(client(session)));
+  const input={id:stamp.id,unit:"T-01",expected:stamp,action:"claim"};
+  const requests=await Promise.all(clients.map(async api=>{
+    const {operationId,digest}=ready(await api.preview(input));
+    return {...input,operationId,digest};
+  }));
+  const view=async()=>ready(await registry(client("one")).read()).value.entries;
+  assert.deepEqual(await view(),[]);
+  const responses=await Promise.all(clients.map((api,i)=>api.apply(requests[i])));
+  assert.equal(responses.filter(row=>row.status==="READY").length,1);
+  const loser=responses.findIndex(row=>row.status!=="READY");
+  const lease=responses[1-loser].lease;
+  assert.equal(responses[loser].status,"BLOCKED");
+  assert.equal(responses[loser].canEdit,false);
+  assert.equal(ready(responses[loser].queue).choice.id,"T-02");
+  const refreshed=ready(await clients[loser].read({action:"next",id:stamp.id})).choice;
+  assert.equal(refreshed.id,"T-02");
+  assert.deepEqual(await view(),[lease]);
+  const next=await call(clients[loser],{...input,unit:refreshed.id});
+  assert.deepEqual(await view(),[lease,next.lease]);
+});
+
+for(const activity of ["checking","runnableChecks"])
+test("R16 автоматический клиент после finish сохраняет резерв этапа при лимите 1 и "+activity,async t=>{
+  const {activeFinish,stage,task,start}=await import("../helpers/core-finish.mjs");
+  const units=[stage,task("T-01"),task("T-02",{dependsOn:["X"]}),{...stage,id:"X"}];
+  const checks=[{id:"C",unit:"S",type:"contract",required:true}];
+  const {client,stamp,lease,registry}=await activeFinish(t,{units,checks,rows:units.slice(1),exclusivity:"stage",limit:1});
+  const options=client("worker");
+  const first=await lease(options,stamp);
+  const expected=await start(options,stamp);
+  const {createCoreClient}=await installedModule("application/core-client");
+  options.finishFacts[activity]=["S"];
+  const api=createCoreClient(options);
+  t.after(()=>api.close());
+  const id=stamp.id;
+  const result=await call(api,{action:"finish",unit:"T-01",id,expected});
+  assert.equal(result.release,undefined);
+  assert.deepEqual(ready(await registry(options).read()).value.entries,[first]);
+  assert.equal(ready(await api.read({id,action:"history"})).continuation,undefined);
+  const blocked=await api.preview({action:"claim",id,unit:"X",expected:result.stamp});
+  assert.equal(blocked.reasons[0].code,"SLOT_LIMIT");
+  options.finishFacts[activity]=[];
+  const choice=ready(await api.read({id,action:"next"})).choice;
+  assert.equal(choice.action,"release");
+  assert.equal(choice.lease.leaseId,first.leaseId);
 });

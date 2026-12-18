@@ -1,7 +1,0 @@
-version: 1
-id: editorial
-nodes:
-  - id: scope
-    template: intro
-  - id: tasks
-    dependsOn: [scope]

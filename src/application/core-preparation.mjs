@@ -3,7 +3,7 @@ import {safe} from "../config/roots.mjs";
 import {withVerifiedBinding,trackVerified} from "./core-root.mjs";
 import {runOpenSpec} from "./core-openspec.mjs";
 import {bindingProof,changeFiles} from "./core-change-files.mjs";
-import {policyProof,readProjectConfig} from "../kernel/project.mjs";
+import {policyProof,readBoundProject} from "../kernel/project.mjs";
 import {prepareMaterials} from "../kernel/planning/preparation.mjs";
 import {same} from "../kernel/planning/common.mjs";
 import {failure,sha256,digest} from "../kernel/hash.mjs";
@@ -14,7 +14,7 @@ async function savedDraft(options,context,files) {
   const {binding,schemaHash}=context;
   const {state,projectBinding}=options;
   if(!state||!projectBinding) return failure("DRAFT_UNAVAILABLE","UNKNOWN");
-  const project=readProjectConfig(options.root,projectBinding,binding);
+  const project=readBoundProject(options,binding);
   if(project.status!=="READY") return project;
   const policy=await state.project();
   if(policy.status!=="READY") return policy;

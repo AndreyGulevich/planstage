@@ -48,6 +48,11 @@ export function hasExecutionWaits(plan, policy) {
   }))
 }
 
+/**
+ * @param input
+ * @param out
+ * @param {{groups?:string[][],scopes?:Map<string,Set<string>>,results?:ReturnType<typeof requiredWork>}} [options]
+ */
 export function checkWaits({ plan, policy }, out, { groups = [], scopes, results = requiredWork(plan) } = {}) {
   const sequential = policy.execution?.order === 'sequential'
   if (groups.length && !plan.units.some(u => !u.retired && u.dependsOn?.length)) return
@@ -144,7 +149,7 @@ function cycleFailure(cycle) {
     row.key.project + '/' + row.key.id + '/' + row.id + ' (' + row.event + ')').join(' → '),{path,events})
 }
 
-export function buildWaits(plan,links=[]) {
+export function buildWaits(plan,links=[],executionRevision=plan.revision) {
   const workspace = workspaceWaits(plan,links)
   if (workspace.status !== 'READY') return workspace
   const {plans,blocks} = workspace.value
@@ -225,7 +230,15 @@ export function buildWaits(plan,links=[]) {
     edges.push(edge)
   }
   const cycle = findCycle(nodes.values())
-  return cycle ? cycleFailure(cycle) : {status:'READY',value:{edges,blocks}}
+  if (cycle) return cycleFailure(cycle)
+  if (executionRevision === plan.revision) return {status:'READY',value:{edges,blocks}}
+
+  // Привязка и проверка циклов выполнены по исходным снимкам. После
+  // перехода меняется только конец, принадлежащий текущему поколению
+  // изменяемого плана. Номера редакций других планов остаются прежними.
+  const endpoint = ref => plans.get(waitKey(ref.key)) === plan ? {...ref,revision:executionRevision} : ref
+  const bind = edge => ({...edge,from:endpoint(edge.from),to:endpoint(edge.to)})
+  return {status:'READY',value:{edges:edges.map(bind),blocks:blocks.map(bind)}}
 }
 
 // Проверяем внешние входы и выходы после свёртки, включая условия после

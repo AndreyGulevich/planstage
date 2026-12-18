@@ -2,6 +2,7 @@ import { stageSections } from "./stages.mjs";
 import { createInterface } from "node:readline/promises";
 import { readFileSync } from "node:fs";
 import { createPlanStage } from "../index.js";
+import { usesCoreSetup } from "../application/init.js";
 import { migrationReport } from "../application/builder.mjs";
 
 function showPreview(result) {
@@ -14,6 +15,8 @@ function showPreview(result) {
 export async function runBuilder(root, args, json) {
   const [cmd, op] = args;
   if (cmd === "migration-report" && args.length === 1) return migrationReport(root);
+  if (cmd === "create" && usesCoreSetup(root))
+    throw Error("Мастер прежних форматов недоступен. Для Core выполните planstage create --help.");
   const { builder:b, workspace } = createPlanStage({ root });
   if (cmd === "catalog" && args.length === 1) return b.catalog();
   if (

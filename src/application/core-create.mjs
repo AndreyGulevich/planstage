@@ -4,63 +4,15 @@ import {join} from "node:path";
 import {parse,stringify} from "yaml";
 import {safe,stat} from "../config/roots.mjs";
 import {proposeBindings} from "../kernel/planning/authoring.mjs";
-import {readProjectConfig,readStageGraph} from "../kernel/project.mjs";
+import {readBoundProject,readStageGraph} from "../kernel/project.mjs";
 import {resolveSettings} from "../kernel/settings.mjs";
 import {coreEvent,snapshotEntries} from "../kernel/revisions.mjs";
 import {trackVerified,withVerifiedBinding} from "./core-root.mjs";
 import {changeIntent,archivePath,bindingInputs,bindingProof,changeFiles,policyProof,fileDiff,requireChange,verifyCurrent,writeChange} from "./core-change-files.mjs";
 
-import { createPlanStageCore } from "./core.mjs";
-import { installation } from "./installation.js";
-import { digest, failure, sha256 } from "../kernel/hash.mjs";
-import { canonicalPath } from "../kernel/layout.mjs";
-import { bindTasks, validId } from "../kernel/document.mjs";
-import { git, legacyWriteBlocked, lockedAsync } from "../storage/transactions.mjs";
-
-// Обычная команда сохраняет черновик. Активация требует заполненных задач
-// и отдельной проверки готовности по правилам проекта.
-export async function createCoreDraft(options, input) {
-  const { name, slug, issue, base, schema, type, operationId, digest, dryRun } = input;
-  if (!validId(slug) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
-      ![name, issue, base, schema, type].every(value => value === undefined ||
-        (value.trim() && !/[\r\n\0]/.test(value)))) throw Error("Проверьте параметры плана");
-  // После переноса доступом управляет журнал Core. До него потеря старой
-  // конфигурации при наличии привязки или манифеста не означает новый проект.
-  if (!legacyWriteBlocked(options.root)) {
-    const state = installation(options.root);
-    if (state.kind === "uncertain") return failure(state.reason, "UNKNOWN");
-  }
-  const documents = { issue };
-  if (base) {
-    const sha = git(options.root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}");
-    if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha)) throw Error("Проверьте SHA базы");
-    documents.base = base + " " + sha;
-  }
-  const api = createPlanStageCore(options);
-  const request = { action: "propose", id: slug, title: name, goal: name, documents,
-    ...(schema && { schema }), ...(type && { type }), ...(operationId && { operationId }) };
-  let result;
-  if (digest) {
-    result = await api.apply({ ...request, digest });
-  } else {
-    result = await api.preview(request);
-    if (!dryRun && result.status === "READY") {
-      result = await api.apply({ ...request, operationId: result.operationId, digest: result.digest });
-    } else if (!dryRun && operationId && result.reasons?.[0]?.code === "OPERATION_CONFLICT") {
-      // Повтор после потери ответа. Только apply сверяет весь исходный запрос.
-      const prior = await api.recover({ operationId });
-      if (prior.status === "READY" && prior.action === "propose" && prior.digest)
-        result = await api.apply({ ...request, digest: prior.digest });
-      else if (prior.status === "UNKNOWN") return prior;
-    }
-  }
-  if (result.reasons?.[0]?.code === "MIGRATION_REQUIRED")
-    return failure("MIGRATION_REQUIRED", result.status, "Проверьте перенос проекта через planstage core migrate inspect --json.");
-  if (!result.plan) return result;
-  const path = result.plan.layout === "directory" ? "docs/plans/" + slug + "/plan.md" : canonicalPath(slug);
-  const actor = result.plan.history.at(-1).actor;
-  return { ...result, path, slug, actor, schemaVersion: result.plan.version, dryRun: Boolean(dryRun) };
-}
+import {digest,failure,sha256} from "../kernel/hash.mjs";
+import {bindTasks,validId} from "../kernel/document.mjs";
+import {lockedChange} from "../storage/transactions.mjs";
 
 const ok=value=>({status:"READY",value});
 const same=(a,b)=>digest(a)===digest(b);
@@ -136,7 +88,7 @@ async function buildPreview(options,input,operationId) {
   }
   return withVerifiedBinding(options,input,context=>attempt(async()=>{
     const {binding,change,schemaHash}=context;
-    const project=unwrap(readProjectConfig(options.root,projectBinding,binding));
+    const project=unwrap(readBoundProject(options,binding));
     if(project.coordination?.registry==="shared" && !state.shared) unwrap(failure("STATE_UNAVAILABLE","UNKNOWN"));
     const policy=policyProof(options,project);
     const current=unwrap(await state.project());
@@ -153,7 +105,7 @@ async function buildPreview(options,input,operationId) {
     }
     const before=create?{}:files;
     if(before["stages.yaml"]) saved=unwrap(readStageGraph(binding,{...projectBinding,id,
-      fingerprint:binding.fingerprint,graphHash:sha256(before["stages.yaml"])}));
+      fingerprint:binding.fingerprint,graphHash:sha256(before["stages.yaml"])},options.policy?.declarations));
     const effective=unwrap(resolveSettings(project,saved,patch,options.policy?.constraints));
     if(before["stages.yaml"]) requireChange(same(saved,effective.graph),"GRAPH_MISMATCH");
     let tasks=[],after=files;
@@ -261,10 +213,11 @@ export function applyChange(options,input) {
       const request=graph?row.request:{expected:row.stamp,operationId,digest:fingerprint};
       const events=row.events??[coreEvent(request,"prepare",choice.actor,{action:body.action,snapshot:ref,
         ...(snapshot.after["stages.yaml"]&&{graphHash:sha256(Buffer.from(snapshot.after["stages.yaml"],"base64"))})})];
-      return lockedAsync(binding.root,async lock=>{
+      return lockedChange(binding.root,async lock=>{
         const current=unwrap(await state.inspect(row.stamp));
         requireChange(same(current.stamp,row.stamp)&&current.status===(graph?"draft":"preparing")&&
           current.pending.some(p=>same(p.request,row.request)),"STALE_REGISTRATION");
+        if(options.recheck) unwrap(await options.recheck());
         writeChange(options,binding,snapshot,lock);
         const proof=graph?{operationId,digest:fingerprint,status:"READY",sha256:ref.sha256}:undefined;
         const stamp=unwrap(await state.commit(request,events,proof));

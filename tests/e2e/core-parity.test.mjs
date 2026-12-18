@@ -1,588 +1,572 @@
 import test from "node:test";
-import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
-import {mkdirSync,mkdtempSync,readFileSync,readdirSync,renameSync,rmSync,statSync,writeFileSync} from "node:fs";
+import {readFileSync,unlinkSync} from "node:fs";
 import {join} from "node:path";
-import {tmpdir} from "node:os";
-import {execFileSync,spawnSync} from "node:child_process";
-import {fileURLToPath} from "node:url";
-import {interrupted} from "./core-document-faults.mjs";
-import {startUI} from "../../dist/cli/ui.mjs";
-import {createPlanStageCore,coreDecision} from "../../dist/index.js";
+import {installedModule} from "../helpers/openspec.mjs";
+import {catalog,ready,snapshot,call} from "../helpers/core-public.mjs";
 
-const cli=fileURLToPath(new URL("../../bin/planstage.mjs",import.meta.url));
-const ready=result=>{assert.equal(result.status,"READY",JSON.stringify(result.reasons));return result;};
-const id="timer",unit="A",goal="Таймер",reason="Проверка",path="input.md";
-const draft={goal,units:[{id:unit,title:"Проверить",kind:"stage"}]};
-const original="# Таймер\r\nРучной текст\r\n- [x] Проверить\r\n- [ ] Проверить\r\n";
-const mapping={0:"A",1:"B"};
-const operationId="missing",digest="0".repeat(64);
-function snapshot(root) {
-  return readdirSync(root,{recursive:true}).sort().map(p=>[p,statSync(join(root,p)).isFile()?readFileSync(join(root,p),"base64"):null]);
-}
-async function fixture(t) {
-  const root=mkdtempSync(join(tmpdir(),"planstage-parity-"));
-  t.after(()=>rmSync(root,{force:true,recursive:true}));
-  execFileSync("git",["init","--quiet"],{cwd:root});
-  writeFileSync(join(root,path),original);
-  const api=createPlanStageCore({root});
-  const app=await startUI(root,{core:{}});
-  t.after(()=>app.close());
-  const {origin,hash}=new URL(app.url);
-  async function post(route,body,token) {
-    const res=await fetch(origin+"/api/"+route,{method:"POST",body:JSON.stringify(body),
-      headers:{origin,"content-type":"application/json",authorization:"Bearer "+token}});
-    assert.equal(res.status,200);
-    return res.json();
-  }
-  const {token}=await post("session",{key:hash.slice(1)});
-  async function parity(method,input,{unchanged=true}={}) {
-    const before=unchanged&&snapshot(root);
-    const {action,tool,...params}=input;
-    const args=["core",tool??action??"recover","--json"];
-    if(tool&&params.mode) {args.push(params.mode);delete params.mode;}
-    if(["preview","apply"].includes(method)) args.push("--"+method);
-    const label=args.join(" ")+" "+JSON.stringify(params);
-    const expected=await api[method](input);
-    const subprocess=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:"utf8",input:JSON.stringify(params)});
-    assert.equal(subprocess.status,{READY:0,BLOCKED:1,UNKNOWN:2}[expected.status],label+" "+subprocess.stderr);
-    const command=JSON.parse(subprocess.stdout);
-    const web=await post("core",{method,input},token);
-    function summary(result) {
-      const row=r=>r&&({status:r.status,done:r.done,total:r.total,codes:r.reasons?.map(reason=>reason.code),subject:r.subject,
-        nextActions:r.nextActions,action:r.action,unit:r.unit?.id??r.unit,id:r.id??r.plan?.id});
-      return JSON.parse(JSON.stringify({...row(result),execution:row(result.axes?.execution),confirmed:row(result.axes?.confirmed),
-        accepted:result.axes?.accepted?.state,decision:row(result.decision),next:row(result.next),
-        partial:result.partial,issues:result.issues,documents:result.inventory?.documents,
-        eligible:result.eligible?.map(row),plans:result.plans?.map(row),nextNodes:result.nextNodes?.map(row),
-        phase:result.phase,rolledBack:result.rolledBack,importSource:result.importSource,completion:row(result.completion),
-        selectionMode:result.selectionMode,selection:result.selection?.map(r=>r.id),
-        ...(input.action==="context"&&{text:result.text,attempts:result.attempts,omitted:result.omitted,reviews:result.reviews}),
-        archive:result.archive,operations:result.operations,capabilities:result.capabilities,settings:result.settings,dependencies:result.dependencies}));
-    }
-    assert.deepEqual(summary(command),summary(expected),"CLI "+label);
-    assert.deepEqual(summary(web),summary(expected),"UI "+label);
-    if(unchanged) assert.deepEqual(snapshot(root),before,label);
-    return expected;
-  }
-  async function execute(input) {
-    const {operationId,digest}=ready(await api.preview(input));
-    return ready(await api.apply({...input,operationId,digest}));
-  }
-  return {api,root,parity,execute};
-}
+import {spawnSync} from "node:child_process";
+import {randomBytes} from "node:crypto";
+import {pathToFileURL} from "node:url";
+import {bin} from "../helpers/packed.mjs";
 
-test("Каталог перечисляет входы переходов, включая обязательные связи",async t=>{
-  const {api}=await fixture(t);
+test("P44 add-catalog через публичный API, новая сессия сохраняет разметку и не наследует свидетельства",async t=>{
+  const {root,id,unit,request,path,options,open,api,original}=await catalog(t);
+  const before=snapshot(root);
+  const initial=ready(await api.read({action:"status",id}));
+  assert.equal(initial.managed,false);
+  const preview=ready(await api.preview(request));
+  assert.equal(preview.diff.find(f=>f.path==="tasks.md").after,original.replace("1.1 ","1.1 T-01 "));
+  assert.deepEqual(snapshot(root),before);
+  const draft=ready(await api.apply({...request,operationId:preview.operationId,digest:preview.digest}));
+  const activated=await call(api,{action:"activate",id,expected:draft.stamp});
+  const next=ready(await api.read({action:"next",id}));
+  assert.equal(next.choice.id,unit);
+  const previous=ready(await api.read({action:"status",id}));
+  const begin=await call(api,{action:"begin",id,unit,expected:activated.stamp});
+  assert.equal(begin.canEdit,true);
+  const other=open({actor:{...options.actor,session:"b"},finishFacts:undefined});
+  const status=ready(await other.read({action:"status",id}));
+  assert.deepEqual(status.stamp,begin.stamp);
+  assert.equal(status.plan.version,6);
+  assert.deepEqual(status.tasks,previous.tasks);
+  assert.deepEqual(status.scope,previous.scope);
+  assert.deepEqual(status.plan.units,previous.plan.units);
+  assert.equal(readFileSync(join(root,path+"tasks.md"),"utf8"),original.replace("1.1 ","1.1 T-01 "));
+  assert.equal(status.progress[unit],"in_progress");
+  assert.notEqual((await other.preview({action:"finish",id,unit,expected:begin.stamp})).status,"READY");
+  const finish=await call(api,{action:"finish",id,unit,expected:begin.stamp});
+  assert.equal(readFileSync(join(root,path+"tasks.md"),"utf8"),original.replace("1.1 ","1.1 T-01 ").replace("[ ]","[x]"));
+  assert.equal(finish.stamp.revision,begin.stamp.revision);
+  assert.equal(ready(await other.read({id,action:"history"})).events.at(-1).type,"finish");
+});
+
+test("Каталог операций v6 и недоверенный ввод",async t=>{
+  const {api,root,request}=await catalog(t);
+  const before=snapshot(root);
   const {operations}=ready(await api.read({action:"catalog"}));
-  for(const [action,key] of Object.entries({block:"reason",revert:"reference",supersede:"replacement","follow-up":"previous"})) {
-    const op=operations.find(o=>o.id===action);
-    assert.ok(op.inputs.includes(key),action+"."+key);
-    assert.equal(op.parameters.find(p=>p.name===key).required,true);
-  }
-});
-
-// Список примеров независим от описания API. Для запросов без обязательных
-// полей нет отрицательного варианта. У инструментов остаётся обязательный mode.
-const reads={list:{query:"таймер"},catalog:{},explore:{query:"таймер"},doctor:{},inspectImport:{path,mapping},
-  status:{id},context:{id,unit},next:{id},history:{id},evaluate:{id,operation:"begin",params:{unit}},
-  checks:{id},continue:{id},receipt:{id:"closed",generation:1},candidates:{id,unit},compare:{id,baseKind:"previous"}};
-const changes={propose:{...draft,id:"draft"},create:{...draft,id:"new"},activate:{id:"pending"},
-  revise:{id,change:{goal:"Новая цель"},reason},layout:{id,layout:"directory"},begin:{id,unit},finish:{id,unit},
-  block:{id,reason},resume:{id:"paused",reason},claim:{id,unit},release:{id,unit},assign:{id,unit,assignee:"user"},
-  review:{id,decision:"approved"},verify:{id},deliver:{id,reference:"proof",reason},link:{id,source:"git",target:"main",externalId:"A"},
-  accept:{id,decision:"approved"},complete:{id},archive:{id:"closed"},restore:{id:"archived"},cancel:{id,reason},
-  rollback:{...draft,id:"undo",reason,previous:"closed",checks:[{id:"check",type:"unit"}]},
-  reopen:{id:"closed",reason},retire:{id,unit,reason},revert:{id:"closed",reference:"pr-1",reason},transfer:{id,owner:"user",reason},
-  sync:{id,delta:"D"},supersede:{id,replacement:"closed",reason},"follow-up":{...draft,id:"other",previous:id}};
-const install={clients:["codex"]}, extension={id:"module"};
-const steps=[{id:"one",project:"other",target:"main",expected:"a",revision:"b"}];
-const desktop={id,unit,thread:"local",intent:"execute"};
-const settingsChange={language:"en",layout:"directory"};
-const tools={settings:{inspect:{},preview:{change:settingsChange},apply:{change:settingsChange,operationId,digest}},
-  clients:{list:{},preview:install,apply:{...install,operationId,digest}},
-  extensions:{list:{},validate:{},inspect:extension,enable:extension,disable:extension,
-    preview:{...extension,target:id},apply:{...extension,target:id,operationId,digest}},
-  migrate:{inspect:{},preview:{},apply:{operationId,digest},verify:{operationId},rollback:{operationId}},
-  workspace:{inspect:{},preview:{steps},apply:{steps,operationId,digest},recover:{steps,operationId,digest}},
-  desktop:{inspect:{},preview:desktop,apply:{...desktop,operationId,digest}}};
-const modes={context:["minimal","focused","stage","full","adaptive"],verify:["plan","focused","affected","stage","full","final"],
-  recover:["finish","rollback"]};
-
-test("API, CLI и обработчик UI согласны для каждого чтения, просмотра, режима инструмента и восстановления",async t=>{
-  const {api,parity,execute}=await fixture(t);
-  for(const name of [id,"pending","closed","paused","archived"])
-    await execute({...draft,id:name,action:name==="pending"?"propose":"create"});
-  await execute({action:"block",id:"paused",reason});
-  await execute({action:"cancel",id:"archived",reason});
-  await execute({action:"archive",id:"archived"});
-  await execute({action:"finish",id:"closed",unit});
-  await execute({action:"complete",id:"closed"});
-  const {operations}=ready(await parity("read",{action:"catalog"}));
-  assert.deepEqual(operations.map(o=>o.id).sort(),[...Object.keys(reads),...Object.keys(changes),...Object.keys(tools),"recover"].sort());
-  for(const op of operations) {
-    assert.deepEqual(op.inputs,op.parameters.map(p=>p.name),op.id);
-    assert.ok(Array.isArray(op.alternatives));
-    if(!op.available) assert.ok(op.reasons.length&&op.alternatives.some(a=>operations.find(o=>o.id===a)?.available));
-    const {id:action,kind}=op;
-    const method={tool:"tools",change:"preview",read:"read",recovery:"recover"}[kind];
-    const expectedModes=tools[action]?Object.keys(tools[action]):modes[action]??[];
-    assert.deepEqual(op.modes.toSorted(),expectedModes.toSorted(),action);
-    for(const mode of op.modes.length?op.modes:[undefined]) {
-      const params=kind==="tool"?tools[action][mode]:kind==="recovery"?{operationId}:(reads[action]??changes[action]);
-      const input={...params,...(kind==="tool"?{tool:action}:kind==="recovery"?{}:{action}),...(mode&&{mode})};
-      if(action==="verify"&&["focused","stage"].includes(mode)) input.focus=unit;
-      if(action==="verify"&&mode==="plan") Object.assign(input,{selectionMode:"focused",focus:unit});
-      for(const field of Object.keys(input)) if(!["action","tool"].includes(field))
-        assert.ok(op.inputs.includes(field),action+"."+field);
-      const result=await parity(method,input);
-      assert.ok(["READY","BLOCKED","UNKNOWN"].includes(result.status));
-      if(action==="revert") {
-        assert.equal(result.status,"UNKNOWN");
-        assert.equal(result.reasons[0].code,"REVERSION_REQUIRED");
-      } else if(action==="verify"&&mode==="affected") {
-        assert.equal(result.status,"UNKNOWN");
-        assert.equal(result.reasons[0].code,"COVERAGE_UNKNOWN");
-      } else if(kind==="read"&&!["candidates","compare"].includes(action) ||
-          kind==="change"&&!["claim","release","assign","deliver","link","accept","complete","transfer","sync"].includes(action)) {
-        ready(result);
-      }
-      if(action==="extensions"&&["preview","apply"].includes(mode)) {
-        assert.equal(result.status,"UNKNOWN");
-        assert.equal(result.reasons[0].code,"EXTENSION_RESULT");
-      } else if(kind==="tool"&&["clients","extensions"].includes(action)&&["validate","list","preview"].includes(mode)) ready(result);
-      if(action==="status") {ready(result);assert.equal(result.completion.status,"BLOCKED");}
-      if(action==="recover") assert.equal(result.reasons[0].code,"OPERATION_NOT_FOUND");
-      const required=op.parameters.filter(p=>p.required&&Object.hasOwn(input,p.name));
-      if(!required.length) {assert.equal(kind,"read");continue;}
-      const missing=required.at(-1).name;
-      const invalid={...input};
-      delete invalid[missing];
-      assert.notEqual((await parity(method,invalid)).status,"READY",action+" without "+missing);
+  const ids=new Set(operations.map(r=>r.id));
+  for(const name of ["attach","prepare-graph","revise","claim","renew","begin","finish","verify","accept","complete","withdraw","recover"])
+    assert.ok(ids.has(name),name);
+  for(const name of ["sync","assign","layout","migrate","transfer","inspectImport"]) assert.ok(!ids.has(name),name);
+  for(const operation of operations) {
+    assert.ok(operation.nextActions.every(a=>typeof a==="string"));
+    if(operation.kind==="change") {
+      assert.ok(operation.inputs.includes("digest"));
+      assert.notEqual((await api.apply({action:operation.id})).status,"READY");
     }
   }
-  const input={action:"block",...changes.block};
-  const view=ready(await api.preview(input));
-  const confirm={...input,operationId:view.operationId,digest:view.digest};
-  const {reason:omitted,...incomplete}=confirm;
-  assert.notEqual((await parity("apply",incomplete)).status,"READY");
-  ready(await parity("apply",confirm,{unchanged:false}));
-  ready(await parity("recover",{operationId:view.operationId,mode:"finish"}));
-  const preview=ready(await api.tools({tool:"clients",mode:"preview",...install}));
-  const request={tool:"clients",mode:"apply",...install,digest:preview.digest,operationId:preview.operationId};
-  assert.notEqual((await parity("tools",{...request,clients:undefined})).status,"READY");
-  ready(await parity("tools",request,{unchanged:false}));
-  assert.equal(ready(await parity("read",{action:"status",id})).plan.status,"blocked");
-});
-
-test("Импорт сверяет байты и выбранную карту, создаёт только отдельный черновик",async t=>{
-  const {root,api,parity}=await fixture(t);
-  const inspect={action:"inspectImport",path};
-  const ambiguous=await parity("read",inspect);
-  assert.equal(ambiguous.reasons[0].code,"AMBIGUOUS_IMPORT");
-  const source=ready(await parity("read",{...inspect,mapping}));
-  const importSource={path,mapping,digest:source.digest};
-  const input={action:"propose",id,goal,importSource};
-  const view=ready(await parity("preview",input));
-  assert.deepEqual(view.plan.units.map(u=>[u.id,u.progress]),[["A","pending"],["B","pending"]]);
-  assert.match(view.plan.documents.imported.text,/Ручной текст/);
-  const apply={...input,operationId:view.operationId,digest:view.digest};
-  for(const invalid of [{...importSource,mapping:{}},{...importSource,mapping:{0:"B",1:"A"}},
-    {...importSource,digest:undefined}])
-    assert.notEqual((await parity("apply",{...apply,importSource:invalid})).status,"READY");
-  assert.notEqual((await api.preview({...input,action:"create"})).status,"READY");
-  assert.notEqual((await api.preview({...input,units:draft.units})).status,"READY");
-  writeFileSync(join(root,path),original.replaceAll("\r\n","\n"));
-  assert.notEqual((await parity("apply",apply)).status,"READY");
-  assert.equal(ready(await api.read()).plans.length,0);
-  writeFileSync(join(root,path),original);
-  const next=ready(await api.preview(input));
-  const result=ready(await parity("apply",{...input,operationId:next.operationId,digest:next.digest},{unchanged:false}));
-  assert.equal(result.plan.status,"draft");
-  assert.equal(readFileSync(join(root,path),"utf8"),original);
-  assert.equal(ready(await api.read({action:"status",id})).plan.units[0].progress,"pending");
-});
-
-test("Подтверждённое восстановление импорта повторно сверяет исходник и направление",async t=>{
-  for(const mode of modes.recover) {
-    const {api,root,parity}=await fixture(t);
-    const {digest:source}=ready(await api.read({action:"inspectImport",path,mapping}));
-    const input={action:"propose",id,goal,layout:"directory",importSource:{path,mapping,digest:source}};
-    const {operationId,digest}=ready(await api.preview(input));
-    await interrupted(root,1,()=>api.apply({...input,operationId,digest}));
-    const request={operationId,mode};
-    const view=ready(await parity("recover",request));
-    assert.equal(view.phase,"pending");
-    const apply={...request,digest:view.digest};
-    assert.notEqual((await parity("recover",{...apply,mode:mode==="finish"?"rollback":"finish"})).status,"READY");
-    assert.notEqual((await parity("recover",{...apply,operationId:undefined})).status,"READY");
-    writeFileSync(join(root,path),original+"Правка");
-    assert.equal((await parity("recover",apply)).reasons[0].code,"STALE_IMPORT");
-    writeFileSync(join(root,path),original);
-    const latest=ready(await parity("recover",request));
-    ready(await parity("recover",{...request,digest:latest.digest},{unchanged:false}));
-    assert.equal(ready(await api.read()).plans.length,mode==="finish"?1:0);
-  }
-});
-
-test("B06. Новый просмотр отката после удаления или изменения исходника не блокирует проект",async t=>{
-  const utf16=Buffer.from("\uFEFF"+original,"utf16le");
-  for(const bytes of [utf16,null,Buffer.from(original+"Новое требование")]) {
-    const {api,root,parity,execute}=await fixture(t);
-    const {digest:source}=ready(await api.read({action:"inspectImport",path,mapping}));
-    const input={action:"propose",id,goal,layout:"directory",importSource:{path,mapping,digest:source}};
-    const {operationId,digest}=ready(await api.preview(input));
-    await interrupted(root,1,()=>api.apply({...input,operationId,digest}));
-    const request={operationId,mode:"rollback"};
-    const previous=ready(await parity("recover",request));
-    if(bytes===null) rmSync(join(root,path));
-    else writeFileSync(join(root,path),bytes);
-    const fresh=ready(await parity("recover",request));
-    assert.equal((await parity("recover",{operationId,mode:"finish"})).reasons[0].code,"STALE_IMPORT");
-    assert.notEqual((await parity("recover",{...request,digest:previous.digest})).status,"READY");
-    assert.notEqual(fresh.digest,previous.digest);
-    assert.equal(fresh.importSource.source,bytes===null?null:createHash("sha256").update(bytes).digest("hex"));
-    const result=ready(await parity("recover",{...request,digest:fresh.digest},{unchanged:false}));
-    assert.equal(result.rolledBack,true);
-    if(bytes===null) assert.ok(!readdirSync(root).includes(path));
-    else assert.deepEqual(readFileSync(join(root,path)),bytes);
-    await execute({...draft,id:"another",action:"create"});
-  }
-});
-
-test("B06. Вложенный маркер в примере Markdown не открывает список задач",async t=>{
-  const {api,root}=await fixture(t);
-  const ticks=String.fromCharCode(96);
-  for(const [open,inner] of [[ticks.repeat(4),ticks.repeat(3)],["~~~",ticks.repeat(3)],["~~~","~~~example"]]) {
-    writeFileSync(join(root,path),[open,inner,"- [x] Пример",inner,open,"- [ ] Задача"].join("\n"));
-    const result=ready(await api.read({action:"inspectImport",path}));
-    assert.deepEqual(result.proposals.map(p=>p.title),["Задача"]);
-    const preview=ready(await api.preview({action:"propose",id,goal,importSource:{path,mapping:{},digest:result.digest}}));
-    assert.deepEqual(preview.plan.units.map(u=>u.title),["Задача"]);
-    assert.match(preview.plan.documents.imported.text,/Пример/);
-  }
-});
-
-test("B06. Связи используют те же основания, что и допуск",async t=>{
-  const {root,execute,parity}=await fixture(t);
-  await execute({action:"create",id,goal,units:[{id:"A",title:"A"},{id:"B",title:"B",dependsOn:["A"]},
-    {id:"C",title:"C",dependsOn:[{id:"A",condition:"verified"}]}]});
-  const result=ready(await parity("read",{action:"status",id}));
-  for(const [key,condition,status] of [["B","done","BLOCKED"],["C","verified","UNKNOWN"]]) {
-    const [row]=result.dependencies[key];
-    assert.deepEqual(row,{id:"A",condition,status,reasons:result.eligible.find(r=>r.id===key).reasons});
-  }
-  await execute({action:"finish",unit:"A",id});
-  for(const verified of [false,true]) {
-    const api=createPlanStageCore({root,observe:()=>({dependencies:{A:{verified}}})});
-    const {dependencies,eligible}=ready(await api.read({action:"status",id}));
-    assert.equal(dependencies.B[0].status,"READY");
-    assert.equal(dependencies.C[0].status,verified?"READY":"BLOCKED");
-    assert.equal(eligible.find(r=>r.id==="C").status,dependencies.C[0].status);
-    assert.deepEqual(dependencies.A,[]);
-  }
-});
-
-test("B06. Настройки проверяют исходные байты, сохраняют ручной текст и влияют только на новые планы",async t=>{
-  const {root,execute,parity}=await fixture(t);
-  await execute({...draft,id,action:"create"});
-  const file=join(root,".planstage/core.yaml");
-  const original=readFileSync(join(root,"docs/plans/timer.md"));
-  const body="\uFEFF"+readFileSync(file,"utf8").replaceAll("\n","\r\n")+"# Заметка\r\nschema: lightweight\r\n";
-  writeFileSync(file,body);
-  const preview={tool:"settings",mode:"preview",change:settingsChange};
-  for(const change of [{sources:{}},{actor:{}},{trustedPolicy:"a"},{coordination:{}},{execution:{}},{storage:{}},
-    {layout:"outside"},{language:"xx"},{...settingsChange,identity:"bob"}])
-    assert.equal((await parity("tools",{...preview,change})).status,"BLOCKED");
-  const confirm=async()=>{
-    const {digest,operationId}=ready(await parity("tools",preview));
-    return {...preview,mode:"apply",digest,operationId};
-  };
-  const stale=await confirm();
-  writeFileSync(file,body.replaceAll("\r\n","\n"));
-  assert.equal((await parity("tools",stale)).reasons[0].code,"STALE_PREVIEW");
-  writeFileSync(file,body+"# Ещё одна правка\r\n");
-  const request=await confirm();
-  ready(await parity("tools",request,{unchanged:false}));
-  ready(await parity("tools",request));
-  const saved=readFileSync(file,"utf8");
-  assert.ok(saved.startsWith("\uFEFF")&&!/(?<!\r)\n/.test(saved));
-  assert.match(saved,/# Заметка\r\nschema: lightweight/);
-  assert.match(saved,/# Ещё одна правка/);
-  const inspect=ready(await parity("tools",{tool:"settings",mode:"inspect"}));
-  assert.equal(inspect.settings.language.value,"en");
-  assert.equal(inspect.settings.layout.source,"local");
-  assert.deepEqual(readFileSync(join(root,"docs/plans/timer.md")),original);
-  assert.equal((await execute({...draft,id:"next",action:"create"})).plan.layout,"directory");
-});
-
-test("B06. Для записи настроек нужно отдельное действующее право",async t=>{
-  const {root}=await fixture(t);
-  const input={tool:"settings",mode:"preview",change:{language:"en"}};
-  const policy={storage:{layout:"file"}};
-  let permissions={read:true,manageSettings:true};
-  const options={root,policy,observe:()=>({permissions})};
-  const api=createPlanStageCore(options);
-  const inspect=()=>api.tools({tool:"settings",mode:"inspect"});
-  const {settings}=ready(await inspect());
-  assert.equal(settings.layout.source,"policy");
-  assert.equal(settings.layout.status,"BLOCKED");
-  assert.equal((await api.tools({...input,change:settingsChange})).status,"BLOCKED");
-  const {digest,operationId}=ready(await api.tools(input));
-  const request={...input,mode:"apply",digest,operationId};
-  const before=snapshot(root);
-  for(const [value,status] of [[false,"BLOCKED"],[undefined,"UNKNOWN"]]) {
-    permissions={read:true,...(value!==undefined&&{manageSettings:value})};
-    assert.equal(ready(await inspect()).settings.language.status,status);
-    assert.equal((await api.tools(request)).status,status);
-    assert.deepEqual(snapshot(root),before);
-  }
-  permissions={read:true,manageSettings:true};
-  ready(await api.tools(request));
-  assert.equal(ready(await createPlanStageCore(options).tools({tool:"settings",mode:"inspect"})).settings.language.value,"en");
-});
-
-test("B06. Повторная проверка права непосредственно перед записью настроек",async t=>{
-  const {root}=await fixture(t);
-  const input={tool:"settings",mode:"preview",change:{layout:"directory"}};
-  let calls=0;
-  const observe=({action,phase})=>({permissions:{manageSettings:action==="manageSettings"&&
-    (phase!=="apply"||++calls===1)}});
-  const api=createPlanStageCore({root,observe});
-  const {digest,operationId}=ready(await api.tools(input));
-  const request={...input,mode:"apply",digest,operationId};
-  assert.equal((await api.tools(request)).reasons[0].code,"PERMISSION_DENIED");
-  assert.equal(calls,2);
-  assert.ok(!readdirSync(root).includes(".planstage"));
-  assert.equal((await api.recover({operationId})).reasons[0].code,"OPERATION_NOT_FOUND");
-  const actor={id:"user",actions:["read"]};
-  assert.equal((await createPlanStageCore({root,actor}).tools(input)).reasons[0].code,"ACTION_DENIED");
-});
-
-test("B06. Состояние связи берётся из наблюдения begin для конкретного шага",async t=>{
-  const {root,execute}=await fixture(t);
-  await execute({action:"create",id,goal,units:[{id:"A",title:"A"},
-    {id:"C",title:"C",dependsOn:[{id:"A",condition:"verified"}]}]});
-  for(const [check,status] of [[({action})=>action==="status","BLOCKED"],[({unit})=>unit==="C","READY"],
-    [({action})=>action==="status"?true:undefined,"UNKNOWN"]]) {
-    let calls=0;
-    const observe=scope=>{
-      if(scope.action==="begin"&&scope.unit==="C") calls++;
-      return {dependencies:{A:{verified:check(scope)}}};
-    };
-    const api=createPlanStageCore({root,observe});
-    const result=ready(await api.read({action:"status",id}));
-    const begin=result.eligible.find(r=>r.id==="C").decisions.begin;
-    assert.equal(begin.status,status);
-    assert.deepEqual(result.dependencies.C,[{id:"A",condition:"verified",status,reasons:begin.reasons}]);
-    assert.equal(calls,1);
-  }
-  const verified=createPlanStageCore({root,observe:()=>({dependencies:{A:{verified:true}}})});
-  const input={id,action:"finish",unit:"C"};
-  const {digest,operationId}=ready(await verified.preview(input));
-  ready(await verified.apply({...input,digest,operationId}));
-  const completed=ready(await verified.read({action:"status",id}));
-  assert.equal(completed.dependencies.C[0].status,"READY");
-  assert.ok(!completed.eligible.some(r=>r.id==="C"));
-});
-
-for(const kind of ["claim","review"]) test("B06. Локальные настройки не отменяют "+kind,async t=>{
-  const {root}=await fixture(t);
-  const policy=kind==="claim"?{coordination:{mode:"self",registry:"local",identity:"local"}}:
-    {review:{plan:{required:true,sources:["user"]}}};
-  const api=createPlanStageCore({root,policy});
-  const apply=async change=>{
-    const input={id,...change};
-    const {digest,operationId}=ready(await api.preview(input));
-    return ready(await api.apply({...input,digest,operationId}));
-  };
-  if(kind==="claim") {
-    await apply({...draft,action:"create"});
-    await apply({action:"claim",unit});
-  } else {
-    await apply({...draft,action:"propose"});
-    await apply({action:"review",decision:"approved"});
-    await apply({action:"activate"});
-  }
-  const input={id,action:"finish",unit};
-  const {operationId,digest}=ready(await api.preview(input));
-  for(const change of [kind==="claim"?{layout:"directory"}:{language:"en"},{language:"ru",layout:"file"}]) {
-    const preview={tool:"settings",mode:"preview",change};
-    const result=ready(await api.tools(preview));
-    ready(await api.tools({...preview,mode:"apply",digest:result.digest,operationId:result.operationId}));
-    assert.equal((await api.apply({...input,operationId,digest})).reasons[0].code,"STALE_PREVIEW");
-    ready(await createPlanStageCore({root,policy}).preview(input));
-  }
-  const file=join(root,".planstage/core.yaml");
-  writeFileSync(file,readFileSync(file,"utf8")+"execution:\n  order: sequential\n");
-  const denied=await api.preview(input);
-  assert.equal(denied.status,"BLOCKED");
-  assert.ok(denied.reasons.some(r=>r.code===(kind==="claim"?"STALE_ASSIGNMENT":"APPROVAL_STALE")));
-});
-
-test("B06. Прежние отпечатки назначений и ревью с явными настройками сохраняют значимые ограничения",()=>{
-  const plan={project:"demo",id,generation:1,status:"active",units:[{id:unit,kind:"task",progress:"pending"}]};
-  const actor={id:"alice"};
-  const policy={coordination:{mode:"self",registry:"local"},review:{plan:{required:true,sources:["user"]}},
-    storage:{root:"docs"}};
-  // Форма прежнего полного SHA-256 в каноническом порядке ключей.
-  const legacy={coordination:policy.coordination,language:"ru",review:policy.review,storage:{layout:"file",root:"docs"}};
-  const policyDigest=createHash("sha256").update(JSON.stringify(legacy)).digest("hex");
-  const record={policyDigest,generation:1,revision:coreDecision.decisionRevision(plan)};
-  const facts={registry:{version:1,entries:[{...record,project:"demo",plan:id,unit,actor:actor.id}]},
-    reviews:[{...record,id:"bob",subject:"plan",source:"user",authorized:true,decision:"approved"}]};
-  const inspect=policy=>coreDecision.decide({plan,policy,actor,facts,action:"implement",unit});
-  ready(inspect(policy));
-  const next={...policy,language:"en",storage:{...policy.storage,layout:"directory"}};
-  ready(inspect(next));
-  assert.equal(coreDecision.decisionPolicyDigest(next),coreDecision.decisionPolicyDigest(policy));
-  const changed=inspect({...next,storage:{...next.storage,root:"other"}});
-  for(const code of ["STALE_ASSIGNMENT","APPROVAL_STALE"]) assert.ok(changed.reasons.some(r=>r.code===code));
-});
-
-test("C06. Редакция формы защищает просмотр и запись в API, CLI и UI",async t=>{
-  const {parity,api,execute}=await fixture(t);
-  await execute({action:"create",...draft,id,goal:"60"});
-  const status=async()=>ready(await api.read({action:"status",id}));
-  const expectedRevision=(await status()).revisions.files;
-  const input={action:"revise",id,expectedRevision,change:{title:"Сеанс",goal:"60"},reason:"Меняю только название"};
-  const {digest,operationId}=ready(await parity("preview",input));
-  await execute({action:"revise",id,change:{goal:"90"},reason});
-  for(const result of [await parity("preview",input),await parity("apply",{...input,digest,operationId})]) {
-    assert.equal(result.reasons[0].code,"STALE_REVISION");
-    assert.equal(result.status,"BLOCKED");
-  }
-  const current=await status();
-  assert.equal(current.plan.goal,"90");
-  const refreshed={...input,expectedRevision:current.revisions.files,change:{title:"Сеанс"}};
-  ready(await parity("preview",refreshed));
-  await execute(refreshed);
-  const saved=(await status()).plan;
-  assert.equal(saved.goal,"90");
-  assert.equal(saved.title,"Сеанс");
-});
-
-for(const code of ["INVALID_HEADER","PLAN_MISSING","DUPLICATE_PLAN"])
-test("C06. Отказ после просмотра без записи и выдачи данных при "+code,async t=>{
-  const {root,parity,api,execute}=await fixture(t);
-  await execute({action:"create",...draft,id});
-  const expectedRevision=ready(await api.read({action:"status",id})).revisions.files;
-  const input={action:"revise",id,expectedRevision,change:{title:"Сеанс"},reason};
-  const {digest,operationId}=ready(await api.preview(input));
-  const file=join(root,"docs/plans/timer.md");
-  if(code==="INVALID_HEADER") writeFileSync(file,"---\ntitle: [\n---\nПосторонние данные");
-  if(code==="PLAN_MISSING") renameSync(file,file+".bak");
-  if(code==="DUPLICATE_PLAN") {
-    mkdirSync(join(root,"docs/plans/timer"));
-    writeFileSync(join(root,"docs/plans/timer/plan.md"),"Посторонние данные");
-  }
-  const rejected=await parity("apply",{...input,digest,operationId});
-  assert.equal(rejected.reasons[0].code,code);
-  assert.equal(rejected.plan,undefined);
-  assert.doesNotMatch(JSON.stringify(rejected),/Посторонние данные/);
-});
-
-test("C14. Раздельные права begin и finish совпадают с оценкой операции и выбором этапа",async t=>{
-  const {root}=await fixture(t);
-  const policy={coordination:{permissions:{begin:["alice"]}}};
-  const api=createPlanStageCore({root,policy});
-  const input={action:"create",id,...draft};
-  const view=ready(await api.preview(input));
-  ready(await api.apply({...input,operationId:view.operationId,digest:view.digest}));
-  const before=snapshot(root);
-  for(const [client,expected] of [[api,"BLOCKED"],[createPlanStageCore({root,policy,actor:{id:"alice"}}),"READY"]]) {
-    const status=ready(await client.read({action:"status",id}));
-    const {begin,finish}=status.eligible[0].decisions;
-    assert.equal(begin.status,expected);
-    assert.equal(finish.status,"READY");
-    for(const [operation,row] of Object.entries({begin,finish})) {
-      const evaluation=await client.read({action:"evaluate",operation,id,params:{unit}});
-      assert.equal(row.status,evaluation.status);
-      assert.deepEqual(row.reasons,evaluation.reasons);
-    }
-    assert.equal(status.next?.id,expected==="READY"?unit:undefined);
-    assert.equal((await client.read({action:"next",id})).status,expected);
-    assert.equal((await client.read({action:"context",id,unit})).status,expected);
-  }
+  for(const field of ["project","actor","facts","observe","policy","provider","importSource","layout","state","evidence"])
+    assert.equal((await api.preview({...request,[field]:{}})).status,"BLOCKED",field);
   assert.deepEqual(snapshot(root),before);
 });
 
-for(const code of ["INVALID_CHECKLIST","DUPLICATE_PLAN"])
-test("C15. CLI и HTTP сохраняют исправный план и показывают в doctor "+code,async t=>{
-  const {root,execute,parity}=await fixture(t);
-  await execute({action:"create",...draft,id});
-  await execute({action:"create",id:"broken",goal,units:[{id:"ST-01",kind:"stage",title:"Шаг"}]});
-  const path=join(root,"docs/plans/broken.md");
-  const text=readFileSync(path,"utf8");
-  if(code==="INVALID_CHECKLIST") writeFileSync(path,text.replace("<!-- unit:ST-01 -->",""));
-  else {
-    mkdirSync(join(root,"docs/plans/broken"));
-    writeFileSync(join(root,"docs/plans/broken/plan.md"),text);
+test("Общая версия API связывает проверку, приёмку и закрытие. Повтор и восстановление возвращают один протокол",async t=>{
+  const {request,id,unit,open,put,path,original}=await catalog(t);
+  const result="a".repeat(64);
+  const api=open({outcomeFacts:{result},publication:{authorize:()=>true,assess:()=>({result})}});
+  const {stamp}=await call(api,request);
+  const active=await call(api,{action:"activate",id,expected:stamp});
+  const checks=ready(await api.read({action:"checks",id}));
+  assert.deepEqual(checks.selected,[]);
+  await call(api,{action:"verify",id,expected:active.stamp});
+  const finish=await call(api,{action:"finish",unit,id,expected:active.stamp});
+  ready(await api.read({action:"delivery",id}));
+  const accepted=await call(api,{action:"accept",id,expected:finish.stamp});
+  const input={action:"complete",id,expected:accepted.stamp};
+  const {operationId,digest,bundle}=ready(await api.preview(input));
+  assert.equal(bundle.expected.id,id);
+  const complete=ready(await api.apply({...input,operationId,digest}));
+  assert.match(complete.receipt.sha256,/^[a-f0-9]{64}$/);
+  assert.deepEqual(ready(await api.apply({...input,operationId,digest})).receipt,complete.receipt);
+  assert.deepEqual(ready(await api.recover({expected:accepted.stamp,operationId,digest})).receipt,complete.receipt);
+  assert.deepEqual(ready(await api.read({action:"receipt",id})).receipt,complete.receipt);
+  assert.equal(ready(await api.read()).history[0].archived,true);
+
+  put(path+".openspec.yaml","schema: spec-driven\nskip_specs: true\n");
+  put(path+"tasks.md",original);
+  const next=await call(open({now:()=>new Date(Date.now()+86400000)}),request);
+  assert.equal(next.stamp.generation,2);
+  const receipt={action:"receipt",id,generation:1};
+  const restrict=generation=>open({observe:({stamp})=>({permissions:{receipt:stamp?.generation!==generation}})});
+  const denied=await restrict(1).read(receipt);
+  assert.equal(denied.status,"BLOCKED");
+  assert.equal(denied.receipt,undefined);
+  assert.deepEqual(ready(await restrict(2).read(receipt)).receipt,complete.receipt);
+  let observed;
+  ready(await open({observe:({stamp})=>{observed=stamp;return {};}}).read(receipt));
+  assert.deepEqual(observed,complete.stamp);
+});
+
+test("Отмена и перенос архива имеют собственные подтверждения",async t=>{
+  const {request,id,open,put,path,original}=await catalog(t);
+  const api=open({archiveFacts:{required:false},publication:{authorize:()=>true}});
+  const {stamp}=await call(api,request);
+  const cancelled=await call(api,{action:"cancel",id,expected:stamp,reason:"Требования изменились"});
+  const view=ready(await api.read());
+  assert.deepEqual(view.plans,[]);
+  assert.equal(view.history[0].status,"cancelled");
+  assert.equal(view.history[0].present,true);
+  const archive={action:"archive",id,expected:cancelled.stamp};
+  const preview=ready(await api.preview(archive));
+  assert.equal(preview.bundle.skipSpecs,true);
+  assert.equal(preview.bundle.cancellation.reason,"Требования изменились");
+  ready(await api.apply({...archive,operationId:preview.operationId,digest:preview.digest}));
+  assert.equal(ready(await api.read()).history[0].present,false);
+  put(path+".openspec.yaml","schema: spec-driven\nskip_specs: true\n");
+  put(path+"tasks.md",original);
+  const reopened=ready(await api.read());
+  assert.deepEqual(reopened.changes,[{id,managed:false}]);
+  assert.equal(reopened.history[0].present,false);
+  assert.equal(reopened.history[0].archived,true);
+  const current=ready(await api.read({action:"status",id}));
+  assert.equal(current.managed,false);
+  assert.equal(current.plan,undefined);
+  assert.equal(current.tasks[0].done,false);
+  assert.equal(ready(await api.read({action:"history",id})).events.at(-1).type,"archive");
+});
+
+test("Проверка полномочий, неполное наблюдение и смена привязки между просмотром и записью",async t=>{
+  const {request,options,open,api,root,put}=await catalog(t);
+  const {digest,operationId}=ready(await api.preview(request));
+  const command={...request,digest,operationId};
+  const before=snapshot(root);
+  for(const [client,status] of [
+    [{actor:{...options.actor,actions:["read"]}},"BLOCKED"],
+    [{identify:()=>({...options.actor,revoked:true})},"BLOCKED"],
+    [{observe:()=>({status:"UNKNOWN"})},"UNKNOWN"],
+    [{observe:()=>({revision:"other"})},"UNKNOWN"],
+    [{observeMany:()=>({results:{}})},"UNKNOWN"],
+    [{policy:{constraints:{allowedTypes:["research"]}}},"BLOCKED"],
+  ]) assert.equal((await open(client).apply(command)).status,status);
+  let count=0;
+  assert.equal((await open({observe:()=>({permissions:{attach:++count<2}})}).apply(command)).status,"BLOCKED");
+  assert.deepEqual(snapshot(root),before);
+  put(".planstage/core.yaml","version: 4\nproject: store\nlanguage: ru\n");
+  assert.equal((await api.apply(command)).reasons[0].code,"PROJECT_CHANGED");
+});
+
+test("N27 новая редакция определения действует после явного решения по политике",async t=>{
+  const {request,options,open,id,put}=await catalog(t,{declarations:{checks:["checks/local.yaml"]}});
+  const {sha256}=await installedModule("kernel/hash");
+  const file=".planstage/checks/local.yaml";
+  const text=ttl=>"version: 1\nid: LOCAL\ntype: contract\nrequired: true\nttl: "+ttl+"\n";
+  const projectBinding=ttl=>({...options.projectBinding,files:{[file]:sha256(text(ttl))}});
+  put(file,text(90));
+  const first=open({projectBinding:projectBinding(90)});
+  const draft=await call(first,request);
+  const {stamp}=await call(first,{id,action:"activate",expected:draft.stamp});
+  const {policyHash,version}=ready(await first.read({action:"settings"})).policy;
+  put(file,text(30));
+  const status={action:"status",id};
+  assert.equal((await first.read(status)).reasons[0].code,"DECLARATION_CHANGED");
+  const second=open({projectBinding:projectBinding(30),acceptedPolicy:{policyHash}});
+  assert.equal((await second.read(status)).reasons[0].code,"POLICY_CHANGED");
+  await call(second,{action:"policy",expectedVersion:version});
+  const current=ready(await second.read(status));
+  assert.equal(current.stamp.policyRevision,stamp.policyRevision+1);
+  assert.equal(current.effective.obligations.checks.find(c=>c.id==="LOCAL").ttl,30);
+});
+
+test("N28 смена исполнителя по резерву сохраняет одобренный замысел",async t=>{
+  const {request,id,unit,open}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  request.graph.settings={review:{rules:[{type:"architecture",source:"user",independent:true,actions:["activate"]}]}};
+  const revisionFacts={authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true};
+  const api=open({revisionFacts});
+  const draft=await call(api,request);
+  const input={id,action:"activate",expected:draft.stamp};
+  const {operationId,digest,scope}=ready(await api.preview(input));
+  const command={...input,operationId,digest};
+  assert.equal((await api.apply(command)).reasons[0].code,"QUORUM_MISSING");
+  revisionFacts.reviews.push({target:scope.target,id:"bob",principal:"bob",type:"architecture",authorized:true,
+    source:"user",decision:"approved",independent:true,at:"2025-01-01T10:00:00Z"});
+  const {stamp:expected}=ready(await api.apply(command));
+  const act=action=>({id,unit,action,expected});
+  await call(api,act("claim"));
+  await call(api,act("release"));
+  const other=open({revisionFacts,actor:{id:"carol",session:"c",workspace:"two"}});
+  await call(other,act("claim"));
+  const current=await call(other,act("begin"));
+  assert.equal(current.stamp.revision,expected.revision);
+  assert.equal(ready(await other.read({id,action:"status"})).scope.target,scope.target);
+});
+
+test("Продление и освобождение проверяют сеанс, предыдущий резерв и выдачу",async t=>{
+  const {request,id,unit,api,open,options}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{action:"activate",id,expected:draft.stamp});
+  const a={id,expected,unit};
+  const lease=await call(api,{...a,action:"claim"});
+  const renew={...a,action:"renew"};
+  const confirmed=ready(await api.preview(renew));
+  const other=open({actor:{...options.actor,session:"other"}});
+  assert.equal((await other.apply({...renew,operationId:confirmed.operationId,digest:confirmed.digest})).status,"BLOCKED");
+  const held=await call(api,renew);
+  assert.equal(held.lease.leaseId,lease.lease.leaseId);
+  const released=await call(api,{...a,action:"release"});
+  assert.equal(released.lease.expiresAt,released.lease.now);
+  const next=await call(other,{...a,action:"claim"});
+  assert.ok(next.lease.leaseGeneration>lease.lease.leaseGeneration);
+  assert.notEqual((await api.apply({...renew,operationId:confirmed.operationId,digest:confirmed.digest})).status,"READY");
+});
+
+test("Обязательные требования из изменённого YAML действуют после утверждения политики",async t=>{
+  const {request,api,id,open,put}=await catalog(t);
+  const draft=await call(api,request);
+  const current=ready(await api.read({action:"settings"}));
+  const {policyHash,version}=current.policy;
+  put(".planstage/core.yaml","version: 4\nproject: store\nconstraints:\n  allowedTypes: [research]\n");
+  const next=open({projectBinding:undefined,acceptedPolicy:{policyHash}});
+  assert.equal((await next.read({action:"status",id})).reasons[0].code,"POLICY_CHANGED");
+  const result=await call(next,{action:"policy",expectedVersion:version});
+  assert.equal(result.policyRevision,draft.stamp.policyRevision+1);
+  const plan=ready(await next.read({action:"status",id}));
+  assert.equal(plan.rules.status,"BLOCKED");
+  assert.notEqual((await next.preview({action:"activate",id,expected:plan.stamp})).status,"READY");
+});
+
+test("Настоящий обработчик verify исполняется только после подтверждения и привязан к подготовленному входу",async t=>{
+  const {request,id,unit,put,open,options}=await catalog(t);
+  request.graph.checks=[{id:"C",unit,type:"contract"}];
+  let calls=0;
+  put("version","1");
+  const runners={C:{files:["version"],version:"1",run:()=>{
+    calls++;
+    return {passed:true,complete:true,observed:"Есть ответы",artifact:"run.log",limitations:"web",
+      performer:"alice",selected:1,executed:1,failed:0,skipped:0};
+  }}};
+  const api=open({runners});
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{action:"activate",id,expected:draft.stamp});
+  const verify={action:"verify",id,expected};
+  const {operationId,digest}=ready(await api.preview(verify));
+  put("version","2");
+  assert.equal((await api.apply({...verify,operationId,digest})).status,"BLOCKED");
+  assert.equal(calls,0);
+  put("version","1");
+  let reads=0;
+  const changed=open({runners,observe:async()=>{
+    if(++reads===2) put("version","2");
+    return {};
+  }});
+  const result=await changed.apply({...verify,operationId,digest});
+  assert.equal(reads,2);
+  assert.equal(calls,0);
+  assert.equal(result.reasons[0].code,"STALE_PREVIEW");
+  const {observations}=await call(api,verify);
+  assert.equal(calls,1);
+  assert.equal(observations.length,1);
+  const finish={action:"finish",id,unit,expected};
+  assert.notEqual((await api.preview(finish)).status,"READY");
+  const next=open({runners,finishFacts:{...options.finishFacts,observations}});
+  await call(next,finish);
+  assert.equal(calls,1);
+});
+
+for(const operation of ["register","activate","revise","prepare-graph"])
+test("Отзыв прав после "+operation+" защищает файлы и при повторном применении",async t=>{
+  const {request,id,options,open,root,api,pkg,put,original}=await catalog(t);
+  const {createStateClient}=await installedModule("kernel/revisions");
+  const config={version:4,project:"store"};
+  const state=createStateClient({root,project:"store",store:"main",policyHash:pkg.policyProof(options,config)});
+  let input=request;
+  if(operation==="prepare-graph") {
+    const id="prepare-draft";
+    const draft=await call(api,{action:"create",id});
+    put("openspec/changes/"+id+"/tasks.md",original);
+    input={action:operation,id,expected:draft.stamp,graph:request.graph};
+  } else if(operation!=="register") {
+    input={id,action:operation,expected:(await call(api,request)).stamp,graph:{settings:{review:{mode:"impact"}}}};
   }
-  const rejected=await parity("preview",{action:"begin",id:"broken",unit:"ST-01"});
-  assert.equal(rejected.reasons[0].code,code);
-  ready(await parity("read",{action:"status",id}));
-  const doctor=await parity("read",{action:"doctor"});
-  assert.equal(doctor.status,"BLOCKED");
-  assert.deepEqual(doctor.inventory.documents.map(p=>[p.id,p.version]),[[id,5]]);
-  const list=ready(await parity("read",{action:"list"}));
-  assert.deepEqual(list.plans.map(p=>p.id),[id]);
-  for(const result of [list,doctor]) {
-    assert.equal(result.partial,true);
-    assert.deepEqual(result.issues.map(i=>i.code),[code]);
+  const {operationId,digest,diff}=ready(await api.preview(input));
+  assert.ok(diff.length);
+  const command={...input,operationId,digest};
+  const files=()=>snapshot(join(root,"openspec/changes",input.id));
+  const before=files();
+  let denied=false;
+  const client=open({
+    state:{...state,inspect:async key=>{
+      const result=await state.inspect(key);
+      if(result.value?.pending.some(row=>row.request.operationId===operationId)) denied=true;
+      return result;
+    }},
+    observe:()=>({permissions:{[input.action]:!denied}})
+  });
+  for(let n=0;n<2;n++) {
+    denied=false;
+    const failure=await client.apply(command);
+    assert.ok(denied);
+    assert.equal(failure.reasons[0]?.code,"PERMISSION_DENIED",JSON.stringify(failure.reasons));
+    const status=ready(await api.read({action:"status",id:input.id}));
+    assert.deepEqual(status.nextActions,["apply"]);
+    assert.match(status.retryHint,/operationId.*digest/);
+    if(operation!=="register") assert.equal(status.pending[0].action,input.action);
+    if(operation==="register") for(const action of ["status","history"]) {
+      const [row]=ready(await api.read({action,id})).pending;
+      assert.equal(row.phase,"preparing");
+      assert.equal(row.operationId,operationId);
+      assert.equal(row.digest,digest);
+      assert.equal(row.action,undefined);
+      assert.equal(row.stage,undefined);
+      assert.equal(row.expected.lastGeneration,0);
+      assert.equal(row.expected.stateVersion,undefined);
+      assert.equal((await api.recover(row)).reasons[0].code,"INVALID_REQUEST");
+    }
+    assert.deepEqual(files(),before);
+  }
+  ready(await api.apply(command));
+  assert.notDeepEqual(files(),before);
+});
+
+test("Поиск по архиву проверяет исходный ID для разделов и недоступных файлов",async t=>{
+  const {open,put,id}=await catalog(t);
+  const path="openspec/changes/archive/2026-12-17-"+id+"/specs/store/";
+  put(path+"spec.md","## Закрытый раздел\nТолько для автора\n");
+  put(path+"broken.md",Buffer.from([255]));
+  put("openspec/changes/archive/2026-12-17-open/specs/store/spec.md","## Общий раздел\nОткрыто\n");
+  const query={action:"explore",query:"раздел"};
+  const visible=ready(await open({area:"store"}).read(query));
+  assert.equal(visible.items.length,2);
+  assert.ok(visible.unavailable.includes(path+"broken.md"));
+  for(const deny of [id,"2026-12-17-"+id]) {
+    const restricted=open({area:"store",observe:({id})=>({permissions:{explore:id!==deny}})});
+    const result=ready(await restricted.read(query));
+    assert.deepEqual(result.items.map(row=>row.title),["Общий раздел"]);
+    assert.deepEqual(result.unavailable,[]);
+    assert.equal(result.partial,false);
+    assert.ok(!JSON.stringify(result).includes("add-catalog"));
   }
 });
 
-test("C16. Без Desktop каталог и причина отказа ведут к ручному конструктору",async t=>{
-  const {parity}=await fixture(t);
-  const {operations}=await parity("read",{action:"catalog"});
-  const desktop=operations.find(item=>item.id==="desktop");
-  const intents=desktop.parameters.find(item=>item.name==="intent").values;
-  assert.ok(intents.includes("plan"));
-  assert.ok(intents.includes("bind-planning"));
-  const binding=await parity("tools",{tool:"desktop",mode:"preview",thread:"bound",intent:"bind-planning"});
-  assert.equal(binding.status,"UNKNOWN");
-  assert.equal(binding.reasons[0].code,"DESKTOP_NOT_CONNECTED");
-  for(const name of ["candidate","acceptDesktopPermissions","acceptDesign","acceptText"])
-    assert.ok(desktop.inputs.includes(name));
-  const result=await parity("tools",{tool:"desktop",mode:"preview",thread:"bound",intent:"plan",id,candidate:draft});
-  assert.equal(result.status,"UNKNOWN");
-  assert.equal(result.reasons[0].code,"DESKTOP_NOT_CONNECTED");
-  assert.ok(result.nextActions.includes("propose"));
-  ready(await parity("preview",{action:"propose",id,...draft,operationId:"manual"}));
-});
-
-test("C18. Групповое перемещение и откат продукта одинаковы в API, CLI и HTTP",async t=>{
-  const {execute,parity}=await fixture(t);
-  await execute({...draft,action:"create",id});
-  await execute({action:"finish",id,unit});
-  await execute({action:"complete",id});
-  await execute({...draft,action:"create",id:"other"});
-  await execute({action:"cancel",id:"other",reason});
-  for(const input of [{action:"archive",ids:[id,"other"],when:"after-close"},
-      {action:"restore",ids:[id,"other"]},{...changes.rollback,action:"rollback",previous:id}]) {
-    const {operationId,digest}=ready(await parity("preview",input));
-    const result=ready(await parity("apply",{...input,operationId,digest},{unchanged:false}));
-    if(input.ids) assert.deepEqual(result.archive.map(p=>p.id),[id,"other"]);
-    else assert.equal(result.plan.previous,id);
+test("Клиент дополняет определения проверок и правила проекта без перезаписи ID",async t=>{
+  const {open,put,request,options,unit,id}=await catalog(t,{declarations:{checks:["checks/local.yaml"]}});
+  const {sha256}=await installedModule("kernel/hash");
+  const file=".planstage/checks/local.yaml",raw="version: 1\nid: LOCAL\ntype: contract\n";
+  put(file,raw);
+  const projectBinding={...options.projectBinding,files:{[file]:sha256(raw)}};
+  const policy={declarations:{checks:[{id:"EXTRA",type:"contract",unit}],rules:[{id:"ALL",checks:["LOCAL","EXTRA"]}]},
+    constraints:{allowedTypes:["feature"]}};
+  const client=open({projectBinding,policy});
+  const draft=await call(client,request);
+  const current=ready(await client.read({action:"status",id}));
+  const checks=effective=>effective.obligations.checks.filter(row=>row.required).map(row=>row.id).sort();
+  assert.deepEqual(checks(draft.effective),["EXTRA","LOCAL"]);
+  assert.deepEqual(checks(current.effective),["EXTRA","LOCAL"]);
+  const active=await call(client,{action:"activate",id,expected:draft.stamp});
+  const selected=ready(await client.read({action:"checks",id})).selected;
+  assert.deepEqual(selected.map(row=>row.id).sort(),["EXTRA","LOCAL"]);
+  assert.equal((await client.preview({action:"finish",id,unit,expected:active.stamp})).status,"UNKNOWN");
+  assert.equal((await open({projectBinding,policy:{constraints:policy.constraints}}).read({action:"status",id})).reasons[0].code,"POLICY_CHANGED");
+  for(const declarations of [
+    {checks:[{id:"LOCAL",type:"contract"}]},
+    {checks:[{id:"X",type:"contract"}],rules:[{id:"X",checks:["LOCAL"]}]},
+    {rules:[{id:"Y",checks:["missing"]}]},
+    {checks:[{id:"X",type:"contract",files:["../outside"]}]}
+  ]) {
+    const rejected=await open({projectBinding,policy:{declarations}}).read({action:"settings"});
+    assert.equal(rejected.status,"BLOCKED");
+    assert.notEqual(rejected.reasons[0].code,"POLICY_CHANGED");
   }
 });
 
-for(const extra of [false,true]) test("C19. Один обязательный лист в списке, карточке и контексте · "+extra,async t=>{
-  const {execute,parity}=await fixture(t);
-  const units=[{id:"G",kind:"group",title:"Группа"},{id:"ST-01",parent:"G",kind:"stage",title:"Этап"},
-    {id:unit,parent:"ST-01",title:"Работа"}];
-  if(extra) units.push({id:"B",title:"Необязательно",required:false},{id:"C",title:"Снять"});
-  await execute({action:"create",goal,id,units});
-  if(extra) await execute({action:"retire",id,unit:"C",reason});
-  await execute({action:"finish",id,unit});
-  await execute({action:"complete",id});
-  const list=ready(await parity("read",{action:"list"}));
-  const card=ready(await parity("read",{action:"status",id}));
-  const context=await parity("read",{action:"context",id,mode:"full"});
-  const counts=[list.plans[0],card.axes.execution,context.axes?.execution].map(r=>r&&r.done+"/"+r.total);
-  assert.deepEqual(counts,["1/1","1/1","1/1"]);
-  assert.equal(card.axes.confirmed.done,1);
-  assert.equal(card.axes.confirmed.total,1);
-  assert.equal(context.axes.accepted.state,true);
+test("Обязательность проверки из каталога клиента действует и без локальных определений",async t=>{
+  const {request,open}=await catalog(t);
+  const api=open({policy:{declarations:{checks:[{id:"CLIENT",type:"unit"}],rules:[{id:"R",checks:["CLIENT"]}]}}});
+  const result=ready(await api.preview(request));
+  assert.deepEqual(result.effective.obligations.checks.map(({id,required})=>[id,required]),[["CLIENT",true]]);
+});
+
+test("R20 add-catalog через CLI и API, два сеанса, подтверждение и восстановление локального архива",async t=>{
+  const {request,root,id,unit,api,original,path,put,run}=await catalog(t,{coordination:{registry:"local",exclusivity:"task"}});
+  const session=randomBytes(32).toString("hex"),other=randomBytes(32).toString("hex");
+  // Обёртка доверенного клиента отделена от stdin команды.
+  const adapter=`
+    import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
+    import {createHash} from "node:crypto";
+    import {existsSync,readFileSync} from "node:fs";
+    const source=()=>existsSync("src/a")?readFileSync("src/a","utf8"):"";
+    const result=()=>createHash("sha256").update(source()).digest("hex");
+    await runCLI(process.argv.slice(1),{core:{
+      finishFacts:{criteria:{"T-01":source()==="catalog"}},outcomeFacts:{result:result()},archiveFacts:{required:true},
+      publication:{authorize:(_,route)=>route.mode==="local",assess:()=>({result:result()})}
+    }});
+  `;
+  function cli({action,...input},mode,code=0,token=session,client=true) {
+    const command=client?["--input-type=module","-e",adapter]:[bin];
+    const output=spawnSync(process.execPath,[...command,"core",action,...mode?[mode]:[],"--json"],{
+      cwd:root,input:JSON.stringify(input),encoding:"utf8",
+      env:{PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1",GIT_ALLOW_PROTOCOL:"",PLANSTAGE_SESSION:token}
+    });
+    assert.equal(output.status,code,action+" "+(output.stderr+output.stdout).slice(0,600));
+    assert.ok(!output.stdout.includes(session) && !output.stdout.includes(other));
+    return JSON.parse(output.stdout);
+  }
+  const apply=(input,client=true)=>{
+    const {operationId,digest,confirmation}=ready(cli(input,"--preview",0,session,client));
+    return ready(cli({...input,operationId,digest,confirmation},"--apply",0,session,client));
+  };
+  const compare=async input=>{
+    const fromApi=await api.read(input);
+    const fromCli=cli(input,undefined,0,session,false);
+    assert.deepEqual(fromCli.reasons,fromApi.reasons);
+    assert.deepEqual(fromCli,JSON.parse(JSON.stringify(fromApi)));
+  };
+  await compare({action:"status",id});
+  await compare({action:"catalog"});
+  const before=snapshot(root);
+  for(const field of ["finishFacts","actor","session","workspace","evidence","publication","projectBinding"]) {
+    const forged={...request,[field]:{session}};
+    const fromApi=await api.preview(forged);
+    const fromCli=cli(forged,"--preview",1,other,false);
+    assert.deepEqual(fromCli.reasons,fromApi.reasons);
+  }
+  assert.deepEqual(snapshot(root),before);
+  const draft=apply(request,false);
+  await compare({action:"status",id});
+  assert.equal(cli({action:"activate",id,expected:draft.stamp},"--preview",2,session,false).reasons[0].code,"ARCHIVE_POLICY");
+  const active=apply({action:"activate",id,expected:draft.stamp});
+  const step={id,unit,expected:active.stamp};
+  const unchanged=snapshot(root);
+  const evaluate={request:{...step,action:"claim",operationId:"nested-claim"}};
+  const noSession=run(["core","claim","--preview"],2,JSON.stringify(step));
+  assert.equal(noSession.reasons[0].code,"SESSION_REQUIRED");
+  const indirect=run(["core","evaluate"],2,JSON.stringify(evaluate));
+  assert.deepEqual(indirect.reasons,noSession.reasons);
+  assert.equal(indirect.digest,undefined);
+  assert.deepEqual(snapshot(root),unchanged);
+  const nested=ready(cli({action:"evaluate",...evaluate},undefined,0,session,false));
+  // Реестр запоминает монотонное время при чтении, но не выдаёт резерв.
+  assert.deepEqual(ready(cli({action:"registry",id},undefined,0,session,false)).registry.entries,[]);
+  const claim=ready(cli({...evaluate.request,digest:nested.digest},"--apply",0,session,false));
+  const renew={...step,action:"renew"};
+  assert.equal(cli(renew,"--preview",1,other,false).reasons[0].code,"LEASE_REQUIRED");
+  assert.equal(apply(renew,false).lease.leaseId,claim.lease.leaseId);
+  const begin=apply({...step,action:"begin"},false);
+  assert.equal(begin.canEdit,true);
+  const finish={...step,action:"finish",expected:begin.stamp};
+  assert.equal(cli(finish,"--preview",1).status,"BLOCKED");
+  put("src/a","catalog");
+  const denied=cli(finish,"--preview",1,other);
+  assert.notEqual(denied.status,"READY");
+  assert.equal(readFileSync(join(root,path+"tasks.md"),"utf8"),original.replace("1.1 ","1.1 T-01 "));
+  assert.equal(cli(finish,"--preview",2,session,false).status,"UNKNOWN");
+  const verified=apply({action:"verify",id,expected:begin.stamp});
+  assert.equal(verified.status,"READY");
+  const confirmed=ready(cli(finish,"--preview"));
+  const retained={...finish,confirmation:confirmed.confirmation,digest:confirmed.digest,operationId:confirmed.operationId};
+  assert.equal(cli(retained,"--apply",1,other).status,"BLOCKED");
+  const done=ready(cli(retained,"--apply"));
+  await compare({action:"history",id});
+  const accepted=apply({action:"accept",id,expected:done.stamp});
+  const close={action:"complete",id,expected:accepted.stamp};
+  const {operationId,digest}=ready(cli(close,"--preview"));
+  const final=ready(cli({...close,operationId,digest},"--apply"));
+  const pending={action:"complete",phase:"external",stage:"published",operationId,digest,expected:accepted.stamp};
+  const throughCli=ready(run(["core","recover"],0,JSON.stringify(pending)));
+  assert.deepEqual(throughCli.receipt,ready(await api.recover(pending)).receipt);
+  const recovery=ready(cli({action:"recover",operationId,digest,expected:accepted.stamp}));
+  assert.deepEqual(recovery.receipt,final.receipt);
+  await compare({action:"receipt",id});
+  await compare({action:"list"});
+});
+
+test("R01 подмена графа и удаление привязки не освобождают занятую задачу",async t=>{
+  const {id,unit,api,open,options,request,put,path,root}=await catalog(t,{coordination:{registry:"local"}});
+  const other=open({actor:{...options.actor,session:"other"}});
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
+  const input={id,unit,expected,action:"claim"};
+  const {lease}=await call(api,input);
+  const entries=async()=>ready(await api.read({action:"registry",id})).registry.entries;
+  const before=await entries();
+  assert.equal(before[0].leaseId,lease.leaseId);
+  for(const [name,marker] of [["stages.yaml","Works"],["tasks.md",unit+" "],["stages.yaml"]]) {
+    const file=path+name;
+    const original=readFileSync(join(root,file),"utf8");
+    if(marker) {
+      assert.ok(original.includes(marker));
+      put(file,original.replace(marker,name==="tasks.md"?"":"Other"));
+    } else unlinkSync(join(root,file));
+    assert.notEqual((await other.preview(input)).status,"READY");
+    put(file,original);
+    assert.deepEqual(await entries(),before);
+    assert.equal((await other.preview(input)).reasons[0].code,"UNIT_BUSY");
+  }
+});
+
+test("R05 отключение резервов сохраняет допуск приложения и ручную приёмку",async t=>{
+  const {id,unit,api,open,request,put}=await catalog(t,{coordination:{registry:"local"}});
+  request.graph.settings={acceptance:{mode:"manual"}};
+  const draft=await call(api,request);
+  const {stamp:expected}=await call(api,{id,action:"activate",expected:draft.stamp});
+  await call(api,{id,unit,expected,action:"claim"});
+  await call(api,{id,unit,expected,action:"release"});
+  const {policyHash,version}=ready(await api.read({action:"settings"})).policy;
+  put(".planstage/core.yaml","version: 4\nproject: store\n");
+  let granted=false;
+  const next=open({projectBinding:undefined,acceptedPolicy:{policyHash,coordination:{registry:"local"}},
+    observe:()=>({permissions:{finish:granted}}),outcomeFacts:{result:"a".repeat(64),acceptancesComplete:true}});
+  await call(next,{action:"policy",expectedVersion:version});
+  const current=ready(await next.read({id,action:"status"}));
+  assert.equal(current.stamp.policyRevision,expected.policyRevision+1);
+  assert.equal(current.effective.coordination,undefined);
+  const finish={id,unit,expected:current.stamp,action:"finish"};
+  assert.equal((await next.preview(finish)).reasons[0].code,"PERMISSION_DENIED");
+  granted=true;
+  const {stamp}=await call(next,finish);
+  const decision=await next.preview({id,expected:stamp,action:"accept"});
+  assert.equal(decision.status,"BLOCKED");
+  assert.equal(decision.reasons[0].code,"QUORUM_MISSING");
+});
+
+test("R07 R24 добровольная передача правок при неподтверждённой новой редакции",async t=>{
+  const {id,unit,open,request,put,git,root,options}=await catalog(t,{coordination:{registry:"local"}});
+  request.graph.settings={review:{rules:[{type:"architecture",source:"user",independent:true,actions:["activate"]}]}};
+  const revisionFacts={authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true};
+  const api=open({revisionFacts});
+  const draft=await call(api,request);
+  const input={id,action:"activate",expected:draft.stamp};
+  const {operationId,digest,scope}=ready(await api.preview(input));
+  revisionFacts.reviews.push({target:scope.target,id:"bob",principal:"bob",type:"architecture",authorized:true,
+    source:"user",decision:"approved",independent:true,at:"2025-01-01T10:00:00Z"});
+  const {stamp}=ready(await api.apply({...input,operationId,digest}));
+  await call(api,{id,unit,action:"claim",expected:stamp});
+  const first=await call(api,{id,unit,action:"begin",expected:stamp});
+  const expected=first.stamp;
+  put("src/a","index");
+  git("add","src/a");
+  put("src/a","working");
+  const index=readFileSync(join(root,".git/index"));
+  await call(api,{id,unit,action:"release",expected});
+  const proposal={id,action:"revise",expected,graph:{units:[{...request.graph.units[0],criterion:"Returns 200"}]}};
+  const change=ready(await api.preview(proposal));
+  assert.notEqual(change.scope.target,scope.target);
+  const denied=await api.apply({...proposal,operationId:change.operationId,digest:change.digest});
+  assert.equal(denied.reasons[0].code,"QUORUM_MISSING");
+  const actor={...options.actor,id:"carol",session:"c"};
+  const other=open({revisionFacts,actor});
+  assert.equal(ready(await other.read({id,action:"next"})).choice.id,unit);
+  await call(other,{id,unit,expected,action:"claim"});
+  const begin={id,unit,expected,action:"begin"};
+  const preview=ready(await other.preview(begin));
+  assert.equal(preview.context.resume.reasons[0].code,"ATTEMPT_REVIEW");
+  const {digest:hash}=await installedModule("kernel/hash");
+  const checked=open({revisionFacts,actor,inspectAttempt:(row,{current})=>{
+    assert.equal(row.id,first.attempt.id);
+    assert.notEqual(row.baseline.index,current.index);
+    assert.notEqual(row.baseline.working,current.working);
+    return {status:"READY",value:{mode:"continue",proof:hash([row.baseline,current]),complete:true}};
+  }});
+  const resumed=await call(checked,begin);
+  assert.deepEqual(resumed.attempt.previous.map(row=>row.id),[first.attempt.id]);
+  assert.equal(resumed.stamp.revision,stamp.revision);
+  assert.equal(resumed.stamp.intent,stamp.intent);
+  assert.deepEqual(readFileSync(join(root,".git/index")),index);
+  assert.equal(readFileSync(join(root,"src/a"),"utf8"),"working");
+  const status=ready(await checked.read({id,action:"status"}));
+  assert.equal(status.plan.units[0].criterion,"Works");
+  assert.equal(status.scope.target,scope.target);
+  const {events}=ready(await checked.read({id,action:"history"}));
+  assert.deepEqual(events.filter(e=>e.type==="begin").map(e=>e.actor),["alice","carol"]);
+  assert.equal(events.some(e=>e.type==="revise"),false);
 });

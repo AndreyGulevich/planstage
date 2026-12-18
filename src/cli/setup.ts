@@ -1,15 +1,14 @@
-import { initCoreProject, usesCoreSetup } from "../application/core-setup.mjs";
+import { initCoreProject } from "../application/core-setup.mjs";
 import { initProject, updateProject } from "../application/update.js";
-import type { InitOptions } from "../application/init.js";
+import { usesCoreSetup, type InitOptions } from "../application/init.js";
 
 type Flags = Omit<InitOptions, "agents" | "registry" | "projectId"> & { "schema-version"?: string; "import-drafts"?: boolean; agents?: string; revision?: string; "dry-run"?: boolean };
 type Ask = (prompt: string) => Promise<string>;
 
 export async function setupCommand(root: string, command: "init" | "update", flags: Flags, ask?: Ask) {
   const { revision, "dry-run": dryRun, agents, "import-drafts": importDrafts, "schema-version": format, ...options } = flags;
-  if (format !== undefined && !["4", "5"].includes(format)) throw Error("Укажите --schema-version 4 или 5");
   const core = command === "init" && usesCoreSetup(root, format, options.independent || importDrafts);
-  if (core && (options.provider !== undefined || options.branch !== undefined || options.type !== undefined ||
+  if (core && (options.schema !== undefined || options.provider !== undefined || options.branch !== undefined || options.type !== undefined ||
       agents !== undefined && agents !== "none"))
     throw Error("Для настройки прежнего реестра укажите init --schema-version 4.");
   let list = agents;
@@ -24,13 +23,14 @@ export async function setupCommand(root: string, command: "init" | "update", fla
   const selected = list === undefined ? undefined : list === "none" ? [] : list.split(",").map((id) => id.trim());
   const run = (preview: boolean, stamp?: string) => {
     const settings = { dryRun: preview, revision: stamp };
-    if (core) return initCoreProject(root, { schema: options.schema, language: options.language, ...settings });
+    if (core) return initCoreProject(root, { language: options.language, ...settings });
     return command === "init"
       ? initProject(root, { ...options, importDrafts, agents: selected, ...settings })
       : updateProject(root, settings);
   };
   if (!ask || dryRun) return run(!!dryRun, revision);
   const review = await run(true, revision);
+  if ("status" in review && review.status !== "READY") return review;
   const registry = "registry" in review ? (review as Awaited<ReturnType<typeof initProject>>).registry : undefined;
   const connection = registry && !["none","reuse"].includes(registry.action) ? ["Подключить реестр " + registry.project] : [];
   if (review.conflicts.length || registry && registry.status !== "READY" ||

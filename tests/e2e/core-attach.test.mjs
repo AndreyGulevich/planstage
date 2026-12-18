@@ -89,11 +89,23 @@ for(const variant of ["spec-driven","planstage","team"]) test("P01 P03 N01 attac
 
 test("P04 P09 P10 R01 N32 проверка до регистрации, ручная правка и границы",async t=>{
   const {options,dir,put,root}=setup(t);
-  const blocked=async(input=attach)=>assert.equal((await prepareChange(options,input)).status,"BLOCKED");
+  const blocked=async(input=attach)=>{
+    const failed=await prepareChange(options,input);
+    assert.equal(failed.status,"BLOCKED");
+    return failed.reasons[0].code;
+  };
   await blocked({...attach,graph:{units:[]}});
   for(const body of [spec.replace("1.1","2.1"),spec+"- [ ]\n",spec.replace("1.1","1.1 T-02"),spec.replace("1.1","1.1 T-99")]) {
     put("tasks.md",body);
-    await blocked();
+    const code=await blocked();
+    if(body.includes("2.1")) assert.equal(code,"TASK_NUMBER");
+    if(body.endsWith("- [ ]\n")) {
+      assert.equal(code,"TASK_PROGRESS");
+      const {runOpenSpec}=await installedModule("application/core-openspec");
+      const reply=ready(await runOpenSpec(root,["instructions","apply","--change",id,"--json"],id,temporaryProject(t).root));
+      assert.equal(reply.tasks.length,2);
+      assert.equal(reply.progress.total,3);
+    }
     assert.equal(readFileSync(join(dir,"tasks.md"),"utf8"),body);
   }
   put("tasks.md",spec);
@@ -125,6 +137,15 @@ test("N06 propose переносит выбор один раз после за�
   assert.ok(!existsSync(dir));
   const draft=ready(await confirm(options,input,p));
   assert.deepEqual(readdirSync(dir),[".openspec.yaml"]);
+  const {prepareRevision}=await installedModule("kernel/planning/updates");
+  const activate=async(o,expected,code)=>{
+    const failed=await prepareRevision(o,{action:"activate",id,expected});
+    assert.equal(failed.status,"BLOCKED");
+    assert.equal(failed.reasons[0].code,code);
+    assert.deepEqual(ready(await o.state.read(expected)),expected);
+  };
+  put("proposal.md","## Why\nНужен каталог\n");
+  await activate(options,draft.stamp,"GRAPH_REQUIRED");
   const next={action:"prepare-graph",id,expected:draft.stamp,graph};
   assert.equal((await prepareChange(options,next)).status,"BLOCKED");
   put("tasks.md",spec);
@@ -136,8 +157,115 @@ test("N06 propose переносит выбор один раз после за�
   const result=ready(await confirm(second,next,view));
   assert.equal(result.effective.settings.acceptance.mode,"manual");
   assert.equal(result.stamp.revision,2);
+  const list=readFileSync(join(dir,"tasks.md"));
+  put("tasks.md",list.toString().split("- [ ]")[0]);
+  await activate(second,result.stamp,"TASK_BINDING");
+  put("tasks.md",list);
   assert.match(readFileSync(join(dir,"stages.yaml"),"utf8"),/mode: manual/);
   assert.equal((await prepareChange(second,{...next,expected:result.stamp})).status,"BLOCKED");
+  const other="new-catalog";
+  const path=join(root,"openspec/changes",other);
+  mkdirSync(path);
+  writeFileSync(join(path,"tasks.md"),spec);
+  const input2={...attach,id:other};
+  ready(await confirm(second,input2,await preview(second,input2)));
+  const {createPlanStageCore}=await installedModule("application/core");
+  for(const session of ["a","b"]) {
+    const core=createPlanStageCore({root,actor:{id:"alice",session,workspace:session}});
+    for(const [name,mode] of [[id,"manual"],[other,"automatic"]]){
+      const current=await core.read({action:"status",id:name});
+      assert.equal(current.status,"READY",JSON.stringify(current.reasons));
+      assert.equal(current.effective.settings.acceptance.mode,mode);
+    }
+  }
+});
+
+test("N04 просмотр смены схемы сравнивает фактические списки OpenSpec без записи",async t=>{
+  const {root,dir}=setup(t,schema());
+  const {createPlanStageCore}=await installedModule("application/core");
+  const config=join(root,"openspec/config.yaml");
+  const presets=[{path:join(root,"openspec"),use:["team"]}];
+  mkdirSync(join(root,"openspec/presets"));
+  writeFileSync(join(root,"openspec/presets/team.yaml"),"schema: team\n");
+  writeFileSync(config,JSON.stringify({schema:"spec-driven",presets}));
+  const loose=join(root,"openspec/changes","loose");
+  for(const path of [dir,loose]) {
+    mkdirSync(join(path,"work"),{recursive:true});
+    writeFileSync(join(path,"tasks.md"),spec);
+    writeFileSync(join(path,"work/api.md"),"- [ ] API\n");
+  }
+  const opts={root,openSpec:{collections:[{path:join(root,"openspec")}]}};
+  const before=files(root);
+  const input={action:"settings",proposedOpenSpec:JSON.stringify({schema:"team",presets})};
+  const view=await createPlanStageCore(opts).read(input);
+  assert.equal(view.status,"READY",JSON.stringify(view.reasons));
+  assert.deepEqual(view.affected.map(item=>item.id),["loose"]);
+  const [row]=view.affected;
+  assert.equal(row.before.schema,"spec-driven");
+  assert.equal(row.after.schema,"team");
+  assert.deepEqual(row.before.tasks.map(t=>t.sourcePath),["tasks.md","tasks.md"]);
+  assert.deepEqual(row.after.tasks.map(t=>t.sourcePath),["work/api.md"]);
+  assert.equal((await createPlanStageCore(opts).read({...input,proposedOpenSpec:"schema: missing"})).status,"BLOCKED");
+  const denied=await createPlanStageCore({...opts,observe:({id})=>({permissions:{read:id!=="loose"}})}).read(input);
+  assert.equal(denied.status,"BLOCKED");
+  assert.equal(denied.affected,undefined);
+  assert.deepEqual(files(root),before);
+  // Смена коллекции с тем же именем пресета.
+  const path=join(root,"other");
+  mkdirSync(join(path,"presets"),{recursive:true});
+  writeFileSync(join(path,"presets/team.yaml"),"schema: spec-driven\n");
+  writeFileSync(join(dir,".openspec.yaml"),"schema: team\npreset: team\n");
+  opts.openSpec.collections.push({path});
+  const pinned=files(root);
+  const proposedOpenSpec=JSON.stringify({schema:"spec-driven",presets:[{path,use:["team"]}]});
+  const moved=await createPlanStageCore(opts).read({action:"settings",proposedOpenSpec});
+  assert.equal(moved.status,"READY",JSON.stringify(moved.reasons));
+  assert.deepEqual(moved.affected.map(item=>item.id),[id]);
+  assert.equal(moved.affected[0].before.tracks,"work/*.md");
+  assert.equal(moved.affected[0].after.tracks,"tasks.md");
+  assert.deepEqual(files(root),pinned);
+});
+
+test("N04 ручная правка при сравнении не меняет исходный список задач",async t=>{
+  const {root,put,dir}=setup(t);
+  const {createPlanStageCore}=await installedModule("application/core");
+  const repo="https://example.invalid/team.git",sha="b".repeat(40);
+  const path=join(root,"local");
+  mkdirSync(join(path,"presets"),{recursive:true});
+  writeFileSync(join(path,"presets/team.yaml"),"schema: spec-driven\n");
+  const proposedOpenSpec=JSON.stringify({schema:"spec-driven",presets:[{repo,sha,use:["team"]}]});
+  writeFileSync(join(root,"openspec/config.yaml"),proposedOpenSpec);
+  const changed=spec.replace("Интерфейс","Ручная правка");
+  let calls=0;
+  const core=createPlanStageCore({root,openSpec:{collections:[{path:join(root,"missing"),repo,sha}],
+    fetchCollection() {
+      if(!calls++) {
+        put("tasks.md",changed);
+        mkdirSync(join(root,"openspec/changes/added"));
+        writeFileSync(join(root,"openspec/changes/added/tasks.md"),spec);
+      }
+      return path;
+    }}});
+  const result=await core.read({action:"settings",proposedOpenSpec});
+  assert.ok(calls>0);
+  assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  assert.deepEqual(result.affected,[]);
+  assert.equal(readFileSync(join(dir,"tasks.md"),"utf8"),changed);
+});
+
+test("N04 просмотр настроек сверяет граф с зарегистрированной редакцией",async t=>{
+  const {root,dir,options}=setup(t);
+  ready(await confirm(options,attach,await preview(options)));
+  const {createPlanStageCore}=await installedModule("application/core");
+  const core=createPlanStageCore({root});
+  const input={action:"settings",proposedOpenSpec:"schema: spec-driven\n"};
+  assert.deepEqual((await core.read(input)).affected,[]);
+  const path=join(dir,"stages.yaml");
+  writeFileSync(path,"manual");
+  const blocked=await core.read(input);
+  assert.equal(blocked.status,"BLOCKED");
+  assert.equal(blocked.reasons[0].code,"TASK_GRAPH");
+  assert.equal(readFileSync(path,"utf8"),"manual");
 });
 
 test("create planstage готовит граф перед задачами",async t=>{
@@ -194,10 +322,13 @@ test("коллизия архива по местной дате и имя с д
   const {options,root}=setup(t,undefined,true);
   const archive=join(root,"openspec/changes/archive");
   for(const name of ["2026-12-17-"+id,"2026-12-17-fix"]) mkdirSync(join(archive,name),{recursive:true});
+  for(const name of readdirSync(archive)) writeFileSync(join(archive,name,"manual.md"),"Сохранить "+name);
+  const old=files(archive);
   const create=(id,day)=>prepareChange({...options,now:()=>new Date(2026,11,day,0,30)},{action:"create",id});
   assert.equal((await create(id,17)).reasons[0].code,"ARCHIVE_TARGET_EXISTS");
   assert.equal((await create("2026-12-17-fix",18)).reasons[0].code,"ARCHIVE_TARGET_EXISTS");
   ready(await create(id,18));
+  assert.deepEqual(files(archive),old);
 });
 
 test("подтверждение совместимого графа сохраняет комментарии и не создаёт лишний список",async t=>{
@@ -301,7 +432,9 @@ test("N03 привязка store меняется перед записью по
     if(++inspections===2) writeFileSync(pointer,"store: wrong\n");
     return current;
   }}};
-  assert.equal((await confirm(race,attach,p)).status,"BLOCKED");
+  const rejected=await confirm(race,attach,p);
+  assert.equal(rejected.status,"BLOCKED");
+  assert.equal(rejected.reasons[0].code,"OPENSPEC_CHANGED");
   assert.deepEqual(files(external.dir),before);
   writeFileSync(pointer,"store: team\n");
   ready(await confirm(o,attach,p));
@@ -347,7 +480,18 @@ test("create после mkdir без метаданных использует �
   assert.notEqual((await confirm(options,input,view)).status,"READY");
   assert.deepEqual(readdirSync(dir),["manual.md"]);
   rmSync(join(dir,"manual.md"));
-  assert.equal(ready(await confirm(options,input,view)).binding.schema,"team");
+  const draft=ready(await confirm(options,input,view));
+  assert.equal(draft.binding.schema,"team");
+  const path=join(dir,"work/api.md");
+  mkdirSync(join(dir,"work"));
+  const body="- [ ] T-01 Сделать API\n- [ ] T-02 Показать API\n";
+  writeFileSync(path,body);
+  const next={action:"prepare-graph",id,expected:draft.stamp,graph};
+  const saved=ready(await confirm(options,next,await preview(options,next)));
+  assert.deepEqual(saved.tasks.map(t=>t.sourcePath),["work/api.md","work/api.md"]);
+  assert.equal(readFileSync(path,"utf8"),body);
+  assert.ok(!existsSync(join(dir,"tasks.md")));
+  assert.equal(readFileSync(join(root,"openspec/config.yaml"),"utf8"),"schema: spec-driven\n");
   assert.equal(readFileSync(join(dir,".openspec.yaml"),"utf8"),view.diff[0].after);
 });
 
@@ -463,3 +607,179 @@ for(const variant of ["local-unused","local-builtin","local-schema","absolute-sc
     assert.deepEqual(files(dir),before);
   });
 }
+
+test("P04 P05 отсутствие отслеживания, занятый граф и разные маски при полном ответе apply",async t=>{
+  const {runOpenSpec}=await installedModule("application/core-openspec");
+  for(const kind of ["missing","occupied","patterns"]) {
+    const definition=schema();
+    if(kind==="missing") delete definition.apply;
+    if(kind==="patterns") definition.artifacts[0].generates="work/**/*.md";
+    const {options,dir,root,put}=setup(t,definition);
+    mkdirSync(join(dir,"work"));
+    put("work/api.md","- [ ] T-01 Сделать API\n- [ ] T-02 Показать API");
+    if(kind==="occupied") put("stages.yaml","foreign: true\n");
+    const tree=()=>files(join(root,"openspec"));
+    const before=tree();
+    const commands=[attach];
+    if(kind==="patterns") {
+      const home=temporaryProject(t).root;
+      const apply=ready(await runOpenSpec(root,["instructions","apply","--change",id,"--json"],id,home));
+      assert.equal(apply.progress.total,2);
+      assert.equal(apply.tasks.length,2);
+      assert.deepEqual(apply.tasks.map(task=>task.description),["T-01 Сделать API","T-02 Показать API"]);
+      commands.push({action:"create",id:"fresh"});
+    }
+    for(const input of commands) {
+      const result=await prepareChange(options,input);
+      assert.equal(result.status,"BLOCKED");
+      assert.equal(result.reasons[0].code,kind==="occupied"?"INVALID_SETTINGS":"TASK_PATTERN",JSON.stringify(result.reasons));
+      if(kind==="occupied") assert.match(result.reasons[0].message,/stages\.yaml/);
+      if(kind==="patterns") for(const mask of ["work/*.md","work/**/*.md"]) assert.ok(result.reasons[0].message.includes(mask));
+      assert.equal(ready(await options.state.lookup({...key,id:input.id})).lastGeneration,0);
+      assert.deepEqual(tree(),before);
+    }
+  }
+});
+
+async function remoteProject(t,changeSha,cache="separate") {
+  const {root,dir}=setup(t);
+  const {createPlanStageCore}=await installedModule("application/core");
+  const repo="https://example.invalid/team.git",first="a".repeat(40),next="b".repeat(40);
+  const config=sha=>JSON.stringify({presets:[{repo,sha,use:["team"]}]});
+  writeFileSync(join(root,"openspec/config.yaml"),config(first));
+  for(const path of [dir,join(root,"openspec/changes/second")]) {
+    mkdirSync(path,{recursive:true});
+    writeFileSync(join(path,".openspec.yaml"),"schema: team\npreset: team\n");
+    writeFileSync(join(path,"tasks.md"),"- [ ] Original\n");
+    writeFileSync(join(path,"other.md"),"- [ ] Replacement\n");
+  }
+  const calls=[];
+  const collections=[first,next].map(sha=>({repo,sha,
+    path:join(root,cache==="shared" || cache==="dynamic" && sha===first?"shared":"missing-"+sha)}));
+  const openSpec={collections,fetchCollection({sha}) {
+    calls.push(sha);
+    const path=join(root,changeSha?"shared":"cache-"+calls.length);
+    const tracks=sha===first?"tasks.md":"other.md";
+    const definition=schema();
+    definition.apply.tracks=definition.artifacts[0].generates=tracks;
+    mkdirSync(join(path,"presets"),{recursive:true});
+    for(const preset of ["team","extra","backup"])
+      writeFileSync(join(path,"presets",preset+".yaml"),"schema: team\n");
+    mkdirSync(join(path,"schemas/team/templates"),{recursive:true});
+    writeFileSync(join(path,"schemas/team/schema.yaml"),JSON.stringify(definition));
+    writeFileSync(join(path,"schemas/team/templates/list.md"),"## Work\n");
+    return path;
+  }};
+  if(cache==="dynamic") {
+    openSpec.fetchCollection({sha:first});
+    calls.length=0;
+  }
+  const core=createPlanStageCore({root,openSpec});
+  const offline=createPlanStageCore({root,openSpec:{collections}});
+  const settings={action:"settings",proposedOpenSpec:config(changeSha?next:first)};
+  const unavailable=createPlanStageCore({root,openSpec:{collections,fetchCollection(){throw Error("offline");}}});
+  return {root,core,offline,unavailable,calls,repo,first,next,settings};
+}
+
+async function remoteSelection(t,changeSha,cache) {
+  const {core,calls,first,next,settings}=await remoteProject(t,changeSha,cache);
+  const result=await core.read(settings);
+  assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+  return {affected:result.affected,calls,first,next};
+}
+
+test("N04 одна версия удалённой коллекции в разных каталогах не меняет выбор",async t=>{
+  const {affected,calls,first}=await remoteSelection(t,false);
+  assert.deepEqual(affected,[]);
+  assert.deepEqual(calls,[first]);
+});
+
+test("N04 две версии удалённой коллекции в одном каталоге дают разные списки для каждого изменения",async t=>{
+  for(const cache of ["separate","shared"]) {
+    const {affected,calls,first,next}=await remoteSelection(t,true,cache);
+    assert.deepEqual(affected.map(row=>row.id).sort(),[id,"second"]);
+    for(const {before,after} of affected) {
+      assert.deepEqual(before.tasks.map(task=>task.sourcePath),["tasks.md"]);
+      assert.deepEqual(after.tasks.map(task=>task.sourcePath),["other.md"]);
+    }
+    assert.deepEqual(calls,[first,next]);
+  }
+});
+
+test("N04 status после просмотра другой версии в общем кеше читает действующий SHA",async t=>{
+  const {core,settings,calls,first,next}=await remoteProject(t,true,"shared");
+  async function current() {
+    const view=await core.read({action:"status",id});
+    assert.equal(view.status,"READY",JSON.stringify(view.reasons));
+    assert.deepEqual(view.tasks.map(task=>task.sourcePath),["tasks.md"]);
+  }
+  await current();
+  assert.equal((await core.read(settings)).status,"READY");
+  await current();
+  assert.deepEqual(calls,[first,first,next,first]);
+});
+
+test("N04 общий кеш без подтверждения версии недоступен при сравнении и чтении",async t=>{
+  const {core,offline,unavailable,settings}=await remoteProject(t,true,"shared");
+  const status={action:"status",id};
+  assert.equal((await core.read(status)).status,"READY");
+  for(const client of [unavailable,offline]) for(const input of [settings,status]) {
+    const result=await client.read(input);
+    assert.equal(result.status,"UNKNOWN");
+    assert.equal(result.reasons[0].code,"OPENSPEC_COLLECTION");
+  }
+});
+
+test("N04 три пресета в общем кеше разрешаются по двум версиям за одно чтение",async t=>{
+  const {root,core,calls,repo,first,next}=await remoteProject(t,true,"shared");
+  const presets=[{repo,sha:first,use:["extra"]},{repo,sha:next,use:["backup"]},{repo,sha:first,use:["team"]}];
+  writeFileSync(join(root,"openspec/config.yaml"),JSON.stringify({presets}));
+  const view=await core.read({action:"status",id});
+  assert.equal(view.status,"READY",JSON.stringify(view.reasons));
+  assert.deepEqual(view.tasks.map(task=>task.sourcePath),["tasks.md"]);
+  assert.deepEqual(calls,[first,next]);
+});
+
+test("N04 загрузчик записал другую версию в кеш действующего SHA при разных объявленных путях",async t=>{
+  const {core,offline,unavailable,settings,calls,first,next}=await remoteProject(t,true,"dynamic");
+  const status={action:"status",id};
+  async function current(client) {
+    const view=await client.read(status);
+    assert.equal(view.status,"READY",JSON.stringify(view.reasons));
+    assert.deepEqual(view.tasks.map(task=>task.sourcePath),["tasks.md"]);
+  }
+  await current(offline);
+  await current(core);
+  const review=await core.read(settings);
+  assert.equal(review.status,"READY",JSON.stringify(review.reasons));
+  assert.deepEqual(review.affected.map(item=>item.after.tracks),["other.md","other.md"]);
+  await current(core);
+  assert.deepEqual(calls,[first,first,next,first]);
+  const missing=await unavailable.read(status);
+  assert.equal(missing.status,"UNKNOWN");
+  assert.equal(missing.reasons[0].code,"OPENSPEC_COLLECTION");
+});
+
+test("N04 две готовые копии кеша требуют подтверждения каждой пары при наличии загрузчика",async t=>{
+  const {root,core,offline,unavailable,calls,settings,first,next}=await remoteProject(t,true);
+  for(const sha of [first,next]) {
+    const path=join(root,"missing-"+sha);
+    const definition=schema();
+    definition.apply.tracks=definition.artifacts[0].generates=sha===first?"tasks.md":"other.md";
+    mkdirSync(join(path,"presets"),{recursive:true});
+    writeFileSync(join(path,"presets/team.yaml"),"schema: team\n");
+    mkdirSync(join(path,"schemas/team/templates"),{recursive:true});
+    writeFileSync(join(path,"schemas/team/schema.yaml"),JSON.stringify(definition));
+    writeFileSync(join(path,"schemas/team/templates/list.md"),"## Work\n");
+  }
+  for(const client of [offline,core]) {
+    const result=await client.read(settings);
+    assert.equal(result.status,"READY",JSON.stringify(result.reasons));
+    assert.deepEqual(result.affected.map(({before,after})=>[before.tracks,after.tracks]),
+      Array(2).fill(["tasks.md","other.md"]));
+  }
+  assert.deepEqual(calls,[first,next]);
+  const missing=await unavailable.read(settings);
+  assert.equal(missing.status,"UNKNOWN");
+  assert.equal(missing.reasons[0].code,"OPENSPEC_COLLECTION");
+});

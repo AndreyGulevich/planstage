@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, mkdirSync, renameSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
+import { catalog, call, ready } from "../helpers/core-public.mjs";
+import { withoutGlobalOpenSpec } from "../helpers/openspec.mjs";
 import { bin, manifest, legacyProject, project } from "../helpers/packed.mjs";
 
 test("Архив содержит руководство и все команды для работы с планом", () => {
@@ -404,4 +406,28 @@ test("Установленный обычный UI работает без ад�
   assert.equal((await post("codexCapabilities", {}, session.token)).status, 404);
   child.kill("SIGINT");
   assert.equal((await exit)[0], 0);
+});
+
+test("Локальный Core без резервов и глобального OpenSpec сохраняет поколение и единственный архив",async t=>{
+  const {root,api,id,request,unit,path,original,put,open}=await catalog(t);
+  withoutGlobalOpenSpec(t);
+  const attached=await call(api,request);
+  const active=await call(api,{id,action:"activate",expected:attached.stamp});
+  const started=await call(api,{id,action:"begin",unit,expected:active.stamp});
+  put("src/a","catalog");
+  const done=await call(api,{id,action:"finish",unit,expected:started.stamp});
+  const outcomeFacts={result:createHash("sha256").update(readFileSync(join(root,"src/a"))).digest("hex")};
+  const client=open({outcomeFacts,publication:{authorize:(_,route)=>route.mode==="local",assess:()=>outcomeFacts}});
+  const accepted=await call(client,{id,action:"accept",expected:done.stamp});
+  const closed=await call(client,{id,action:"complete",expected:accepted.stamp});
+  const receipt=ready(await open().read({action:"receipt",id}));
+  assert.equal(receipt.generation,attached.generation);
+  assert.deepEqual(receipt.receipt,closed.receipt);
+  assert.ok(!existsSync(join(root,path)));
+  const archive=join(root,"openspec/changes/archive");
+  const names=readdirSync(archive);
+  assert.equal(names.length,1);
+  assert.equal(readFileSync(join(archive,names[0],"tasks.md"),"utf8"),
+    original.replace("[ ] 1.1 ","[x] 1.1 T-01 "));
+  assert.ok(!existsSync(join(root,"openspec/specs")));
 });

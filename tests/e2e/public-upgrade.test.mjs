@@ -5,6 +5,7 @@ import { mkdirSync,readFileSync,writeFileSync,cpSync,readdirSync,statSync,rmSync
 import { pathToFileURL } from "node:url";
 import { join,resolve } from "node:path";
 import { temp,emptyProject,manifest,bin,legacyProject } from "../helpers/packed.mjs";
+import {snapshot as projectSnapshot} from "../helpers/core-public.mjs";
 import { sections } from "../helpers/sections.mjs";
 import { legacy,mapping } from "../helpers/legacy-delivery.mjs";
 import { migrateDelivery } from "../../dist/index.js";
@@ -19,6 +20,22 @@ function hashes(root) {
   return Object.fromEntries(readdirSync(root,{recursive:true}).sort()
     .filter(p=>!p.startsWith(".git/")&&statSync(join(root,p)).isFile())
     .map(p=>[p,hash(readFileSync(join(root,p)))]));
+}
+
+// Перед отдельной проверкой прежнего установщика сравниваем всё дерево,
+// включая индекс и журналы Git. Наличие старой конфигурации не даёт
+// разрешения читать прежние планы как новый Core.
+function rejectPrevious(root, run, id="sample") {
+  const before=projectSnapshot(root);
+  for(const args of [["create","--slug",id],["core","status"],["core","attach","--preview"]]) {
+    const result=run(args,1,JSON.stringify({id}));
+    assert.equal(result.reasons[0].code,"UNSUPPORTED_FORMAT");
+  }
+  for(const mode of ["inspect","preview","apply","verify","rollback"]) {
+    const denied=run(["core","migrate",mode],2,'{"operationId":"old"}');
+    assert.equal(denied.reasons[0].code,"INVALID_CALL");
+  }
+  assert.deepEqual(projectSnapshot(root),before);
 }
 
 const baselines = [
@@ -111,6 +128,7 @@ test(upgradeTitle({version,kind:"baseline"}),async()=>{
     }
     const create=["create","--slug","sample","--name","Тест","--issue","TASK","--base","main"];
     const {id,path}=old?previous(...create):{id:"PLAN-20261213-SAMPLE",path:"docs/plans/active/sample.md"};
+    rejectPrevious(cwd,run);
     const api=old && previousModule.createPlanStage({root:cwd});
     git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","Sample","--allow-empty");
     const input=git("rev-parse","HEAD");
@@ -261,6 +279,7 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
       ...(alpha?["--schema-version","4"]:[])));
     previous("agent","install","--agents","codex");
     const client=await import(pathToFileURL(resolve(old,"../../dist/index.js")));
+    rejectPrevious(cwd,run);
     if(source==="0.15.0") {
       const fixture=legacyProject("strict","local");
       const root=fixture.cwd;
@@ -270,40 +289,10 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
       const text=historical.render({id,title:"Таймер",sections:sections(2,null)});
       writeFileSync(file,text);
       const oldView=historical.locate(id);
-      const denied=spawnSync(process.execPath,[bin,"core","migrate","preview","--json"],
-        {cwd:root,input:"{}",encoding:"utf8"});
-      assert.equal(denied.status,2,denied.stdout);
-      assert.equal(JSON.parse(denied.stdout).reasons[0].code,"ADMISSION_UNPROVEN");
-      assert.equal(readFileSync(file,"utf8"),text);
-      // В каждом процессе решение для этапа заново получает установленный
-      // клиент 0.15.0. Адаптер не принимает разрешение из входного JSON.
-      const adapter=join(previousDir,"migration-cli.mjs");
-      writeFileSync(adapter,`
-        import {createPlanStage} from "planstage";
-        import {runCLI} from ${JSON.stringify(pathToFileURL(bin).href)};
-        const previous=createPlanStage({root:process.cwd()});
-        async function legacyAdmission({action,plan,unit,actor}) {
-          if(action==="status") return previous.locate(plan.id)?.revision===plan.legacy.revision?
-            {status:"READY",reasons:[]}:{status:"BLOCKED",reasons:[{code:"STALE_REVISION"}]};
-          if(action!=="begin"||!unit) return {status:"UNKNOWN",reasons:[{code:"UNSUPPORTED_ACTION"}]};
-          return previous.eligibility(plan.id,unit,undefined,{actor:actor.id});
-        }
-        await runCLI(process.argv.slice(2),{core:{legacyAdmission}});
-      `);
-      const migrate=(mode,input={},isolated=false)=>JSON.parse(execFileSync(process.execPath,[adapter,"core","migrate",
-        mode,...(isolated?["--isolated-copy"]:[]),"--json"],{cwd:root,input:JSON.stringify(input),encoding:"utf8"}));
-      const preview=ready(migrate("preview"));
-      assert.deepEqual(preview.inventory.admissions.checks.filter(row=>row.action==="begin")
-        .map(row=>[row.unit,row.before,row.after]),[["ST-01","READY","READY"],["ST-02","BLOCKED","BLOCKED"]]);
-      assert.deepEqual(preview.plans.map(p=>p.id),[id]);
-      const request={operationId:"trial-01"};
-      ready(migrate("apply",{...request,digest:preview.digest},true));
-      ready(migrate("verify",request));
-      const result=await (await installed()).createPlanStageCore({root}).read({id,action:"status"});
-      assert.equal(ready(result).plan.id,id);
-      assert.notEqual(result.completion.status,"READY");
-      const back=ready(migrate("rollback",request));
-      ready(migrate("rollback",{...request,digest:back.digest},true));
+      rejectPrevious(root,fixture.run,"timer");
+      const core=(await installed()).createPlanStageCore({root});
+      const result=await core.preview({action:"attach",id:"timer"});
+      assert.equal(result.reasons[0].code,"UNSUPPORTED_FORMAT");
       assert.deepEqual(client.createPlanStage({root}).locate(id),oldView);
       assert.equal(readFileSync(file,"utf8"),text);
     }
@@ -328,10 +317,21 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
         assert.deepEqual(JSON.parse(previous(...args,"--dry-run")).files,[]);
         assert.deepEqual(run([...args,"--dry-run"]).conflicts,[]);
       }
-      assert.deepEqual(ready(run(inspect)),baseline);
+      rejectPrevious(cwd,run,"timer");
+      assert.deepEqual(ready(JSON.parse(previous(...inspect))),baseline);
+      const fresh=emptyProject();
+      const prior=(...args)=>JSON.parse(execFileSync(process.execPath,[old,...args,"--json"],
+        {cwd:fresh.cwd,input:"",encoding:"utf8"}));
+      assert.equal(prior("init","--non-interactive").schemaVersion,5);
+      const draft=prior("create","--slug","timer","--name","Timer","--issue","TASK");
+      assert.equal(draft.schemaVersion,5);
+      const originalV5=projectSnapshot(fresh.cwd);
+      rejectPrevious(fresh.cwd,fresh.run,"timer");
+      assert.equal(fresh.run(["init","--schema-version","6"],1).reasons[0].code,"CONFIG_OCCUPIED");
+      assert.deepEqual(projectSnapshot(fresh.cwd),originalV5);
       assert.deepEqual(hashes(cwd),original);
       check=async()=>{
-        assert.deepEqual(ready(run(inspect)).plans,baseline.plans);
+        rejectPrevious(cwd,run,"timer");
         assert.deepEqual(readFileSync(join(cwd,path)),plan);
         assert.deepEqual(await registry.read(init.registry.project),snapshot);
       };
@@ -446,6 +446,7 @@ composition:
     ready(await m.enroll({...enrollment,digest:preview.digest}));
     const input = await draft(m);
     ready(await m.publishBasis(request(input)));
+    rejectPrevious(root,run);
     const original = hashes(root);
     const registry = old.localRegistry(root, "repo");
     const { version } = await registry.read("repo");
@@ -503,7 +504,7 @@ test("Запуск испытаний требует явного модуля �
     assert.equal(result.stderr,"");
   }
   const copies=[emptyProject(),emptyProject()].map(({cwd:root})=>({root,disposable:true}));
-  for(const [roots,status,reason] of [[copies,2,"ADMISSION_UNPROVEN"],[[copies[0],copies[0]],1,"UNSAFE_COPIES"]]) {
+  for(const [roots,status,reason] of [[copies,2,"CLIENT_REQUIRED"],[[copies[0],copies[0]],1,"UNSAFE_COPIES"]]) {
     const options={...trial,copies:roots};
     writeFileSync(module,`export function createTrial(name) {
       if(name!=="consumer") throw Error("wrong scenario");

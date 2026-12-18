@@ -1,4 +1,0 @@
-version: 1
-id: brief
-extends: lightweight
-documents: [scope]

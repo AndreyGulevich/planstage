@@ -255,7 +255,7 @@ function normalized(input) {
 }
 
 const migrationRequired = () => ({...blocked("MIGRATION_REQUIRED"),
-  message:"Запись старым клиентом закрыта. Проверьте planstage core migrate inspect --json."});
+  message:"Запись закрыта прежним журналом переноса. Сверьте его состояние прежним клиентом в отдельной копии."});
 
 export function service(base,guards,selected) {
   async function run(kind,request) {

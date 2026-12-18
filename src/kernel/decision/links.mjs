@@ -94,6 +94,8 @@ export function bindWaitLink(link, plans) {
     if (!plan.units.some(item => item.id === end.id && item.kind === end.kind))
       return invalid('Предмет отсутствует в редакции ' + end.id)
   }
+  if (['cancelled','superseded'].includes(plans.get(waitKey(link.to.key)).status))
+    return invalid('Отменённое изменение не подтверждает зависимость')
   if (!['done','delivered','accepted','closed','published'].includes(link.condition) ||
       link.condition === 'published' && !['specification','contract'].includes(link.to.kind) ||
       link.condition === 'delivered' && ['contract','requirement'].includes(link.to.kind) ||

@@ -58,13 +58,13 @@ function fixture(t,initial,common=true) {
     const state=createStateClient({...options,coordination:c,policyHash:hash(c),...extra});
     return {state,registry:createRegistryClient(state,identity(session))};
   }
-  async function active(state,id="catalog",rows=units) {
+  async function active(state,id="catalog",rows=units,operationId="attach") {
     const expected=ready(await state.lookup({...key,id}));
     const effective=ready(resolveSettings(config(initial),undefined,{units:rows}));
     const snapshot=ready(await state.saveSnapshot({before:{},after:{},choice:{effective}}));
-    const reg=request(expected,"attach",{intent:digest(rows),snapshot,before:[],after:[]});
+    const reg=request(expected,operationId,{intent:digest(rows),snapshot,before:[],after:[]});
     const stamp=ready(await state.register(reg));
-    const draft=ready(await commit(state,stamp,"attach","prepare",{snapshot}));
+    const draft=ready(await commit(state,stamp,operationId,"prepare",{snapshot}));
     return ready(await commit(state,draft,"activate","activate",{snapshot}));
   }
   return {...f,client,active,control,options,source,authority};
@@ -132,6 +132,27 @@ test("R08 R21 два процесса в рабочих деревьях одн�
   }));
   assert.equal(results.filter(r=>r.status==="READY").length,1);
   assert.equal(ready(await a.registry.read()).entries.length,1);
+});
+
+test("N07 два плана оспаривают один путь при files, план не снимает защиту",async t=>{
+  const coordination={...shared,exclusivity:"files"};
+  const {client,active}=fixture(t,coordination);
+  const clients=[client("a"),client("b")];
+  const stamps=[await active(clients[0].state),await active(clients[1].state,"second")];
+  const requests=await Promise.all(clients.map(({registry},i)=>command(registry,stamps[i],"A",i?"b":"a","claim")));
+  const results=await Promise.all(clients.map(({registry},i)=>registry.transition(requests[i])));
+  assert.equal(results.filter(r=>r.status==="READY").length,1);
+  const loser=results.findIndex(r=>r.status!=="READY");
+  const {state,registry}=clients[loser],stamp=stamps[loser];
+  const event=ready(await state.inspect(stamp)).events.at(-1);
+  const {effective}=ready(await state.snapshot(event.snapshot)).choice;
+  for(const patch of [{coordination:null},{settings:{coordination:{exclusivity:"task"}}}]) {
+    const rejected=resolveSettings(config(coordination),effective.graph,patch);
+    fail(rejected,"BLOCKED","INVALID_SETTINGS");
+    assert.match(rejected.reasons[0].message,/coordination/);
+  }
+  fail(await issue(registry,stamp,"A",loser?"b":"a","again"),"BLOCKED","PATH_BUSY");
+  assert.deepEqual(ready(await registry.read()).entries,[ready(results[1-loser])]);
 });
 
 test("R04 R08 R34 files, составная область, вложенность, регистр, неполные пути и ссылки",async t=>{
@@ -281,7 +302,7 @@ test("R01 R22 реальная активация OpenSpec, недоступны
   put("design.md","## Context\nCatalog API design\n");
   put("tasks.md","## 1. Catalog\n- [ ] 1.1 S Implement API\n");
   const {state,registry}=client("a");
-  const o={root,state,actor:{id:"alice"},projectBinding:{project:"shop",root,store:root,projectHash:sha256(text)}};
+  const o={root,state,archiveFacts:{required:true},actor:{id:"alice"},projectBinding:{project:"shop",root,store:root,projectHash:sha256(text)}};
   const input={id,action:"attach",graph:{units:[stage],noDeltaReason:"Internal change"}};
   const p=ready(await prepareChange(o,input));
   const draft=ready(await applyChange(o,{...input,operationId:p.operationId,digest:p.digest}));
@@ -453,4 +474,63 @@ test("R26 замена входов перед вызовом prepare под б�
   fail(await racing.state.commit(req,events,undefined,verify),"BLOCKED","TASKS_CHANGED");
   assert.deepEqual(ready(await a.state.read(x)),x);
   assert.equal(ready(await a.registry.read()).attempts.length,0);
+});
+
+test("R04 повторное подключение того же имени не передаёт резерв прошлому поколению",async t=>{
+  const {client,active}=fixture(t,shared);
+  const a=client("a"),b=client("b");
+  const old=await active(a.state);
+  const first=ready(await issue(a.registry,old,"A","a","claim"));
+  ready(await issue(a.registry,old,"A","a","release","release",first));
+  ready(await commit(a.state,old,"close","complete",{receipt:{id:"one",sha256:digest("receipt")}}));
+  const next=await active(b.state,old.id,units,"attach-next");
+  assert.equal(next.generation,old.generation+1);
+  const current=ready(await issue(b.registry,next,"A","b","claim"));
+  assert.equal(current.expected.generation,next.generation);
+  assert.notEqual(current.leaseId,first.leaseId);
+  fail(await issue(a.registry,old,"A","a","late"),"BLOCKED","STALE_GENERATION");
+  assert.deepEqual(ready(await a.registry.outcome(old,"claim")),first);
+  assert.deepEqual(ready(await a.registry.read()).entries,[current]);
+});
+
+function memorySource(control) {
+  let saved=null,observed=0;
+  const swap=(checksum,prepare)=>{
+    if((saved?.checksum??null)!==checksum) return false;
+    const value=prepare(control.now);
+    if(value) saved=structuredClone(value);
+    return true;
+  };
+  return {read:()=>structuredClone(saved),time:()=>control.now,
+    observeTime(now,floor){
+      if(now<Math.max(observed,floor)) return false;
+      observed=now;
+      return true;
+    },
+    compareAndSwap:(checksum,next)=>swap(checksum,()=>next),compareAndSwapTimed:swap};
+}
+
+for(const variant of ["Git","память"]) test("R10 shared, условная запись, срок и сверка исхода через источник "+variant,async t=>{
+  const {client,active,control,source}=fixture(t,shared);
+  const adapter=variant==="Git"?source:memorySource(control);
+  const a=client("a",shared,{source:adapter}),b=client("b",shared,{source:adapter});
+  const stamp=await active(a.state);
+  const stale=await command(b.registry,stamp,"A","b","stale");
+  const first=ready(await issue(a.registry,stamp,"A","a","hold"));
+  fail(await b.registry.transition(stale),"BLOCKED","REGISTRY_CONFLICT");
+  fail(await issue(b.registry,stamp,"A","b","early"),"BLOCKED","UNIT_BUSY");
+  control.now=first.renewAt;
+  const renewed=ready(await issue(a.registry,stamp,"A","a","extend","renew",first));
+  assert.equal(renewed.leaseId,first.leaseId);
+  assert.ok(renewed.expiresAt>first.expiresAt);
+  assert.deepEqual(ready(await b.registry.outcome(stamp,"extend")),renewed);
+  control.now=renewed.expiresAt-1;
+  fail(await issue(b.registry,stamp,"A","b","last"),"BLOCKED","UNIT_BUSY");
+  control.now++;
+  fail(await issue(a.registry,stamp,"A","a","late","renew",renewed),"BLOCKED","LEASE_REQUIRED");
+  const current=ready(await issue(b.registry,stamp,"A","b","next"));
+  assert.ok(current.leaseGeneration>renewed.leaseGeneration);
+  assert.deepEqual(ready(await a.registry.read()).entries,[current]);
+  const incomplete=client("a",shared,{source:{...adapter,compareAndSwapTimed:undefined}});
+  fail(await incomplete.registry.read(),"UNKNOWN","CONDITIONAL_TIME_REQUIRED");
 });

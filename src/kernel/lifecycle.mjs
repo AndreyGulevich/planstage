@@ -3,6 +3,7 @@ import {validatePlan,validId,planPaths} from "./document.mjs";
 import {outcome,requiredWork,scopeIds} from "./decision/common.mjs";
 import {evidenceStatus} from "./decision/clients.mjs";
 import {coverage,deliveryParts} from "./decision/delivery.mjs";
+import {successors,verificationKeys} from "./recovery.mjs";
 import {measureSize} from "./settings.mjs";
 import {checkWaits,hasExecutionWaits,buildWaits,compareSplitWaits} from "./decision/waits.mjs";
 
@@ -337,6 +338,37 @@ export function expectedScenarios(graph,deltas,checks) {
   return {status:"READY",value:cases};
 }
 
+// Способ получения доказательств должен существовать до начала работы.
+// Проверка самих свидетельств на фактической вершине выполняется отдельно.
+function deliveryCapabilities(rule,parts,capabilities) {
+  const headRequired=rule.exactHead || rule.workflow?.requireSuccessfulCI || rule.jobs?.length;
+  // Без дополнительных требований Git можно проверить на месте. Если клиент
+  // передал сведения, учитываем и запрет, и недоступность обязательной цели.
+  if(!headRequired && (rule.provider==="manual" || capabilities===undefined)) return;
+  if(headRequired && (!rule.target || parts.some(part=>!part.targets.length)))
+    return failure("DELIVERY_CAPABILITY","BLOCKED","Укажите цель поставки для проверки вершины или заданий CI.");
+  const reasons=[];
+  const need=(target,kind,value)=>{
+    if(value===true) return;
+    const prefix=value===false?"Невозможно подтвердить":"Нет сведений, можно ли подтвердить";
+    reasons.push({code:"DELIVERY_CAPABILITY",target,status:value===false?"BLOCKED":"UNKNOWN",
+      message:prefix+" "+kind+" на новой вершине "+target+", в том числе после публикации архива."});
+  };
+  for(const target of new Set(parts.flatMap(part=>part.targets))) {
+    const route=capabilities?.[target];
+    need(target,"сохранность результата",route?.preservation);
+    if(rule.workflow?.requireSuccessfulCI) need(target,"все задания CI",route?.allJobs);
+    for(const job of rule.jobs??[]) need(target,"задание CI «"+job+"»",route?.jobs?.[job]);
+  }
+  if(reasons.length) return {status:reasons.some(r=>r.status==="BLOCKED")?"BLOCKED":"UNKNOWN",reasons};
+}
+
+// Предпросмотр графа исполнения и фиксация события используют один номер.
+export function revisionAfter(stamp,action,intent) {
+  const changed=action==="revise" || action==="activate" && intent!==undefined && intent!==stamp.intent;
+  return changed?stamp.revision+1:stamp.revision;
+}
+
 export function revisionReadiness(candidate) {
   const {graph,stamp,effective,facts,links,deltas}=candidate;
   const plan={...graph,...stamp,workspacePlans:facts.workspacePlans,contracts:facts.contracts};
@@ -350,12 +382,16 @@ export function revisionReadiness(candidate) {
     if(result.status!=="READY") return result;
     for(const code of result.value.warnings) warnings.push({code,unit:u.id});
   }
-  const routes=buildWaits(plan,links);
+  const routes=buildWaits(plan,links,revisionAfter(stamp,candidate.action,candidate.intent));
   if(routes.status!=="READY") return routes;
   const incoming=routes.value.edges.filter(edge=>edge.condition==="delivered" &&
     ["project","store","generation","id"].every(key=>edge.to.key[key]===stamp[key])).map(edge=>edge.to.id);
   const parts=deliveryParts(plan,"plan",incoming);
   if(parts.status!=="READY") return parts;
+  if(!candidate.editing) {
+    const unavailable=deliveryCapabilities(graph.settings.delivery,parts.value,facts.deliveryCapabilities);
+    if(unavailable) return unavailable;
+  }
   const expected=expectedScenarios(graph,deltas,effective.obligations.checks);
   if(expected.status!=="READY") return expected;
   return {status:"READY",value:{waits:routes.value,parts:parts.value,warnings,coverage:expected.value}};
@@ -371,7 +407,7 @@ function resultRules(plan,id) {
 // Исключение не создаёт преемника и не является фиктивным завершением.
 // Проверяем и прежних потребителей, даже если новое предложение уже
 // удалило все их ссылки на этот пункт.
-function excludedDependency(plan,id,excluded) {
+export function excludedDependency(plan,id,excluded) {
   const {graph,stamp}=plan;
   return graph.units.some(u=>!Object.hasOwn(excluded,u.id) &&
       (u.parent===id || u.dependsOn?.some(d=>(d.id??d)===id))) ||
@@ -446,4 +482,85 @@ export function revisionHistory(current,candidate,scope) {
   }
   return {status:"READY",value:{history,exclusions,invalidated:{units:[...units],checks:[...checks],delivery:[...delivery],
     reviews:scope.subjects}}};
+}
+
+import {holdsLease} from "./decision/authority.mjs";
+import {waitKey} from "./decision/links.mjs";
+import {beganWork} from "./events.mjs";
+import {unitResult,compositeProgress} from "./decision/axes.mjs";
+import {finishSizes,workAdmission} from "./decision/execution.mjs";
+
+export function idleScope(plan,lease,facts,except) {
+  const contains=id=>lease.scope.members.includes(id);
+  return !plan.verifications?.some(row=>row.leases.includes(lease.leaseId)) &&
+    !plan.attempts.some(row=>row.id!==except && row.lease?.leaseId===lease.leaseId) &&
+    !facts?.checking?.some(contains) && !facts?.working?.some(id=>contains(id) && id!==plan.unit);
+}
+
+// Решение для проверенного активного снимка. Никаких записей или запуска
+// проверок. Применяется повторно под защитой источника состояния.
+export function finishDecision(plan,events,entries,facts,sizes,idle) {
+  const {unit,identity,stamp}=plan;
+  const task=plan.tasks.find(t=>t.unitId===unit);
+  if(!task) return failure("TASK_BINDING");
+  const lease=entries.find(e=>waitKey(e.expected)===waitKey(stamp) &&
+    e.scope.members.includes(unit) && holdsLease(e,identity));
+  if(plan.coordination && !lease) return failure("LEASE_REQUIRED");
+  const fence=lease&&{...identity,leaseId:lease.leaseId,leaseGeneration:lease.leaseGeneration};
+  const attempts=plan.attempts.filter(a=>waitKey(a.expected)===waitKey(stamp) &&
+    (successors(a,plan)?.includes(unit)??true));
+  const paths=plan.units.find(row=>row.id===unit)?.paths;
+  const scope={members:[unit],paths,pathsComplete:Boolean(paths?.length)};
+  if(attempts.some(a=>a.operations?.length) || verificationKeys(plan,scope).length) return failure("WORK_IN_PROGRESS");
+  const current=attempts.findLast(a=>a.unit===unit && beganWork(events,stamp,unit,identity,fence,a.id));
+  if(lease && !current) return failure("BEGIN_REQUIRED");
+  if(!lease && attempts.length && !current) return failure("ATTEMPT_REVIEW","UNKNOWN");
+  return assessFinish(plan,facts,sizes,idle,current,lease);
+}
+
+// Допуск и доказательства нужны и при сверке. Автор начала в этом
+// случае уже зафиксирован в журнале, права преемника проверены отдельно.
+export function assessFinish(plan,facts,sizes,idle,current,lease) {
+  const {unit}=plan;
+  const item=plan.units.find(row=>row.id===unit);
+  const lineage=[];
+  for(let row=item;row;row=plan.units.find(u=>u.id===row.parent)) lineage.push(row);
+  const fence=lease && {actor:lease.actor,session:lease.session,workspace:lease.workspace,
+    leaseId:lease.leaseId,leaseGeneration:lease.leaseGeneration};
+  const size=finishSizes(plan.effective,lineage,sizes);
+  if(size.status!=="READY") return size;
+  const allowed=workAdmission({...plan,facts:{...plan.facts,sizes}},item);
+  if(allowed.status!=="READY") return allowed;
+  const criteria=unitResult(plan,unit,facts);
+  if(criteria.status!=="READY") return criteria;
+  if(facts?.checking?.includes(unit)) return failure("CHECK_RUNNING","UNKNOWN");
+  const progress={...plan.progress,[unit]:"done"};
+  // До этой точки зависимости проверяются по исходному локальному
+  // списку. Совмещение флажков влияет только на итоговый пересчёт.
+  const result=compositeProgress({...plan,stale:plan.facts.unsynced},facts,progress);
+  const shared=lease && lease.scope.members.length>1;
+  const complete=lease && (lease.scope.unit===unit || result.doneUnits.includes(lease.scope.unit) ||
+    progress[lease.scope.unit]==="done" && !result.pending.some(r=>r.id===lease.scope.unit));
+  const releaseLease=Boolean(lease && complete && idleScope(plan,lease,facts,current?.id) &&
+    (!shared || idle(lease)));
+  return {status:"READY",value:{...result,...size.value,checks:criteria.value,releaseLease,
+    lease:fence,begin:current?.id,resolvedAttempts:current?[current.id]:[]}};
+}
+
+// Отмена оставляет change в OpenSpec. Ссылка хранит поколение преемника,
+// чтобы повторное использование его имени не изменило смысл решения.
+export function cancellationDecision({expected,action,reason,replacement},target,view) {
+  if(!["cancel","supersede"].includes(action) || typeof reason!=="string" || !reason.trim() ||
+    (action==="supersede")!==(replacement!==undefined)) return failure("INVALID_CANCELLATION");
+  if(view.pending) return failure("REGISTRY_FROZEN");
+  if(view.entries.some(row=>row.expected.id===expected.id && row.expected.generation===expected.generation))
+    return failure("ACTIVE_RESERVATION");
+  const decision={reason};
+  if(action==="supersede") {
+    const {project,store,id,generation}=target?.stamp??{};
+    if(project!==expected.project || store!==expected.store || id===expected.id || id!==replacement ||
+        !["active","draft"].includes(target.status) || target.pending.length) return failure("INVALID_REPLACEMENT");
+    decision.replacement={project,store,id,generation};
+  }
+  return {status:"READY",value:decision};
 }

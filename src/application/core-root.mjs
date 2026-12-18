@@ -7,6 +7,11 @@ import {digest,sha256} from "../kernel/hash.mjs";
 import {track,trackingArtifact} from "../kernel/planning/tracking.mjs";
 import {runOpenSpec} from "./core-openspec.mjs";
 
+// Клиенты не сериализуются вместе с привязкой. Копии из журнала
+// требуют повторного предъявления доверенных параметров.
+const clients=new WeakMap();
+export const bindingOptions=binding=>clients.get(binding);
+
 const failure=(status,code,message)=>({status,reasons:[{code,message}]});
 class BindingError extends Error {
   constructor(code,message,status="BLOCKED") {
@@ -80,10 +85,48 @@ async function configAt(dir) {
   return {data:{}};
 }
 
-async function preparePresets(config,store,trust,temp) {
+async function copyCollection(source,target,local) {
+  for(const part of ["presets","schemas"]) {
+    const path=join(source,part);
+    const input=local?await local(path):path;
+    if(await exists(input)) await copyTree(input,join(target,part));
+  }
+}
+
+async function collectionSource(path,label) {
+  if(typeof path!=="string" || !path || !await exists(path))
+    throw new BindingError("OPENSPEC_COLLECTION","Недоступна коллекция пресета "+label,"UNKNOWN");
+  return directory(path);
+}
+
+// Один кеш может последовательно содержать разные версии. На весь просмотр
+// настроек или один вызов OpenSpec сохраняем источник и байты каждой пары.
+function remoteCollections(temp) {
+  const collections=new Map();
+  return async({repo,sha},path,trust,label)=>{
+    const key=JSON.stringify([repo,sha]);
+    if(collections.has(key)) return collections.get(key);
+    // Клиент мог загрузить другую версию в этот каталог, даже если указал
+    // разные пути. Без загрузчика доверяем только однозначному пути кеша.
+    const confirm=trust.collections.some(c=>c.repo && (c.repo!==repo || c.sha!==sha) &&
+      (trust.fetchCollection || resolve(c.path)===resolve(path)));
+    if(confirm || !await exists(path)) {
+      try { path=await trust.fetchCollection?.({repo,sha}); }
+      catch { path=undefined; }
+    }
+    const source=await collectionSource(path,label);
+    const copy=join(temp,"remote",String(collections.size));
+    await copyCollection(source,copy);
+    collections.set(key,{source,copy});
+    return collections.get(key);
+  };
+}
+
+async function preparePresets(config,store,trust,temp,snapshot) {
   const presets=new Map();
   if(config.data.presets===undefined) return presets;
   check(Array.isArray(config.data.presets),"Некорректный список пресетов.");
+  const resolveRemote=snapshot?.remote??remoteCollections(temp);
   const links=[];
   for(const link of config.data.presets) {
     check(link && Array.isArray(link.use) && link.use.length && link.use.every(name),"Некорректные имена пресетов.");
@@ -99,19 +142,12 @@ async function preparePresets(config,store,trust,temp) {
     const allowed=trust.collections?.find(c=>remote ? c.repo===link.repo && c.sha===link.sha :
       !c.repo && resolve(c.path)===resolve(store,"openspec",link.path.replace(/\\/g,"/")));
     check(allowed,"Не подтверждён источник пресета "+label,"OPENSPEC_SOURCE");
-    let path=allowed.path;
-    if(remote && !await exists(path) && trust.fetchCollection)
-      path=await trust.fetchCollection({repo:link.repo,sha:link.sha});
-    if(!path || !await exists(path))
-      throw new BindingError("OPENSPEC_COLLECTION","Недоступна коллекция пресета "+label,"UNKNOWN");
-    const source=await directory(path);
-    // Реальный путь нужен для проверки файлов этой копии. В журнале
-    // сравнивается источник, заданный конфигурацией, без пути кеша.
     const origin=remote?{repo:link.repo,sha:link.sha}:{path:link.path.replace(/\\/g,"/")};
     const target=join(temp,"collections",String(links.length));
-    for(const part of ["presets","schemas"]) {
-      if(await exists(join(source,part))) await copyTree(join(source,part),join(target,part));
-    }
+    const pinned=remote?await resolveRemote(origin,allowed.path,trust,label):undefined;
+    const source=pinned?.source??await collectionSource(allowed.path,label);
+    if(pinned) await copyCollection(pinned.copy,target);
+    else await copyCollection(source,target,snapshot?.local);
     for(const key of link.use) {
       const file=join(target,"presets",key+".yaml");
       check(!presets.has(key) && await exists(file),"Пресет повторяется или отсутствует "+key);
@@ -151,7 +187,7 @@ export async function verifiedStore(options) {
   return {root,store,storeId};
 }
 
-async function inspect(options,input,temp,consume,recoveryMetadata) {
+async function inspect(options,input,temp,consume,recoveryMetadata,{proposal,snapshot}={}) {
   const trust=options.openSpec??{};
   const {id,schema,preset}=input;
   const create=["create","propose"].includes(input.action);
@@ -164,10 +200,17 @@ async function inspect(options,input,temp,consume,recoveryMetadata) {
   if(storeId) {
     await mkdir(join(copy,".openspec-store"),{recursive:true});
     const file=join(copy,".openspec-store/store.yaml");
-    await copyTree(join(store,".openspec-store/store.yaml"),file);
+    const metadata=join(store,".openspec-store/store.yaml");
+    await copyTree(snapshot?await snapshot.local(metadata):metadata,file);
     check((await yaml(file)).id===storeId,"Хранилище изменилось.");
   }
-  await copyTree(await directory(join(store,"openspec")),dir);
+  const project=await directory(join(store,"openspec"));
+  await copyTree(snapshot?await snapshot.local(project):project,dir);
+  if(proposal!==undefined) {
+    // Только в копии. Запускаем штатное определение корня, пресетов и схемы.
+    const path=(await configAt(dir)).path??join(dir,"config.yaml");
+    await writeFile(path,proposal);
+  }
   const config=await configAt(dir);
   check(config.data.store===undefined,"Нужна явная привязка хранилища.");
   check(config.path || !storeId && (await exists(join(dir,"changes")) || await exists(join(dir,"specs"))),"Нет корня OpenSpec.");
@@ -183,8 +226,17 @@ async function inspect(options,input,temp,consume,recoveryMetadata) {
     else check(names.length===1 && names[0]===".openspec.yaml" && (await readFile(path)).equals(recoveryMetadata),
       "При восстановлении создания обнаружены другие файлы.");
   }
-  check(create!==await exists(change),"Неверное состояние каталога изменения.");
-  const presets=await preparePresets(config,store,trust,temp);
+  if(!create && !await exists(change)) {
+    const history=join(dir,"changes/archive");
+    const names=await exists(history)?(await readdir(history,{withFileTypes:true}))
+      .filter(row=>row.isDirectory() && (row.name===id || /^\d{4}-\d{2}-\d{2}-/.test(row.name) &&
+        row.name.slice(11)===id)).map(row=>row.name):[];
+    if(names.length) throw new BindingError("DIRECT_ARCHIVE",
+      "В OpenSpec найден архив "+names.join(", ")+". Сверьте историю, решения, доказательства и изменения.");
+    throw new BindingError("CHANGE_MISSING","Нет активного каталога или известного архива. Нужна сверка.","UNKNOWN");
+  }
+  if(create) check(!await exists(change),"Неверное состояние каталога изменения.");
+  const presets=await preparePresets(config,store,trust,temp,snapshot);
   const meta=join(change,".openspec.yaml");
   const metadata=await exists(meta)?await yaml(meta):{};
   const selected=create?(schema?undefined:preset??presets.keys().next().value):metadata.preset;
@@ -207,7 +259,7 @@ async function inspect(options,input,temp,consume,recoveryMetadata) {
   } else if(!collection && trust.userSchemas) {
     const user=await directory(trust.userSchemas);
     const target=join(home,"openspec/schemas");
-    await copyTree(user,target);
+    await copyTree(snapshot?await snapshot.local(user):user,target);
     if(await exists(join(target,folder,"schema.yaml"))) {
       source=join(user,folder,"schema.yaml");
       file=join(target,folder,"schema.yaml");
@@ -216,14 +268,16 @@ async function inspect(options,input,temp,consume,recoveryMetadata) {
   check(await exists(file) && await realpath(file)===file,"Схема недоступна или подменена.");
   const definition=await yaml(file);
   check(Array.isArray(definition.artifacts) && definition.artifacts.length,"У схемы нет материалов.");
-  const fingerprint=digest({version:"2.4.1",source,chosen,selected,pin:collection?.pin,sha256:sha256(await readFile(file))});
+  const schemaHash=sha256(await readFile(file));
+  const fingerprint=digest({version:"2.4.1",source,chosen,selected,pin:collection?.pin,sha256:schemaHash});
   // У штатной схемы проверяем источник. У необязательной — связь графа со списками этапов.
   const stageLists=folder==="planstage" && definition.apply?.tracks==="stages/*/tasks.md" &&
     definition.artifacts.some(a=>a.id==="stages" && a.generates==="stages.yaml") &&
     definition.artifacts.some(a=>a.id==="tasks" && a.generates===definition.apply.tracks && a.requires?.includes("stages"));
   const taskFormat=file===builtin && folder==="spec-driven"?"spec-driven":stageLists?"planstage":"custom";
   const binding={root,store,storeId,id,taskFormat,changeDir:join(store,"openspec/changes",id),schema:chosen,preset:selected,
-    source,fingerprint,presetInputs:[...presets.values()].map(item=>item.input),artifacts:definition.artifacts,apply:definition.apply};
+    source,fingerprint,schemaVersion:definition.version,schemaHash,
+    presetInputs:[...presets.values()].map(item=>item.input),artifacts:definition.artifacts,apply:definition.apply};
   if(trust.expected) check(["root","store","storeId","id","fingerprint"].every(k=>binding[k]===trust.expected[k]),
     "Изменились привязка или схема. Требуется пересмотр.","OPENSPEC_CHANGED");
   const flags=storeId?["--store",storeId,"--json"]:["--json"];
@@ -245,7 +299,8 @@ async function inspect(options,input,temp,consume,recoveryMetadata) {
     binding.artifacts.every(a=>reply.value.artifactPaths[a.id]?.outputPath===a.generates &&
       digest(reply.value.artifacts.find(row=>row.id===a.id)?.requires??null)===digest(a.requires??[])),
     "Схема или материалы OpenSpec не совпали с ожидаемыми.");
-  return consume({binding,copy,change,home,flags,metadata,schemaFile:file,status:reply.value,schemaHash:sha256(await readFile(file))});
+  check(schemaHash===sha256(await readFile(file)),"Схема изменилась во время проверки.","OPENSPEC_CHANGED");
+  return consume({binding,copy,change,home,flags,metadata,schemaFile:file,status:reply.value,schemaHash});
 }
 
 /**
@@ -254,14 +309,21 @@ async function inspect(options,input,temp,consume,recoveryMetadata) {
  * @returns {Promise<import("../kernel/types.js").CoreOperationResult<import("../kernel/types.js").Binding>>}
  */
 export async function resolveBinding(options,input) {
-  return withVerifiedBinding(options,input,({binding})=>({status:"READY",value:binding}));
+  return withVerifiedBinding(options,input,({binding})=>{
+    clients.set(binding,options);
+    return {status:"READY",value:binding};
+  });
 }
 
-export async function withVerifiedBinding(options,input,consume,recoveryMetadata) {
+export function withVerifiedBinding(options,input,consume,recoveryMetadata) {
+  return inspectCopy(options,input,consume,recoveryMetadata);
+}
+
+async function inspectCopy(options,input,consume,recoveryMetadata,comparison) {
   let temp;
   try {
     temp=await mkdtemp(join(await realpath(tmpdir()),"planstage-binding-"));
-    return await inspect(options,input,temp,consume,recoveryMetadata);
+    return await inspect(options,input,temp,consume,recoveryMetadata,comparison);
   } catch(error) {
     if(error instanceof BindingError) return error.result;
     if(error.name==="YAMLParseError") return failure("BLOCKED","OPENSPEC_YAML","Некорректный YAML OpenSpec.");
@@ -271,12 +333,60 @@ export async function withVerifiedBinding(options,input,consume,recoveryMetadata
   }
 }
 
+// Состав каталога, документы и схемы читаем из одного снимка. Внешние
+// источники добавляются только после проверки их привязки и лишь при запросе.
+// Каждый запуск CLI получает собственную рабочую копию этих байтов.
+export async function withSelectionSnapshot(store,consume) {
+  const temp=await mkdtemp(join(await realpath(tmpdir()),"planstage-selection-"));
+  const sources=new Map();
+  async function local(path) {
+    for(const [source,copy] of sources) {
+      if(path===source || path.startsWith(source+sep)) return join(copy,relative(source,path));
+    }
+    const copy=join(temp,String(sources.size));
+    if(await exists(path)) await copyTree(path,copy);
+    sources.set(path,copy);
+    return copy;
+  }
+  try {
+    const dir=await local(await directory(join(store,"openspec")));
+    return await consume(dir,{local,remote:remoteCollections(temp)});
+  } catch(error) {
+    if(error instanceof BindingError) return error.result;
+    throw error;
+  } finally {
+    await rm(temp,{recursive:true,force:true});
+  }
+}
+
+// Для каждого варианта читаем фактические строки через instructions apply.
+// Граф выполнения здесь не редактируем и не используем как источник задач.
+export function inspectTaskSelection(options,id,graphSha256,snapshot,proposal) {
+  return inspectCopy(options,{id},async context=>{
+    const {binding}=context;
+    const result=await trackVerified(context,{draft:true,graphSha256});
+    if(result.status!=="READY") return result;
+    const {schema,preset,fingerprint}=binding;
+    return {status:"READY",value:{schema,preset,fingerprint,tracks:binding.apply.tracks,tasks:result.value.tasks}};
+  },undefined,{proposal,snapshot});
+}
+
 // graphSha256 передаётся только после проверки существующего графа вызывающей стороной.
+/** @typedef {{draft?:boolean,graphSha256?:string}} TrackingOptions */
+/**
+ * @param options
+ * @param input
+ * @param {TrackingOptions} [tracking]
+ */
 export async function readTracking(options,input,{draft=false,graphSha256}={}) {
   return withVerifiedBinding(options,input,context=>trackVerified(context,{draft,graphSha256}));
 }
 
 // Повторяем instructions apply после вставки ID в те же файлы изолированной копии.
+/**
+ * @param context
+ * @param {TrackingOptions} [tracking]
+ */
 export async function trackVerified({binding,copy,change,home,flags,status},{draft=false,graphSha256}={}) {
   const artifact=trackingArtifact(binding);
   if(artifact.status!=="READY") return artifact;

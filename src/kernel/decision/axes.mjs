@@ -133,3 +133,56 @@ export function statusAxes(ctx, delivery) {
   axes.accepted.known = current.status !== 'UNKNOWN'
   return axes
 }
+
+// Результат исполнительной единицы и готовность её предков независимы.
+// Проверка этапа может закончиться позже, не снимая отметки потомков.
+export function unitResult(plan, id, facts) {
+  const required = new Set(plan.effective.obligations.checks.filter(row => row.unit === id &&
+    (row.required !== false || facts?.coverage?.required.includes(row.id))).map(row=>row.id))
+  // Проверка единственного наблюдения существует только в плане опытов.
+  // Обязательность не зависит от того, удалось ли уже построить отчёт.
+  for (const experiment of plan.prepared?.experiments??[]) for (const row of experiment.cases) {
+    if (row.unit===id) required.add(row.check??'question:'+experiment.question)
+  }
+  const reasons = []
+  function need(value,code,target) {
+    if (value !== true) reasons.push({code,message:target,status:value===false?'BLOCKED':'UNKNOWN'})
+  }
+  need(own(facts?.criteria,id),'CRITERION_REQUIRED',id)
+  for (const check of required) {
+    const current=own(facts?.coverage?.checks,check)
+    need(own(facts?.checks,check)===false?false:current,'CHECK_REQUIRED',check)
+  }
+  return reasons.length ? {status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':'UNKNOWN',reasons} :
+    {status:'READY',value:[...required]}
+}
+
+export function compositeProgress(plan, facts, progress = plan.progress) {
+  const executable = new Set(plan.tasks.map(row=>row.unitId))
+  const children = new Map(plan.units.map(u=>[u.id,[]]))
+  for (const row of plan.units) children.get(row.parent)?.push(row)
+  const doneUnits = [], pending = [], done = new Set()
+  function visit(row) {
+    const {id} = row
+    const required = children.get(id).filter(visit)
+    if (executable.has(id)) {
+      if (progress[id]==='done' && !plan.stale?.includes(id)) {
+        const result = unitResult(plan,id,facts)
+        if (result.status==='READY' && !facts?.checking?.includes(id)) done.add(id)
+        else pending.push({id,reasons:result.reasons??[{code:'CHECK_RUNNING',message:id}]})
+      }
+      return row.required !== false
+    }
+    if (!required.length) return false
+    if (required.every(child=>done.has(child.id))) {
+      const result = unitResult(plan,id,facts)
+      if (result.status==='READY' && !facts?.checking?.includes(id)) {
+        doneUnits.push(id)
+        done.add(id)
+      } else pending.push({id,reasons:result.reasons??[{code:'CHECK_RUNNING',message:id}]})
+    }
+    return true
+  }
+  for (const row of plan.units) if (!row.parent) visit(row)
+  return {doneUnits,pending}
+}

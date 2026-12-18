@@ -1,7 +1,10 @@
+import { waitKey } from './links.mjs'
 import { validateDeliverySettings } from '../settings.mjs'
-import { descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
+import { digest } from '../hash.mjs'
+import { deliveryBasis } from './basis.mjs'
+import { approvalTime, compareDecisionTimes, descendants, outcome, own, requiredWork, text, validTime } from './common.mjs'
 import { deliveryTargets, evidenceSources, evidenceStatus } from './clients.mjs'
-import { branchRef } from './git.mjs'
+import { branchRef, checkDeliveryHead } from './git.mjs'
 import { checkWaits, hasExecutionWaits } from './waits.mjs'
 
 export { deliveryTargets }
@@ -334,4 +337,121 @@ export function deliveryParts(plan, unit = 'plan', incoming = []) {
       provider:rule.epicMerge,targets:[rule.target],from:rule.stageTarget})
   }
   return {status:'READY',value:parts}
+}
+
+// Граф ожиданий 09 описывает маршрут до появления результата. Привязка
+// делается заново из снимка 13 и текущих сведений доверенного клиента.
+export function bindParts(plan,parts) {
+  return parts.map(part=>({...part,basis:deliveryBasis(plan,part),now:plan.now,
+    rule:plan.effective.graph.settings.delivery,heads:plan.facts?.targetHeads}))
+}
+
+function verifyDelivery(part,row,target,need) {
+  const {provider,rule,basis,now}=part
+  if (row.present===false) need(false,'DELIVERY_MISSING')
+  const matches=(a,b)=>Array.isArray(a) && digest([...a].sort())===digest([...b].sort())
+  for (const [actual,expected] of [[row.basis,basis],[row.from,part.from],[row.position,part.position]])
+    if (actual!==expected) need(actual==null?undefined:false,'DELIVERY_MISMATCH')
+  for (const key of ['units','results']) need(row[key]==null?undefined:matches(row[key],part[key]),'DELIVERY_MISMATCH')
+  need(!text(row.source)?undefined:provider==='mr' ? remote.includes(row.source) &&
+    (rule.provider==='git'||rule.provider===row.source) : row.source===provider,'DELIVERY_SOURCE')
+  if (rule.server!=null) need(row.server==null?undefined:row.server===rule.server,'DELIVERY_SERVER')
+  if (remote.includes(row.source)) {
+    need(text(row.server)||undefined,'DELIVERY_SERVER')
+    need(row.authorVerified,'DELIVERY_AUTHOR')
+  }
+  need(text(row.id)&&text(row.author)||undefined,'DELIVERY_INCOMPLETE')
+  if (row.source==='manual')
+    need(text(row.reason)&&text(row.reference)&&row.human===true||undefined,'MANUAL_REQUIRED')
+  need(row.authorized,'DELIVERY_AUTHORITY')
+  need(row.revoked==null?undefined:row.revoked===false,'DELIVERY_REVOKED')
+  if (row.reverted || row.stale || row.replaced) need(false,'DELIVERY_REVOKED')
+  if (row.unavailable || row.complete!==true || !text(row.observedAt) || !approvalTime(row.observedAt,now) ||
+      row.expiresAt!=null && !(compareDecisionTimes(row.expiresAt,now)>0)) need(undefined,'DELIVERY_INCOMPLETE')
+  checkDeliveryHead(rule,row,own(part.heads,target),need)
+}
+
+/** @param {import('../types.js').BoundDeliveryPart[]} parts
+ * @param {import('../types.js').Observation[]} observations
+ * @returns {import('../types.js').CoreOperationResult<import('../types.js').DeliveryProof[]>} */
+export function verifyParts(parts,observations) {
+  const reasons=[], proofs=[], used=new Set()
+  const records=Array.isArray(observations)?observations.filter(r=>r?.kind==='delivery' && !r.superseded):[]
+  for (const part of parts) {
+    for (const target of part.targets.length?part.targets:[undefined]) {
+      function need(value,code,id=part.id) {
+        if (value!==true) reasons.push({status:value===false?'BLOCKED':'UNKNOWN',code,target:id,message:target??id})
+      }
+      if (!part.rule || !part.basis) { need(undefined,'DELIVERY_BASIS'); continue }
+      const rows=records.filter(r=>r.part===part.id && r.target===target)
+      if (!rows.length) { need(undefined,'DELIVERY_MISSING'); continue }
+      if (rows.length!==1) need(undefined,'DELIVERY_AMBIGUOUS')
+      for (const row of rows) {
+        verifyDelivery(part,row,target,need)
+        const {id,source,server,author,input,output,observedAt,basis,units,results,from,position}=row
+        for (const [type,value] of [['id',id],['commit',input]]) {
+          if (!text(value)) continue
+          const key=digest([target,type,value])
+          if (used.has(key) && rows.length===1) need(false,'SHARED_DELIVERY')
+          used.add(key)
+        }
+        proofs.push({part:part.id,target,id,source,server,author,input,output,observedAt,basis,units,results,
+          from,position,head:own(part.heads,target),observation:digest(row)})
+      }
+    }
+  }
+  return reasons.length?{status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':'UNKNOWN',reasons}:
+    {status:'READY',value:proofs}
+}
+
+// Несколько связей могут адресовать одну поставку, в том числе разные
+// необязательные результаты в её составе. Проверяем объединённый запрос.
+export function collectParts(delivery,parts) {
+  for (const part of parts) {
+    const prior=delivery.get(part.id)
+    delivery.set(part.id,prior?{...part,results:[...new Set([...prior.results,...part.results])]}:part)
+  }
+}
+
+// Каждый поставщик проверяется целиком, один раз за решение. Клиент
+// передаёт доверенный актуальный снимок, а не флаг успеха связи.
+export function dependencyDeliveries(plan,edges) {
+  const suppliers=new Map(), reasons=[], proofs=[]
+  const fail=(status,code,id)=>reasons.push({status,code,message:id,target:id})
+  for (const {from,to,parts} of edges) {
+    const key=waitKey(to.key)
+    if (!suppliers.has(key)) {
+      const candidates=key===waitKey(plan.stamp)?[plan]:
+        plan.facts?.suppliers?.filter(p=>p?.stamp && waitKey(p.stamp)===key)??[]
+      suppliers.set(key,{supplier:candidates.length===1?candidates[0]:undefined,delivery:new Map()})
+    }
+    const {supplier,delivery}=suppliers.get(key)
+    if (!supplier?.effective?.graph || supplier.stamp.revision!==to.revision || !parts?.length ||
+        from.revision!==plan.stamp.revision) {
+      fail('UNKNOWN','DELIVERY_UNKNOWN',to.id)
+      continue
+    }
+    const incoming=plan.waits.edges.filter(e=>e.condition==='delivered' && waitKey(e.to.key)===key).map(e=>e.to.id)
+    const actual=deliveryParts(supplier.effective.graph,to.kind==='plan'?'plan':to.id,incoming)
+    if (actual.status!=='READY' || digest(actual.value)!==digest(parts)) {
+      fail('BLOCKED','DELIVERY_MISMATCH',to.id)
+      continue
+    }
+    collectParts(delivery,actual.value)
+  }
+  for (const {supplier,delivery} of suppliers.values()) {
+    if (!delivery.size) continue
+    const parts=[...delivery.values()]
+    for (const id of new Set(parts.flatMap(part=>[...part.units,...part.results]))) {
+      if (id==='plan') continue
+      if (supplier.facts?.stale?.includes(id) || supplier.stale?.includes(id) || !supplier.progress)
+        fail('UNKNOWN','PROGRESS_UNKNOWN',id)
+      else if (own(supplier.progress,id)!=='done') fail('BLOCKED','DEPENDENCY_PENDING',id)
+    }
+    const proof=verifyParts(bindParts({...supplier,now:plan.now},parts),supplier.facts?.evidence)
+    if (proof.status!=='READY') reasons.push(...proof.reasons)
+    else proofs.push({stamp:supplier.stamp,deliveries:proof.value})
+  }
+  return reasons.length?{status:reasons.some(r=>r.status==='BLOCKED')?'BLOCKED':'UNKNOWN',reasons}:
+    {status:'READY',value:proofs}
 }

@@ -1,6 +1,6 @@
 import { syncStatus } from '../planning/preparation.mjs'
 import { digest } from '../hash.mjs'
-import { acceptanceScope, changeApproval, compareDecisionTimes, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
+import { descendants, acceptanceScope, changeApproval, compareDecisionTimes, matchesChange, hash, outcome, own, policyIdentity, sameScope, text, validApprovalFields, validTime } from './common.mjs'
 import { coverage, deliveryDecision, deliveryTargets, matchesPromotion } from './delivery.mjs'
 import { evidenceSources, publicationFields } from './clients.mjs'
 import { checkObligations } from './obligations.mjs'
@@ -389,4 +389,39 @@ export function revisionBasis(plan) {
 
 export function revisionSubject(ref) {
   return !ref || ref.kind === 'plan' ? 'plan' : (ref.kind === 'delta' ? 'requirement' : ref.kind) + ':' + ref.id
+}
+
+// Прогресс соседней задачи не меняет ни редакцию, ни уже поставленный
+// результат. Конкретный состав берём из подтверждённых finish в журнале.
+export function deliveryBasis(plan,part) {
+  const {stateVersion,...revision}=plan.stamp
+  const results=part.results.map(id=>[id,own(plan.results,id)])
+  if (!hash(revision.intent) || results.some(([,value])=>!hash(value))) return
+  const {id,units,targets,provider,position,from}=part
+  return digest({revision,id,units,targets,provider,position,from,results})
+}
+
+// Решение об одном предмете нельзя переносить на другой, в другое
+// поколение или на изменившуюся сборку. Наблюдения CI в предмет не входят.
+export function outcomeTarget(plan,subject) {
+  const {stateVersion,...revision}=plan.stamp
+  const {result,build}=plan.facts??{}
+  if (!hash(revision.intent) || !text(result)) return
+  const {graph,obligations}=plan.effective
+  const roots=subject.kind==='requirement'?graph.requirements?.find(r=>r.id===subject.id)?.units:
+    ['task','stage','group'].includes(subject.kind)?[subject.id]:undefined
+  const results=roots?roots.flatMap(root=>descendants(graph,root).map(({id})=>[id,own(plan.results,id)])):
+    plan.results
+  return digest({revision,subject,result,build,results,obligations})
+}
+
+// Участник и исходный коммит относятся к поставке, а не к последней
+// проверке сохранности результата. Смена вершины не меняет их задним числом.
+export function preservedDeliveries(initial,current,route,publication,rule) {
+  const identity=proof=>pick(proof,['id','input','source','author','server','part','target','basis','position','from'])
+  if (digest(initial.deliveries.map(identity))!==digest(current.deliveries.map(identity))) return false
+  if (route.mode==='local') return true
+  return current.deliveries.every((row,i)=>row.target!==route.target ||
+    initial.deliveries[i].head===route.base && row.head===publication.head &&
+    (!rule.exactHead || row.output===publication.head))
 }

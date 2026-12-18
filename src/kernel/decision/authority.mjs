@@ -179,7 +179,7 @@ export function transferOwnership({ plan, policy = {}, facts = {}, actor, succes
 
 // Участника и конкретный сеанс устанавливает доверенный клиент.
 // Личность из задачи никогда не заменяет недоступное удостоверение.
-export function workIdentity(actor, plan) {
+export function workIdentity(actor, plan, action='begin') {
   if (!text(actor?.id) || !text(actor.session) || !text(actor.workspace) || actor.unavailable)
     return failure('IDENTITY_REQUIRED','UNKNOWN')
   if (actor.revoked || actor.stale || actor.replaced || actor.authorized === false ||
@@ -191,12 +191,12 @@ export function workIdentity(actor, plan) {
         actor.source === 'external' && (!actor.expiresAt || actor.revoked !== false)))
     return failure('IDENTITY_REQUIRED','UNKNOWN')
   if (plan.server && plan.server !== actor.server) return failure('IDENTITY_SERVER')
-  if (actor.actions && (!Array.isArray(actor.actions) || !actor.actions.includes('begin')))
+  if (actor.actions && (!Array.isArray(actor.actions) || !actor.actions.includes(action)))
     return failure('ACTION_DENIED')
   return {status:'READY',value:{actor:actor.id,session:actor.session,workspace:actor.workspace}}
 }
 
 export function holdsLease(entry, identity) {
-  return !entry.recoveryOf && entry.session === identity.session && entry.actor === identity.actor &&
+  return !entry.recoveryOf && !entry.cleanupOf && entry.session === identity.session && entry.actor === identity.actor &&
     entry.workspace === identity.workspace
 }

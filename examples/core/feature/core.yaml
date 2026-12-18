@@ -1,5 +1,0 @@
-version: 3
-project: demo-feature
-schema: standard
-type: feature
-workflow: spec-driven

@@ -2,7 +2,7 @@
 // node tests/qualification/run.mjs services "$PWD/examples/qualification/registry.mjs"
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -20,7 +20,7 @@ async function openServer(candidate, file, scenario) {
     const current = child
     return new Promise((resolve, reject) => {
       const fail = () => finish(null)
-      const timer = setTimeout(fail, 5000)
+      const timer = setTimeout(fail, 30000)
       function finish(result) {
         clearTimeout(timer)
         current.off('exit', fail)
@@ -63,7 +63,7 @@ async function openServer(candidate, file, scenario) {
       if (!result.ok) throw Error('Нет ответа реестра')
       return result.json()
     },
-    effects: () => JSON.parse(readFileSync(file, 'utf8')).operations.length,
+    effects: () => JSON.parse(readFileSync(file, 'utf8')).state.registry.version,
     interrupt: kind => send({kind}), restart, close
   }
 }
@@ -74,14 +74,15 @@ export function createTrial(name) {
   process.once('exit', () => rmSync(dir, {recursive: true, force: true}))
   const {sha256} = preparePackage(resolve(import.meta.dirname, '../..'), dir)
   const candidate = join(dir, 'node_modules/planstage')
-  const targets = Object.fromEntries(scenarios.map(s => [s, [join(dir, s + '.json')]]))
+  const targets = Object.fromEntries(scenarios.map(s => [s, [join(dir, s)]]))
   const allow = scenarios.flatMap(s => ['claim', 'restart', 'revoke', ...(s === 'lost-reply' ? ['disconnect'] : [])]
     .map(effect => ({effect, target: targets[s][0], disposable: true})))
   return {
     candidate, packageDigest: sha256, environment: 'local-http', allow,
     registry: {targets, open(scenario, [file]) {
-      if (scenarios.includes(scenario) && file === join(dir, scenario + '.json')) {
-        return openServer(candidate, file, scenario)
+      if (scenarios.includes(scenario) && file === join(dir, scenario)) {
+        mkdirSync(file)
+        return openServer(candidate, join(file,'state.json'), scenario)
       }
     }},
     fault: (kind, adapter) => kind === 'restart' ? adapter.restart() : adapter.interrupt(kind)

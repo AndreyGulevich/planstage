@@ -181,3 +181,20 @@ test("P14 опубликованный контракт и частичная п
   delete b.contracts;
   assert.equal(buildWaits(a,[contract]).status,"UNKNOWN");
 });
+
+test("Редакция исполнения обновляет оба представления связей только на стороне текущего плана",()=>{
+  const a=plan([stage("A"),stage("Client",{dependsOn:["A"]})]);
+  const b=plan([stage("API"),stage("Other",{dependsOn:["API"]})],direct,"B");
+  a.workspacePlans=[b];
+  const dependency=link(ref(a,"Client","stage"),ref(b,"API","stage"));
+  const incoming=link(ref(b,"Other","stage"),ref(a,"A","stage"));
+  const graph=ready(buildWaits(a,[dependency,incoming],3));
+  assert.deepEqual(graph.edges.map(({from,to})=>[from.id,from.revision,to.id,to.revision]),[
+    ["Client",3,"A",3],["Other",2,"API",2],["Client",3,"API",2],["Other",2,"A",3]]);
+  assert.equal(dependency.from.revision,2);
+  assert.equal(incoming.to.revision,2);
+  assert.deepEqual(graph.blocks.map(({from,to})=>[from,to]),graph.edges.slice(2).map(({from,to})=>[to,from]));
+  const stale={...dependency,from:{...dependency.from,revision:3}};
+  assert.equal(buildWaits(a,[stale],3).status,"UNKNOWN");
+  assert.equal(buildWaits(a,[{...dependency,to:{...dependency.to,revision:1}}],3).status,"UNKNOWN");
+});

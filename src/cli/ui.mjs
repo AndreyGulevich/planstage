@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { createPlanStage } from "../index.js";
-import { createPlanStageCore } from "../application/core.mjs";
+import { createCoreClient } from "../application/core-client.mjs";
+import { client } from "./core.mjs";
 import { readBinding } from "../storage/git-registry.js";
 import { sensitive } from "../application/codex-access.mjs";
 import { marker } from "../storage/git-files.mjs";
@@ -29,7 +30,7 @@ const actions = new Set(["catalog", "sections", "preview", "create", "previewPre
  */
 export async function startUI(root, options = {}) {
   const { desktop, registry, config, trusted, provider, hooks } = options;
-  const core=options.core && createPlanStageCore({desktop,...options.core,root});
+  const core=options.core && createCoreClient(client(root,{desktop,...options.core}));
   const files=core?coreAssets:assets;
   const settings = { root, desktop, registry, config, trusted, provider, hooks };
   if ("authority" in options) throw Error("Параметр authority удалён");
@@ -85,7 +86,7 @@ export async function startUI(root, options = {}) {
       if (core) {
         if (action!=="core") return send(404,{});
         const {method,input:request}=input;
-        if (!["read","preview","apply","recover","tools"].includes(method) || !request ||
+        if (!["read","preview","apply","recover","tools","recoverDesktop","resumeLease"].includes(method) || !request ||
             typeof request!=="object" || Array.isArray(request)) return send(400,{});
         return send(200,await core[method](request));
       }
@@ -150,7 +151,7 @@ export async function startUI(root, options = {}) {
       server.close();
       server.closeAllConnections();
       codex?.close?.();
-      if(core) (options.core.desktop??desktop)?.close?.();
+      core?.close();
     },
   };
 }

@@ -83,7 +83,7 @@ import {sha256} from "./hash.mjs";
 import {headings} from "./planning/specifications.mjs";
 
 /** @returns {Promise<import("./types.js").SearchResult>} */
-export async function exploreChanges(options,query="") {
+export async function exploreChanges(options,query="",allowed) {
   const items=[],unavailable=[];
   let store;
   try {
@@ -103,6 +103,12 @@ export async function exploreChanges(options,query="") {
       if(info?.isDirectory()) {
         for(const name of (await readdir(file)).sort()) {
           if(path==="openspec/changes" && name==="archive") continue;
+          if(path===base && kind!=="rule" && allowed) {
+            // OpenSpec добавляет дату при архивировании, кроме ID, уже
+            // начинающихся с даты. При неоднозначности нужны оба допуска.
+            const id=kind==="history"?name.replace(/^\d{4}-\d{2}-\d{2}-/,""):name;
+            if(!id || !await allowed(id) || id!==name && !await allowed(name)) continue;
+          }
           await visit(path+"/"+name,kind,base);
         }
         return;
@@ -129,4 +135,115 @@ export async function exploreChanges(options,query="") {
   for(const [kind,path] of [["rule","openspec/specs"],["change","openspec/changes"],["history","openspec/changes/archive"]])
     await visit(path,kind,path);
   return {items,partial:!!unavailable.length,unavailable};
+}
+
+import {workKey} from "./operations.mjs";
+import {executableUnits} from "./document.mjs";
+import {workIdentity,holdsLease} from "./decision/authority.mjs";
+import {workAdmission} from "./decision/execution.mjs";
+import {leaseConflict,leaseScope} from "./decision/reservation.mjs";
+import {waitKey} from "./decision/links.mjs";
+import {recoveryBasis,relevantAttempts} from "./recovery.mjs";
+
+/**
+ * @param {import("./types.js").WorkPlan} plan
+ * @param {import("./types.js").CoreActor} actor
+ * @param {import("./types.js").Lease[]} leases
+ * @param {Map<string,import("./types.js").CoreOperationResult<never>>} [refused]
+ * @returns {import("./types.js").CoreOperationResult<import("./types.js").WorkChoice>}
+ */
+export function selectWork(plan,actor,leases,refused) {
+  const identity=workIdentity(actor,plan);
+  if(identity.status!=="READY") return identity;
+  if(plan.status!=="active") return failure("INVALID_PLAN_STATUS");
+  if(plan.pending) return failure("REGISTRY_FROZEN");
+  if(!Array.isArray(leases) || !Array.isArray(plan.attempts)) return failure("REGISTRY_INCOMPLETE","UNKNOWN");
+  const layout=executableUnits(plan);
+  if(layout.status!=="READY") return layout;
+  const {stamp,coordination:c}=plan,choices=[],excluded=[];
+  const check=(condition,code,status="BLOCKED")=>{
+    if(!condition) throw Object.assign(Error(code),{result:failure(code,status)});
+  };
+  for(const item of plan.units) {
+    const {id,assignee,priority=0}=item;
+    if(!layout.value.executable.has(id) || plan.unit!==undefined && id!==plan.unit) continue;
+    try {
+      const admission=refused?.get(id)??workAdmission(plan,item);
+      if(admission.status!=="READY") throw {result:admission};
+      const scope=leaseScope(plan,id,c?.exclusivity??"task",check,path=>plan.verifyPath?.(path));
+      const held=leases.find(row=>waitKey(row.expected)===waitKey(stamp) &&
+        row.scope.members.includes(id) && holdsLease(row,identity.value));
+      if(c && !held) leaseConflict(leases.filter(e=>e.expected.project===stamp.project &&
+        e.expected.store===stamp.store),stamp,scope,c,plan.caseSensitive,check);
+      const matches=relevantAttempts(plan,scope);
+      const basis=recoveryBasis(plan,scope,matches);
+      const deferred=plan.deferred?.[workKey(stamp,id)];
+      // Завершение соседа меняет весь набор попыток, но само по себе
+      // не устраняет причину отказа другой, всё ещё открытой попытке.
+      if(!plan.unit && deferred && (deferred.basis===basis ||
+        matches.some(row=>deferred.failed?.includes(recoveryBasis(plan,scope,[row])))))
+        throw {result:failure(deferred.code,deferred.status)};
+      const prior=matches.filter(row=>row.targets?.includes(id));
+      const own=held || !c && prior.some(({attempt:a})=>a.session===actor.session &&
+        a.workspace===actor.workspace && a.actor===actor.id);
+      const group=own?0:assignee===actor.id?1:!assignee?2:3;
+      const interrupted=Boolean(prior.length || plan.progress?.[id]==="in_progress");
+      const canClaim=Boolean(c && !held);
+      const action=canClaim?"claim":matches.length?"inspect":"begin";
+      const reasons=[{code:["CURRENT_WORK","ASSIGNEE","UNASSIGNED","OTHER_ASSIGNEE"][group],message:id}];
+      if(canClaim) reasons.push({code:"CLAIM_REQUIRED",message:"Сначала получите резерв"});
+      if(matches.length) reasons.push({code:"INSPECTION_REQUIRED",message:"Сверьте незавершённые попытки"});
+      choices.push({id,group,priority,interrupted,canClaim,canBegin:action==="begin",action,scope,basis,
+        ...(held&&{lease:held}),reasons,warnings:admission.value});
+    } catch(error) {
+      const result=error.result??failure("ADMISSION_UNKNOWN","UNKNOWN");
+      excluded.push(...result.reasons.map(row=>({...row,unit:id,status:result.status})));
+    }
+  }
+  choices.sort((a,b)=>a.group-b.group || b.priority-a.priority || Number(b.interrupted)-Number(a.interrupted));
+  if(!choices.length) {
+    if(!excluded.length) return failure("NO_WORK");
+    const retry=leases.map(e=>e.expiresAt).sort((a,b)=>a-b)[0];
+    return {status:excluded.some(r=>r.status==="UNKNOWN")?"UNKNOWN":"BLOCKED",reasons:excluded,retry};
+  }
+  return {status:"READY",value:{...choices[0],excluded}};
+}
+
+export function resumeContext(plan,choice,actor,attempts,resume) {
+  const {id}=choice;
+  const members=new Set([id,...choice.scope.ancestors??[]]);
+  const requirements=plan.requirements?.filter(row=>!row.units?.length||row.units.some(unit=>members.has(unit)))??[];
+  const required=new Set(requirements.flatMap(row=>row.checks??[]));
+  const checks=plan.effective.obligations.checks.filter(row=>!row.unit||members.has(row.unit)||required.has(row.id));
+  return {expected:plan.stamp,unit:plan.units.find(row=>row.id===id),scope:choice.scope,
+    task:plan.tasks.find(task=>task.unitId===id),attempts,resume,
+    decisions:plan.preparation?.decisions??[],basis:plan.prepared?.basis,
+    requirements,deltas:plan.deltas,checks,
+    verify:{actor:actor.id,session:actor.session,source:"not-requested",details:"checks",
+      fresh:checks.filter(row=>row.fresh).map(row=>row.id)},
+    action:resume.status==="READY"?"begin":"manual",canEdit:false};
+}
+
+import {idleScope} from "./lifecycle.mjs";
+
+// Проверяем доступность работы именно в занятой области. Отказ клиента
+// или отложенная сверка тоже не должны удерживать место. Чтение не пишет.
+export function nextReserved(plan,actor,leases,facts,idle,refused) {
+  const result=selectWork(plan,actor,leases,refused);
+  if(plan.unit || plan.coordination?.exclusivity!=="stage" || plan.pending) return result;
+  const excluded=result.value?.excluded??result.reasons;
+  for(const lease of leases) {
+    if(waitKey(lease.expected)!==waitKey(plan.stamp) || !holdsLease(lease,plan.identity)) continue;
+    const {scope}=lease,contains=id=>scope.members.includes(id);
+    if(!idleScope(plan,lease,facts) || facts?.runnableChecks?.some(contains)) continue;
+    if(plan.tasks.some(task=>contains(task.unitId) && !excluded.some(r=>r.unit===task.unitId))) continue;
+    const waits=excluded.some(r=>contains(r.unit) &&
+      ["DEPENDENCY_PENDING","DEPENDENCY_CONDITION"].includes(r.code) && !contains(r.message));
+    if(!idle(lease)) continue;
+    const code=waits?"WAIT_EXTERNAL":plan.progress[scope.unit]==="done"?"STAGE_READY":"STAGE_IDLE";
+    return {status:"READY",value:{action:"release",id:scope.unit,canClaim:false,canBegin:false,lease,scope,
+      interrupted:false,basis:recoveryBasis(plan,scope),warnings:[],excluded,
+      reasons:[{code,message:scope.unit}]}};
+  }
+  return result;
 }

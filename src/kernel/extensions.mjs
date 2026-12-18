@@ -13,10 +13,19 @@ const registries=new WeakSet();
 export const registered=value=>registries.has(value);
 const actionEvents={
   create:["beforeCreate","afterCreate"],propose:["beforeCreate","afterCreate"],"follow-up":["beforeCreate","afterCreate"],
+  attach:["beforeCreate","afterCreate"],"prepare-graph":["beforeCreate","afterCreate"],
   activate:["beforeCreate"],begin:["beforeStage"],finish:["beforeStage","afterStage"],
   review:["beforeReview","afterApproval"],verify:["beforeVerification"],deliver:["afterDelivery"],
-  accept:["beforeAcceptance","afterAcceptance"],complete:["beforeComplete","afterComplete"],archive:["afterArchive"]
+  accept:["beforeAcceptance","afterAcceptance"],complete:["beforeComplete","afterComplete","afterArchive"],archive:["afterArchive"]
 };
+
+// В Core v6 нет подтверждения выполнения старых обязательных эффектов.
+// Приложение может вести журнал самостоятельно и передавать ограничения
+// через bindings. Само наличие модуля не доказывает исход его вызова.
+export function unconfirmedHook(extensions,action) {
+  const events=actionEvents[action];
+  if(events) return extensions.authority().hooks.find(h=>h.mode==="required" && events.includes(h.event));
+}
 export const planKinds=action=>["schema","workflow",...(["propose","revise"].includes(action)?["template"]:[]),
   "analyzer","checks","delivery","evidence","review","acceptance"];
 const ok=()=>({version:1,status:"READY",reasons:[]});

@@ -35,7 +35,7 @@ function configure(root,source,constraints) {
   const text=JSON.stringify(config);
   mkdirSync(join(root,".planstage"),{recursive:true});
   writeFileSync(join(root,".planstage/core.yaml"),text);
-  const options={root,actor:{id:"alice",principal:"alice"},projectBinding:{root,store:root,project:"shop",projectHash:sha256(text)},
+  const options={root,archiveFacts:{required:true},actor:{id:"alice",principal:"alice"},projectBinding:{root,store:root,project:"shop",projectHash:sha256(text)},
     revisionFacts:{authors:["alice"],authorsComplete:true,reviews:[],reviewsComplete:true}};
   options.state=createStateClient({root,source,project:"shop",store:"main",policyHash:policyProof(options,config)});
   return options;
@@ -105,6 +105,97 @@ test("N11 две копии предлагают разные правки, N32 
   assert.deepEqual(ready(await other.state.read(before)),updated.stamp);
   put("proposal.md",proposal+"\nTest.\n");
   assert.equal((await preview(o,request(updated.stamp))).scope.groups[0].rules[0].quorum,2);
+  const {previewClosure}=await installedModule("kernel/closure");
+  fail(await previewClosure(other,b.expected),"STALE_REVISION");
+  cpSync(join(root,"openspec"),join(copy.root,"openspec"),{recursive:true});
+  const fresh=await preview(other,request(updated.stamp));
+  assert.notEqual(fresh.scope.target,b.scope.target);
+  other.revisionFacts.reviews=votes(fresh.scope.target,"bob");
+  fail(await confirm(other,fresh),"QUORUM_MISSING");
+  other.revisionFacts.reviews=votes(fresh.scope.target,"bob","carol");
+  const read=source.read,prior=read();
+  source.read=()=>{throw Error("offline");};
+  const offline=await confirm(other,fresh);
+  source.read=read;
+  assert.equal(offline.status,"UNKNOWN");
+  assert.deepEqual(read(),prior);
+  const final=ready(await confirm(other,fresh));
+  assert.equal(final.stamp.revision,before.revision+2);
+});
+
+test("N09 просмотр показывает сброс групп combined до записи manual",async t=>{
+  const acceptance={mode:"combined",approvals:[{sources:["user"]}]};
+  const {o,stamp,read}=await draft(t,{settings:{acceptance}});
+  const p=await preview(o,request(stamp,"revise",{graph:{settings:{acceptance:{mode:"manual"}}}}));
+  const [file]=p.diff;
+  assert.equal(file.path,"stages.yaml");
+  assert.deepEqual(parse(file.before).settings.acceptance,acceptance);
+  assert.deepEqual(parse(file.after).settings.acceptance,{mode:"manual"});
+  assert.deepEqual(read().settings.acceptance,acceptance);
+  const current=ready(await confirm(o,p)).stamp;
+  const patch=await preview(o,request(current,"revise",{graph:{settings:{acceptance:{require:[]}}}}));
+  assert.deepEqual(parse(patch.diff[0].after).settings.acceptance,{mode:"manual",require:[]});
+});
+
+test("N14 ручная поставка без цели не даёт подтвердить вершину или CI",async t=>{
+  const {o,stamp}=await draft(t);
+  const check=delivery=>prepareRevision(o,request(stamp,"activate",{graph:{settings:{delivery}}}));
+  const manual={strategy:"manual",provider:"manual"};
+  ready(await check(manual));
+  o.revisionFacts.deliveryCapabilities={stable:{preservation:true,jobs:{tests:true},allJobs:true}};
+  const targets=[{id:"stable",required:true}];
+  ready(await check({...manual,targets}));
+  for(const rule of [{exactHead:true},{jobs:["tests"]},{workflow:{requireSuccessfulCI:true}}])
+    fail(await check({...manual,targets,...rule}),"DELIVERY_CAPABILITY");
+  for(const rule of [{exactHead:true},{jobs:["tests"]},{workflow:{requireSuccessfulCI:true}}])
+    fail(await check({...manual,...rule}),"DELIVERY_CAPABILITY");
+});
+
+test("N14 проверка сохранности Git при exactHead false",async t=>{
+  const {o,stamp}=await draft(t);
+  const delivery={strategy:"stage",provider:"git",target:"main",exactHead:false};
+  const check=patch=>prepareRevision(o,request(stamp,"activate",{graph:{settings:{delivery:{...delivery,...patch}}}}));
+  ready(await check({}));
+  const ci={jobs:["tests"]};
+  const routes=o.revisionFacts.deliveryCapabilities={main:{jobs:{tests:true},preservation:false}};
+  fail(await check(ci),"DELIVERY_CAPABILITY");
+  fail(await check({}),"DELIVERY_CAPABILITY");
+  routes.main={jobs:{tests:true}};
+  fail(await check(ci),"DELIVERY_CAPABILITY","UNKNOWN");
+  fail(await check({}),"DELIVERY_CAPABILITY","UNKNOWN");
+  routes.main.preservation=true;
+  ready(await check(ci));
+  ready(await check({}));
+  const manual={strategy:"manual",provider:"manual",target:"main"};
+  routes.main.preservation=false;
+  ready(await prepareRevision(o,request(stamp,"activate",{graph:{settings:{delivery:manual}}})));
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
+});
+
+test("N14 до активации проверяется возможность подтвердить сохранность и CI на новых вершинах",async t=>{
+  const delivery={strategy:"stage",target:"main",provider:"git",exactHead:true,jobs:["tests"],
+    workflow:{requireSuccessfulCI:true},targets:[{id:"stable",required:true},{id:"preview"}]};
+  const {o,stamp}=await draft(t,{settings:{delivery}});
+  const input=request(stamp,"activate");
+  const check=()=>prepareRevision(o,input);
+  fail(await check(),"DELIVERY_CAPABILITY","UNKNOWN");
+  const yes={preservation:true,jobs:{tests:true},allJobs:true};
+  const routes=o.revisionFacts.deliveryCapabilities={main:yes,stable:{preservation:false}};
+  fail(await check(),"DELIVERY_CAPABILITY");
+  routes.stable=yes;
+  routes.main={...yes,jobs:{tests:false}};
+  const noJob=await check();
+  fail(noJob,"DELIVERY_CAPABILITY");
+  assert.match(noJob.reasons[0].message,/задание CI «tests».*main/);
+  routes.main={...yes,allJobs:false};
+  fail(await check(),"DELIVERY_CAPABILITY");
+  routes.main=yes;
+  const p=ready(await check());
+  routes.main={preservation:true};
+  fail(await confirm(o,p),"DELIVERY_CAPABILITY","UNKNOWN");
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
+  routes.main=yes;
+  ready(await confirm(o,p));
 });
 
 test("N28 P34 правка черновика и переход от самостоятельного этапа к составному",async t=>{
@@ -200,6 +291,40 @@ test("P27 неоднозначный сценарий, отсутствие из
   graph.requirements[1].absenceCheck="C";
   assert.equal(ready(run(refs)).length,2);
 });
+test("N31 просмотр разбиения указывает потерю ревью C, голос за правку не подтверждает код",async t=>{
+  const {evaluateOutcome}=await installedModule("kernel/decision/decide");
+  const {outcomeTarget}=await installedModule("kernel/decision/basis");
+  const {o,stamp,put,read}=await draft(t);
+  const subject=id=>({kind:"task",id});
+  const graph=(ids,covered)=>({units:[stage,...ids.map(id=>({...subject(id),parent:"S",criterion:id}))],
+    settings:{review:{rules:[architecture(1),...covered.map(id=>({...code,subject:subject(id)}))]}}});
+  put("tasks.md","## 1. Catalog\n- [ ] 1.1 A Catalog\n");
+  const edit=await preview(o,request(stamp,"revise",{graph:graph(["A"],["A"])}));
+  const active=await activate(o,ready(await confirm(o,edit)).stamp,"bob");
+  const ids=["B","C"];
+  put("tasks.md","## 1. Catalog\n- [ ] 1.1 B API\n- [ ] 1.2 C UI\n");
+  const split=covered=>request(active,"revise",{mapping:{A:ids},graph:graph(ids,covered)});
+  const lost=await prepareRevision(o,split(["B"]));
+  fail(lost,"SPLIT_REVIEW");
+  assert.equal(lost.reasons[0].message,"C");
+  assert.deepEqual(read().units.map(u=>u.id),["S","A"]);
+  assert.deepEqual(ready(await o.state.read(active)),active);
+  const view=await preview(o,split(ids));
+  assert.deepEqual(view.history.map(row=>[row.from,row.to]),[["A","B"],["A","C"]]);
+  assert.deepEqual(parse(view.diff[0].after).units.map(u=>u.id),["S","B","C"]);
+  o.revisionFacts.reviews=votes(view.scope.target,"bob");
+  const updated=ready(await confirm(o,view));
+  const plan={stamp:updated.stamp,effective:view.effective,waits:view.waits,status:"active",now:"2026-12-17T10:00:00Z",
+    progress:{S:"done",B:"done",C:"done"},results:{B:digest("API"),C:digest("UI")},
+    facts:{result:digest("catalog"),criteria:{S:true,B:true,C:true},reviewsComplete:true,authorsComplete:true,authors:["alice"]}};
+  const reviews=ids.map(id=>({...o.revisionFacts.reviews[0],kind:"review",type:"code",id:"review-"+id,
+    revoked:false,subject:subject(id),observedAt:plan.now,complete:true}));
+  fail(evaluateOutcome(plan,reviews,"complete"),"QUORUM_MISSING");
+  for(const row of reviews) row.target=outcomeTarget(plan,row.subject);
+  const accepted=evaluateOutcome(plan,reviews,"complete");
+  assert.equal(accepted.status,"READY",JSON.stringify(accepted.reasons));
+});
+
 test("N31 разбиение сохраняет независимость, проверки, историю и части поставки при объединении",()=>{
   const task=id=>({id,kind:"task",criterion:"test",paths:["src"]});
   const result=id=>({...code,subject:{kind:"task",id}});
@@ -250,6 +375,15 @@ test("P02 P06 P14 P20 активация проверяет материалы, 
   const ref={key:{project:"shop",store:"main",id:stamp.id,generation:1},kind:"stage",id:"S",revision:stamp.revision};
   o.revisionFacts.links=[{from:ref,to:ref,type:"depends-on",condition:"done",source:"registry"}];
   fail(await prepareRevision(o,input),"WAIT_CYCLE");
+  o.revisionFacts.links=[{from:{...ref,kind:"plan",id:stamp.id},to:{...ref,kind:"specification",id:"api"},
+    type:"depends-on",condition:"published",source:"registry"}];
+  const cycle=await prepareRevision(o,input);
+  fail(cycle,"WAIT_CYCLE");
+  const path=cycle.reasons[0].events;
+  assert.ok(path.every(row=>row.key.id===stamp.id && row.key.project==="shop" && row.revision===stamp.revision));
+  assert.deepEqual(path.map(({id,event})=>[id,event]),[[stamp.id,"start"],["api","published"],
+    [stamp.id,"closed"],[stamp.id,"accepted"],[stamp.id,"done"],[stamp.id,"start"]]);
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
   delete o.revisionFacts.links;
   const p=await preview(o,input);
   assert.deepEqual(p.coverage,[{delta:"D1",scenario:"reset",checks:["C"]}]);
@@ -362,4 +496,127 @@ test("П §317 исключение необязательного пункта 
   fail(revisionHistory(before,after,{subjects:[]}),"EXCLUSION_DEPENDENCY");
   before.graph.units[1].required=true;
   fail(revisionHistory(before,after,{subjects:[]}),"EXCLUSION_INVALID");
+});
+
+async function deltaDraft(t,preparation,settings={}) {
+  const f=temporaryProject(t);
+  const {root,put,id}=f;
+  put(".openspec.yaml","schema: spec-driven\n");
+  const content=proposal+"\n## Capabilities\n\n### Modified Capabilities\n- `api`: Update API\n";
+  put("proposal.md",content);
+  put("design.md","## Context\nCatalog API design\n");
+  const list="## 1. Catalog\n- [ ] 1.1 S Implement API\n";
+  const rule="### Requirement: Query\nThe system SHALL wait 30 seconds.\n\n#### Scenario: reset\n- **WHEN** time expires\n- **THEN** reset\n";
+  const spec="# Timer Specification\n\n## Purpose\nKeep this user text about the session and its inactivity timer.\n\n## Requirements\n\n"+rule;
+  mkdirSync(join(root,"openspec/specs/api"),{recursive:true});
+  writeFileSync(join(root,"openspec/specs/api/spec.md"),spec);
+  const delta="## MODIFIED Requirements\n\n"+rule.replace("30","60");
+  const graph={units:[stage],preparation,settings,checks:[{id:"C",type:"contract",required:true}],
+    requirements:[{id:"D1",area:"api",name:"Query",rule:"query",operation:"MODIFIED",units:["S"],checks:["C"]}]};
+  const o=configure(root);
+  async function attach() {
+    put("specs/api/spec.md",delta);
+    put("tasks.md",list);
+    const input={id,action:"attach",graph};
+    const {operationId,digest}=ready(await prepareChange(o,input));
+    return ready(await applyChange(o,{...input,operationId,digest})).stamp;
+  }
+  return {...f,graph,content,o,attach};
+}
+
+test("P15 активация и продолжение перечисляют пропуски без перезаписи области и задач",async t=>{
+  const {continueMaterials}=await installedModule("kernel/planning/index");
+  const areas=["api","web","desktop"].map(area=>({area}));
+  const {o,attach,id,changeDir,put,content}=await deltaDraft(t,{areas});
+  put("proposal.md",content+"- `web`: Update Web\n- `desktop`: Update Desktop\n");
+  const stamp=await attach();
+  const existing=()=>["specs/api/spec.md","tasks.md"].map(path=>readFileSync(join(changeDir,path)));
+  const before=existing();
+  const blocked=await prepareRevision(o,request(stamp,"activate"));
+  fail(blocked,"PREPARATION_INCOMPLETE");
+  const missing=["specs/web/spec.md","specs/desktop/spec.md"];
+  assert.deepEqual(JSON.parse(blocked.reasons[0].message).missingPaths,missing);
+  const calls=[];
+  const continued=ready(await continueMaterials(o,id,node=>{
+    calls.push([node.id,node.missingPaths,node.paths]);
+    return false;
+  }));
+  assert.deepEqual(calls,[["specs",missing,["specs/api/spec.md"]]]);
+  assert.equal(continued.complete,false);
+  assert.deepEqual(existing(),before);
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
+});
+
+test("P07 P16 поздний ответ, неверная дельта и пересмотр основания со снятием связи",async t=>{
+  const {readPreparation}=await installedModule("kernel/planning/index");
+  const question={id:"Q",before:["specs"],section:"proposal.md#What Changes",method:"Read",criterion:"Timeout set"};
+  const decision={id:"D",choice:"Raise",reason:"timeout",answers:["Q"],basis:[{section:"proposal.md#Why"}]};
+  const preparation={areas:[{area:"api"}],questions:[question],decisions:[decision]};
+  const subject={kind:"stage",id:"S"};
+  const settings={review:{mode:"impact",rules:[{...architecture(1),subject}]}};
+  const {o,attach,put,id,content}=await deltaDraft(t,preparation,settings);
+  const early=ready(await readPreparation(o,id,{preparation}));
+  assert.ok(early.available.includes("specs"));
+  decision.affects=[{kind:"delta",id:"D1"},subject];
+  const stamp=await attach();
+  const activate=request(stamp,"activate");
+  const late=await prepareRevision(o,activate);
+  fail(late,"PREPARATION_INCOMPLETE");
+  assert.deepEqual(JSON.parse(late.reasons[0].message).missing,["Q"]);
+  o.proofs={decisions:early.basis};
+  const wrong={...decision,affects:[{kind:"delta",id:"missing"}]};
+  fail(await prepareRevision(o,{...activate,graph:{preparation:{...preparation,decisions:[wrong]}}}),"DECISION_LINK");
+  const first=await preview(o,activate);
+  const approve=p=>{o.revisionFacts.reviews=votes(p.scope.target,"bob").map(v=>({...v,subject}));};
+  approve(first);
+  const active=ready(await confirm(o,first)).stamp;
+  put("proposal.md",content.replace("Long sessions","Short sessions"));
+  const changed={...decision,affects:[{kind:"delta",id:"D1"}]};
+  const revise=request(active,"revise",{graph:{preparation:{...preparation,decisions:[changed]}}});
+  fail(await prepareRevision(o,revise),"PREPARATION_INCOMPLETE");
+  const updated=ready(await readPreparation(o,id,first.effective.graph));
+  assert.notEqual(updated.basis.D,early.basis.D);
+  assert.deepEqual(updated.missing,["Q"]);
+  o.proofs.decisions=updated.basis;
+  const second=await preview(o,revise);
+  assert.notEqual(second.scope.target,first.scope.target);
+  assert.ok(second.scope.before.some(([from,to])=>from==="decision:D" && to==="stage:S"));
+  assert.ok(!second.scope.after.some(([from,to])=>from==="decision:D" && to==="stage:S"));
+  fail(await confirm(o,second),"QUORUM_MISSING");
+  assert.deepEqual(ready(await o.state.read(active)),active);
+  approve(second);
+  assert.equal(ready(await confirm(o,second)).stamp.revision,active.revision+1);
+});
+
+test("P08 активация исследования без questions и точного переименования без areas запрещена",async t=>{
+  const study=await draft(t,{type:"research"});
+  const activate=request(study.stamp,"activate");
+  fail(await prepareRevision(study.o,activate),"RESEARCH_QUESTION");
+  const questions=[{id:"Q",section:"proposal.md#Why",method:"Read",criterion:"Timeout recorded",units:["S"]}];
+  ready(await prepareRevision(study.o,{...activate,graph:{preparation:{questions}}}));
+  const {o,attach,put,graph}=await deltaDraft(t,{areas:[]});
+  Object.assign(graph.requirements[0],{operation:"RENAMED",toName:"Timer"});
+  const stamp=await attach();
+  put("specs/api/spec.md","## RENAMED Requirements\n\n- FROM: `### Requirement: Query`\n- TO: `### Requirement: Timer`\n");
+  const rename=request(stamp,"activate");
+  fail(await prepareRevision(o,rename),"SPEC_AREAS");
+  const prepared=ready(await prepareRevision(o,{...rename,graph:{preparation:{areas:[{area:"api"}]}}}));
+  assert.equal(prepared.deltas[0].toName,"Timer");
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
+});
+
+test("N14 ручная поставка с проверкой вершины или CI требует возможности подтвердить сохранность",async t=>{
+  const {o,stamp}=await draft(t);
+  const routes=o.revisionFacts.deliveryCapabilities={main:{jobs:{tests:true},allJobs:true}};
+  for(const rule of [{jobs:["tests"]},{workflow:{requireSuccessfulCI:true}},{exactHead:true}]) {
+    const delivery={strategy:"manual",provider:"manual",target:"main",exactHead:false,...rule};
+    const check=()=>prepareRevision(o,request(stamp,"activate",{graph:{settings:{delivery}}}));
+    routes.main.preservation=false;
+    fail(await check(),"DELIVERY_CAPABILITY");
+    delete routes.main.preservation;
+    fail(await check(),"DELIVERY_CAPABILITY","UNKNOWN");
+    routes.main.preservation=true;
+    ready(await check());
+  }
+  assert.deepEqual(ready(await o.state.read(stamp)),stamp);
 });

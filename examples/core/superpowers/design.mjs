@@ -1,20 +1,18 @@
-import { createPlanStageCore } from 'planstage'
+import {createPlanStageCore} from "planstage";
 
-// readDecision возвращает последнее решение из доверенного источника.
-// Если решения ещё нет, он возвращает null. При сбое источника бросает ошибку.
-export function connectDesign(root, readDecision) {
+// Учебный проект с одним автором. В приложении эти сведения передаёт
+// доверенный источник. Источник должен возвращать текущее решение, включая отзыв.
+export function connectDesign(root,readDecision) {
   return createPlanStageCore({
-    root,
-    async observe({ plan }) {
-      if (plan.workflow !== 'superpowers') return {}
-      const key = { project: plan.project, plan: plan.id, generation: plan.generation, node: 'design' }
-      const decision = await readDecision({ ...key })
-      if (!decision || Object.entries(key).some(([field, value]) => decision[field] !== value)) return {}
-      const { reviewer, authorized, revision, approved, revoked } = decision
-      if (typeof reviewer !== 'string' || !reviewer.trim() || authorized !== true ||
-          approved !== true || revoked !== false) return {}
-      // Передаём редакцию из решения. Её совпадение с текущей проверит Core.
-      return { planning: { approvals: { design: { revision, approved } } } }
+    root,actor:{id:"alice",session:"demo",workspace:root},
+    archiveFacts:{required:true},
+    policy:{constraints:{review:{rules:[{
+      type:"architecture",source:"user",independent:true,actions:["activate","revise"]
+    }]}}},
+    async observe({id,stamp}) {
+      const record=await readDecision({id,stamp});
+      return {revisionFacts:{authors:["alice"],authorsComplete:true,reviewsComplete:true,
+        reviews:record?[record]:[]}};
     }
-  })
+  });
 }

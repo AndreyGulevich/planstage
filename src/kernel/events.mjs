@@ -85,3 +85,36 @@ export function coreEvent(request,type,actor,details={}) {
   const event={...details,type,actor,subject:expected.id,expected,operationId};
   return {...event,digest:digest(event)};
 }
+
+// Сверяем запись успешного начала, включая исходную привязку к сеансу
+// и поколению выдачи. Совпадения ID участника или задачи недостаточно.
+export function beganWork(events,stamp,unit,identity,lease,id) {
+  const event=events.find(e=>e.type==="begin" && e.operationId===id);
+  if(!event || event.actor!==identity.actor || event.unit!==unit ||
+     event.expected.generation!==stamp.generation || event.expected.revision!==stamp.revision ||
+     event.expected.intent!==stamp.intent || event.expected.stateVersion>=stamp.stateVersion) return false;
+  const attempt=event.attempt;
+  return attempt?.unit===unit && attempt.id===id && attempt.session===identity.session &&
+    attempt.workspace===identity.workspace && digest(attempt.lease??null)===digest(lease??null);
+}
+
+export function confirmedFinish(events,event,stamp) {
+  if(event?.type!=="finish" || event.expected.revision!==stamp.revision ||
+     event.expected.intent!==stamp.intent || event.expected.generation!==stamp.generation ||
+     event.actor!==event.identity?.actor || !event.mark || !event.origin) return false;
+  if(!event.begin) return !event.lease;
+  return event.resolvedAttempts?.includes(event.begin) &&
+    beganWork(events,event.expected,event.unit,event.identity,event.lease,event.begin);
+}
+
+// Проверка свежа только для последнего итогового запуска на этой версии.
+// После публикации нужен отдельный запуск именно для подтверждённого комплекта.
+export function latestVerification(events,expected,publication) {
+  const last=events.findLast(event=>event.type==="verify" && event.freshChecks &&
+    digest(event.expected)===digest(expected) && digest([event.publication])===digest([publication]));
+  return last?{operationId:last.operationId,checks:last.freshChecks}:null;
+}
+
+export function publicationKey({operationId,digest:hash},publication) {
+  return {operationId,digest:hash,sha256:digest(publication)};
+}

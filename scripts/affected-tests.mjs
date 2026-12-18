@@ -44,14 +44,15 @@ export function changedPaths(root,ref) {
 // Чтение через fs и извлечение команд из Markdown не видны в графе импортов.
 // При добавлении потребителя внесите сюда его входы, в том числе из внутренних каталогов.
 const documentationConsumers = [
-  [/^docs\/core-(clients|decisions|planning)\.ru\.md$/, ["core-docs"]],
+  [/^docs\/core-configuration-target\.ru\.md$/, ["core-outcomes", "core-reference"]],
+  [/^docs\/core(?:-(clients|configuration|decisions|planning))?\.ru\.md$/, ["core-docs"]],
   [/^docs\/core-migration\.ru\.md$|^docs\/schemas(?:\.ru)?\.md$/, ["migration-docs"]],
   [/^docs\/migration\.md$/, ["delivery-docs", "migration-docs"]],
   [/^docs\/coordination\.md$/, ["composition-08", "delivery-docs", "migration-docs"]],
   [/^docs\/(?:plan-delivery(?:\.ru)?|reviewed-plan\.ru)\.md$/, ["delivery-docs"]],
   [/^examples\/README\.md$/, ["composition-20"]],
   [/^examples\/builder\/input\.json$/, ["builder-cli"]],
-  [/^examples\/core\/superpowers\//, ["core-recipes", "core-superpowers-example"]],
+  [/^examples\/core\/(superpowers|spec-driven)\//, ["core-recipes", "core-superpowers-example"]],
   [/^examples\/core\//, ["core-recipes"]],
   [/^examples\/delivery\//, ["delivery-docs", "delivery-examples", "standalone"]],
 ];
@@ -73,8 +74,16 @@ const externalModules = new Set([
   'tests/e2e/codex-ui.test.mjs:join(temp, "node_modules/planstage/dist/index.js")',
   'tests/e2e/core-extension-results.test.mjs:pathToFileURL(join(bin,"../../dist/index.js"))',
   'tests/e2e/core-installed.test.mjs:pathToFileURL(join(bin,"../../dist/index.js"))',
+  'tests/e2e/core-installed.test.mjs:pathToFileURL(join(bin,"../..",path))',
   'tests/e2e/core-installed.test.mjs:pathToFileURL(join(copy,"dist/index.js"))',
-  'tests/e2e/core-legacy.test.mjs:pathToFileURL(join(dir,"node_modules/planstage/dist/index.js"))',
+  'tests/e2e/core-openspec-cli.test.mjs:pathToFileURL(module)',
+  'tests/e2e/core-openspec-root.test.mjs:pathToFileURL(module)',
+  'tests/e2e/core-openspec-root.test.mjs:pathToFileURL(join(bin,"../../dist/application/core-root.mjs"))',
+  'tests/e2e/core-planning-sync.test.mjs:pathToFileURL(join(bin,"../../dist/index.js"))',
+  'tests/e2e/core-services.test.mjs:pathToFileURL(join(dir,"node_modules/planstage/dist/index.js"))',
+  'tests/e2e/core-services.test.mjs:pathToFileURL(join(candidate,"dist/index.js"))',
+  'tests/helpers/core-public.mjs:pathToFileURL(join(bin,"../../dist/index.js"))',
+  'tests/helpers/openspec.mjs:pathToFileURL(join(bin,"../../dist",path+".mjs"))',
   'tests/e2e/public-upgrade.test.mjs:pathToFileURL(resolve(old,"../../dist/index.js"))',
   'tests/e2e/public-upgrade.test.mjs:pathToFileURL(join(pkg, "dist/index.js"))',
   'tests/helpers/scenario.mjs:pathToFileURL(join(temp, "node_modules/planstage/dist/index.js"))',
@@ -89,7 +98,6 @@ const externalModules = new Set([
   "tests/qualification/run.mjs:pathToFileURL(path)",
   "tests/qualification/services.mjs:module",
   "tests/qualification/registry-simulation.mjs:module",
-  "tests/qualification/registry-client.mjs:process.argv[2]",
   "tests/qualification/service-simulation.mjs:previous",
 ]);
 
@@ -140,7 +148,9 @@ function reverseImports(root,files,onlyTests,changes) {
 }
 
 export function selectTests({files,changes,complete,pathsKnown=complete,structuralChanges,root=process.cwd(),graph}) {
-  const browser = !pathsKnown || changes.some(path=>/^(ui\/|src\/cli\/ui\.|tests\/browser\/)/.test(path));
+  const browser = !pathsKnown || changes.some(path=>
+    /^(ui\/|src\/cli\/ui\.|tests\/browser\/)/.test(path) ||
+    /^tests\/helpers\/(openspec|core-public|core-publication|core-finish)\.mjs$/.test(path));
   const all = reason=>({files,full:true,reasons:[reason],browser});
   if (!pathsKnown) return all("Не удалось определить все изменения Git, нужен полный набор с Chrome");
   const docs = new Map(changes.map(path => [path, documentationTests(path)]));

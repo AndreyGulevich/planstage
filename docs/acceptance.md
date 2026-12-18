@@ -251,10 +251,9 @@ async function close(root, id, revision, reason, provider, confirm) {
 
 ## Протокол v2
 
-Для v5 читайте [протокол Core](../README.ru.md#закройте-план) командой
+Для OpenSpec читайте [протокол Core](../README.ru.md#закройте-план) командой
 `core receipt --json`, передав `id` и номер поколения `generation` через стандартный вход.
-В `.planstage/receipts/<ID>/<generation>.json` находятся `receipt` и `checksum`,
-внутри `receipt.version` равно 1.
+Ответ содержит идентификатор и SHA-256 протокола запрошенного поколения.
 
 Для планов v2–v4 при завершении во всех профилях PlanStage записывает протокол с
 `version: 2` и `rulesVersion: 2`. В нём сохраняются область проекта
