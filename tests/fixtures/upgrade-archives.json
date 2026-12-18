@@ -58,5 +58,10 @@
     "key": "PLANSTAGE_0160_ALPHA3_ARCHIVE",
     "sha256": "fe249458e653a84167974732e4191776e4da3344eb85cb1ec25befc3ad090aaf",
     "kind": "upgrade"
+  },
+  "0.16.0-alpha.4": {
+    "key": "PLANSTAGE_0160_ALPHA4_ARCHIVE",
+    "sha256": "56f45bb2cb3a71de48136f5e7a5b9275266f31eb28ba704eaac79d01d288880a",
+    "kind": "upgrade"
   }
 }

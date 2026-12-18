@@ -18,13 +18,13 @@
 
 ## Сборка и установка
 
-Здесь описана сборка из этой рабочей редакции исходников с сохранившимся номером **0.16.0-alpha.4**. Прежний архив с тем же номером может содержать Core v5. Сверяйте происхождение и SHA-256. Для запуска нужны Node.js 22.20.0 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
+Здесь описана предварительная версия **0.16.0-alpha.5** с Core на основе OpenSpec. Опубликованная ранее 0.16.0-alpha.4 содержит Core v5. Сверяйте происхождение и SHA-256. Для запуска нужны Node.js 22.20.0 или новее и npm. Для сборки возьмите соответствующую копию исходников. Команды рассчитаны на sh, bash или zsh.
 
 ```sh
 npm ci --ignore-scripts
 npm test
 npm pack
-ARCHIVE="$PWD/planstage-0.16.0-alpha.4.tgz"
+ARCHIVE="$PWD/planstage-0.16.0-alpha.5.tgz"
 ```
 
 ### Установка из архива
@@ -37,7 +37,7 @@ cd "$DEMO"
 npm init -y
 mkdir -p vendor
 cp "$ARCHIVE" vendor/
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.4.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.5.tgz
 PF="$PWD/node_modules/.bin/planstage"
 "$PF" --version
 ```
