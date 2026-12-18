@@ -22,7 +22,7 @@ export class ManifestVersionError extends Error {
 
 // Одна таблица для описи проекта и проверки полного комплекта каждого агента.
 function manifestSkills(installed: string) {
-  if ([version, "0.16.0-alpha.4", "0.16.0-alpha.3", "0.16.0-alpha.2", "0.15.0"].includes(installed)) return skills;
+  if ([version, "0.16.0-alpha.5", "0.16.0-alpha.4", "0.16.0-alpha.3", "0.16.0-alpha.2", "0.15.0"].includes(installed)) return skills;
   if (["0.14.0", "0.13.1", "0.13.0", "0.12.1", "0.12.0"].includes(installed)) return reviewedSkills;
   if ([
     "0.11.1", "0.11.0", "0.11.0-codex.1", "0.11.0-codex.0", "0.10.1", "0.10.0",

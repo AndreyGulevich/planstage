@@ -555,7 +555,7 @@ test("Точный каталог doctor сохраняет диагностик
   const {checkSnapshot,previous}=await import("../../dist/application/delivery-boundary.mjs");
   const {snapshot}=await import("../../dist/storage/delivery-migration.mjs");
   const {doctorInputs}=await import("../../dist/storage/doctor-snapshot.mjs");
-  const clients=[...packages.filter(([archive])=>archive),[null,null,"0.16.0-alpha.5"]];
+  const clients=[...packages.filter(([archive])=>archive),[null,null,"0.16.0-alpha.6"]];
   for (const [oldPackage,oldPackageDigest,version] of clients) await t.test(version,async t=>{
     const f=oldPackage ? historicalProject(t) : converted(t);
     const {root,write,read,save}=f;

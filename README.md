@@ -43,7 +43,7 @@
 Для этой предварительной сборки нужны Node.js от 22.20.0 и npm. В новом учебном проекте с одним `package.json` положите [проверенный архив](README.ru.md#установка-из-архива) в `vendor/` и выполните команды из корня проекта.
 
 ```sh
-npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.5.tgz
+npm install --save-dev --save-exact --ignore-scripts ./vendor/planstage-0.16.0-alpha.6.tgz
 git init -q
 mkdir -p openspec/changes
 printf 'schema: spec-driven\n' > openspec/config.yaml

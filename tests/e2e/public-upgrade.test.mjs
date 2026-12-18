@@ -258,7 +258,7 @@ async function checkConnectedUpgrade(old,root,project) {
 
 for (const row of archives.filter(row=>row.kind==="upgrade")) {
   const {version:source,key,sha256:digest}=row;
-  test(upgradeTitle(row,"0.16.0-alpha.5"),{skip:!process.env[key]},async()=>{
+  test(upgradeTitle(row,"0.16.0-alpha.6"),{skip:!process.env[key]},async()=>{
     const archive=process.env[key];
     assert.ok(archive,"Нужен закреплённый архив "+key);
     assert.equal(hash(readFileSync(archive)),digest);
@@ -270,7 +270,7 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
     const {cwd,run}=emptyProject();
     const version=tool=>execFileSync(process.execPath,[tool,"--version"],{cwd,encoding:"utf8"}).trim();
     assert.equal(version(old),source);
-    assert.equal(version(bin),"0.16.0-alpha.5");
+    assert.equal(version(bin),"0.16.0-alpha.6");
     const previous=(...args)=>execFileSync(process.execPath,[old,...args,"--json"],{cwd,encoding:"utf8",input:""});
     writeFileSync(join(cwd,"AGENTS.md"),"# Инструкции команды\n");
     const alpha=source.startsWith("0.16.0-alpha.");
@@ -310,7 +310,16 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
       const registry=client.localRegistry(cwd,init.registry.project);
       const snapshot=await registry.read(init.registry.project);
       const inspect=["core","migrate","inspect"];
-      const baseline=ready(JSON.parse(previous(...inspect)));
+      const inventory=()=>{
+        if(row.core!==6) return ready(JSON.parse(previous(...inspect)));
+        const result=spawnSync(process.execPath,[old,...inspect,"--json"],{cwd,encoding:"utf8",input:""});
+        assert.equal(result.status,2);
+        assert.equal(JSON.parse(result.stdout).reasons[0].code,"INVALID_CALL");
+        const report=JSON.parse(previous("doctor"));
+        assert.deepEqual(report.errors,[]);
+        return report;
+      };
+      const baseline=inventory();
       assert.deepEqual(baseline.plans.map(p=>p.id),[id]);
       const original=hashes(cwd);
       for (const args of [["update"],["agent","update","--agents","codex"]]) {
@@ -318,17 +327,48 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
         assert.deepEqual(run([...args,"--dry-run"]).conflicts,[]);
       }
       rejectPrevious(cwd,run,"timer");
-      assert.deepEqual(ready(JSON.parse(previous(...inspect))),baseline);
+      assert.deepEqual(inventory(),baseline);
       const fresh=emptyProject();
       const prior=(...args)=>JSON.parse(execFileSync(process.execPath,[old,...args,"--json"],
         {cwd:fresh.cwd,input:"",encoding:"utf8"}));
-      assert.equal(prior("init","--non-interactive").schemaVersion,5);
-      const draft=prior("create","--slug","timer","--name","Timer","--issue","TASK");
-      assert.equal(draft.schemaVersion,5);
-      const originalV5=projectSnapshot(fresh.cwd);
-      rejectPrevious(fresh.cwd,fresh.run,"timer");
-      assert.equal(fresh.run(["init","--schema-version","6"],1).reasons[0].code,"CONFIG_OCCUPIED");
-      assert.deepEqual(projectSnapshot(fresh.cwd),originalV5);
+      if(row.core===6) {
+        mkdirSync(join(fresh.cwd,"openspec/changes"),{recursive:true});
+        writeFileSync(join(fresh.cwd,"openspec/config.yaml"),"schema: spec-driven\n");
+        assert.equal(prior("init","--non-interactive").schemaVersion,6);
+        const create=["create","--slug","timer","--name","Timer","--issue","TASK"];
+        const view=ready(prior(...create));
+        ready(prior(...create,"--operation-id",view.operationId,"--digest",view.digest));
+        const before=projectSnapshot(fresh.cwd);
+        const plans=ready(prior("core","list"));
+        assert.deepEqual(ready(fresh.run(["core","list"])),plans);
+        // Встроенная схема привязана к каталогу установки OpenSpec.
+        const input=JSON.stringify({id:"timer"});
+        const moved=fresh.run(["core","status"],1,input);
+        assert.equal(moved.reasons[0].code,"OPENSPEC_CHANGED");
+        assert.deepEqual(projectSnapshot(fresh.cwd),before);
+        const status=()=>ready(JSON.parse(execFileSync(process.execPath,[old,"core","status","--json"],
+          {cwd:fresh.cwd,input,encoding:"utf8"})));
+        const originalStatus=status();
+        assert.equal(originalStatus.plan.version,6);
+        assert.equal(originalStatus.plan.title,"Timer");
+        const replace=path=>execFileSync("npm",["install","--offline","--no-audit","--no-fund",
+          "--ignore-scripts","--omit=peer",path],{cwd:previousDir});
+        replace(join(temp,manifest.filename));
+        assert.equal(version(old),manifest.version);
+        assert.deepEqual(status().plan,originalStatus.plan);
+        replace(resolve(archive));
+        assert.equal(version(old),source);
+        assert.deepEqual(status().plan,originalStatus.plan);
+        assert.deepEqual(projectSnapshot(fresh.cwd),before);
+      } else {
+        assert.equal(prior("init","--non-interactive").schemaVersion,5);
+        const draft=prior("create","--slug","timer","--name","Timer","--issue","TASK");
+        assert.equal(draft.schemaVersion,5);
+        const originalV5=projectSnapshot(fresh.cwd);
+        rejectPrevious(fresh.cwd,fresh.run,"timer");
+        assert.equal(fresh.run(["init","--schema-version","6"],1).reasons[0].code,"CONFIG_OCCUPIED");
+        assert.deepEqual(projectSnapshot(fresh.cwd),originalV5);
+      }
       assert.deepEqual(hashes(cwd),original);
       check=async()=>{
         rejectPrevious(cwd,run,"timer");
@@ -355,7 +395,7 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
         const entries=Object.entries(data.hashes);
         assert.ok(entries.length);
         assert.equal(data.registryFormat,connected && !data.id ? 3 : undefined);
-        if(data.id) assert.equal(entries.length,alpha || ["0.15.0","0.16.0-alpha.5"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
+        if(data.id) assert.equal(entries.length,alpha || ["0.15.0","0.16.0-alpha.6"].includes(version)?7:(source==="0.12.1" || connected)?6:5);
         for (const [name,digest] of entries) {
           const content=read(path(name));
           const input=name==="AGENTS.md" ? managedBlock.exec(content.toString())?.[0] : content;
@@ -373,8 +413,8 @@ for (const row of archives.filter(row=>row.kind==="upgrade")) {
       write(edited,body);
       const preview=run([...args,"--dry-run"]);
       assert.ok(preview.files.includes(manifest));
-      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.5");
-      checkManifest("0.16.0-alpha.5");
+      assert.equal(run([...args,"--revision",preview.revision]).version,"0.16.0-alpha.6");
+      checkManifest("0.16.0-alpha.6");
       const repeat=run(args);
       assert.deepEqual([repeat.files,repeat.dirs,repeat.conflicts],[[],[],[]]);
     }
@@ -426,7 +466,7 @@ test(upgradeTitle(rollback),
     const old = await import(pathToFileURL(join(pkg, "dist/index.js")));
     const candidate = await installed();
     assert.equal(old.version, "0.10.0");
-    assert.equal(candidate.version, "0.16.0-alpha.5");
+    assert.equal(candidate.version, "0.16.0-alpha.6");
     const { cwd: root, run } = emptyProject();
     const previous = (...args) => JSON.parse(execFileSync(process.execPath,
       [join(pkg, "bin/planstage.mjs"), ...args, "--json"], { cwd: root, encoding: "utf8" }));
