@@ -26,6 +26,17 @@ async function* pages(api: Provider, path: string, query = {}) {
   throw Error("История GitLab получена не полностью.");
 }
 
+// GitLab выделяет правки заголовка парой idiff. Другие HTML-события не принимаем.
+function metadata(body: string) {
+  if (typeof body !== "string" || /[\r\n]/.test(body)) return false;
+  if (/^mentioned in merge request [\w][\w.-]*![1-9]\d*$/.test(body)) return true;
+  const title = /^<p>changed title from <code class="idiff">(.+?)<\/code> to <code class="idiff">(.+)<\/code><\/p>$/.exec(body);
+  if (!title) return false;
+  const before = title[1]!.replaceAll(/<span class="idiff left right deletion">([^<>]+)<\/span>/g, "$1");
+  const after = title[2]!.replaceAll(/<span class="idiff left right addition">([^<>]+)<\/span>/g, "$1");
+  return before !== after && !/[<>]/.test(before + after);
+}
+
 // Только явно выбранная политика для уже слитых MR. При ошибке штатной
 // проверки approvals не переключаемся на события автоматически.
 export async function reviewedMerge(api: Provider, request: Merge) {
@@ -77,7 +88,7 @@ export async function reviewedMerge(api: Provider, request: Merge) {
       check(id(user) && (!approved || at < end) && votes.get(user)?.at !== at, "Неоднозначное одобрение.");
       if (!votes.has(user)) votes.set(user, {at, approval: approved ? note.id : null});
     } else {
-      check(body === "enabled an automatic merge when all merge checks for " + mr.sha + " pass" ||
+      check(metadata(body) || body === "enabled an automatic merge when all merge checks for " + mr.sha + " pass" ||
         /^(?:assigned to|requested review from|removed review request for) @[\w.-]+$/.test(body) ||
         /^(?:resolved all threads|canceled the automatic merge|marked this merge request as \*\*(?:draft|ready)\*\*|changed the description|mentioned in merge request !\d+|mentioned in issue #\d+|mentioned in commit [a-f0-9]{40})$/.test(body),
         "Не подтверждена неизменность редакции MR.");
@@ -93,8 +104,50 @@ export async function reviewedMerge(api: Provider, request: Merge) {
   throw Error("Нет независимого одобрения последней редакции MR.");
 }
 
+type Resolution = {parent:string; incoming:string; path:string; blob:string};
+type StageSnapshot = {plan:string; stage:string; definition:string; result:string};
+
 type Epic = {root:string; projectId:number; branch:string; base:string; head:string; targetHead:string;
+  resolutions?: readonly Resolution[];
+  stageAt?: (commit:string, iid:number) => StageSnapshot | Promise<StageSnapshot>;
   stages: readonly Omit<Merge, "root" | "target" | "projectId">[]};
+
+function verifySync(epic: Epic, commit: string, parent: string, incoming: string) {
+  const {root, resolutions = []} = epic;
+  const output = git(root, ["merge-tree","--write-tree","--no-messages","--name-only","-z",parent,incoming],
+    {}, {diff:true, strict:true});
+  const decoder = new TextDecoder("utf-8",{fatal:true});
+  const [tree,...paths] = decoder.decode(output).split("\0");
+  check(tree && sha(tree) && paths.pop() === "", "Неполный результат слияния.");
+  if (!paths.length) {
+    check(tree === read(root,"rev-parse",commit+"^{tree}"), "Изменено слияние целевой ветки.");
+    return;
+  }
+  const matches = resolutions.filter(r => r.parent === parent && r.incoming === incoming);
+  const rule = matches[0];
+  if (matches.length !== 1 || !rule || paths.length !== 1 || paths[0] !== rule.path || !sha(rule.blob))
+    throw Error("Нужно подтверждение конфликта для этой пары родителей.");
+  // Удаления, смена режима файла и изменения вне подтверждённого документа запрещены.
+  const changed = git(root, ["diff-tree","-r","--no-renames","--name-only","-z",tree!,commit]);
+  check(decoder.decode(changed) === rule.path+"\0" &&
+    [parent,incoming].every(ref => read(root,"ls-tree",ref,"--",":(literal)"+rule.path).startsWith("100644 blob ")) &&
+    read(root,"ls-tree",commit,"--",":(literal)"+rule.path).startsWith("100644 blob "+rule.blob+"\t"),
+    "Разрешение конфликта не совпадает с подтверждённым результатом.");
+}
+
+async function verifyStage(epic: Epic, iid: number, merged: string, syncs: string[]) {
+  if (epic.stageAt === undefined || !syncs.length) return;
+  const original = {...await epic.stageAt(merged,iid)};
+  const valid = (value:string) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  check(original?.plan?.trim() && original.stage?.trim() && valid(original.definition) && valid(original.result),
+    "Нет исходного снимка этапа.");
+  for (const commit of syncs) {
+    const current = await epic.stageAt(commit,iid);
+    check(current?.plan === original.plan && current.stage === original.stage &&
+      current.definition === original.definition && current.result === original.result,
+      "Изменилось содержание или результат этапа.");
+  }
+}
 
 /** base — доверенное начало истории, stages — от первого MR к последнему. */
 export async function verifyEpic(api: Provider, epic: Epic) {
@@ -104,16 +157,16 @@ export async function verifyEpic(api: Provider, epic: Epic) {
   const ancestor = (a:string, b:string) => read(root, "merge-base", "--is-ancestor", a, b);
   ancestor(base, targetHead);
   const proofs = [];
+  const syncs: string[] = [];
   let cursor = head;
   for (const stage of [...stages].reverse()) {
     const proof = await reviewedMerge(api, {...stage, root, projectId, target:branch});
-    // Между этапами разрешено только чистое слияние из целевой ветки.
     while (cursor !== proof.input) {
       const [parent, incoming, extra] = read(root, "show", "-s", "--format=%P", cursor).split(" ");
       check(parent && incoming && !extra, "Посторонний коммит в эпике.");
       ancestor(incoming!, targetHead);
-      const tree = read(root, "merge-tree", "--write-tree", parent!, incoming!);
-      check(tree === read(root, "rev-parse", cursor + "^{tree}"), "Изменено слияние целевой ветки.");
+      verifySync(epic, cursor, parent!, incoming!);
+      syncs.push(cursor);
       cursor = parent!;
     }
     const start = read(root, "rev-parse", proof.input + "^1");
@@ -127,6 +180,7 @@ export async function verifyEpic(api: Provider, epic: Epic) {
       check(parents.length === 1 || (parents.length === 2 && parents[1] === proof.head),
         "Неизвестный родитель слияния.");
     }
+    await verifyStage(epic, stage.iid, proof.input, syncs);
     cursor = before;
     proofs.unshift(proof);
   }

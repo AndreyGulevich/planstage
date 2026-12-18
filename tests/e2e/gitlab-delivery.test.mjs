@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coreDecision, createGitlabProvider, gitlabDelivery as delivery } from "planstage";
+import { coreDecision, snapshotDigest, createGitlabProvider, gitlabDelivery as delivery } from "planstage";
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "delivery-"));
@@ -106,4 +106,69 @@ test("Эпик принимает чистую синхронизацию с ц�
   assert.equal((await delivery.verifyEpic(api,epic))[0].mr,2);
   epic.head = commit("c","foreign");
   await assert.rejects(delivery.verifyEpic(api,epic), /Посторонний/);
+});
+
+test("Переименование и внешняя ссылка не создают и не отменяют голос", async t => {
+  const {api,request,notes,date} = fixture(t);
+  const title = '<p>changed title from <code class="idiff">docs: <span class="idiff left right deletion">old</span></code>' +
+    ' to <code class="idiff">docs: <span class="idiff left right addition">new</span></code></p>';
+  const mention = "mentioned in merge request example-sdk!166";
+  const vote = notes[0];
+  const event = body => ({...vote, id:12, created_at:date(2), body});
+  for (const body of [title,mention]) {
+    notes.splice(0,notes.length,event(body),vote);
+    assert.equal((await delivery.reviewedMerge(api,request)).approval,vote.id);
+    notes.unshift({...vote,id:13,created_at:date(3),body:"unapproved this merge request"});
+    await assert.rejects(delivery.reviewedMerge(api,request),/Нет независимого/);
+    notes.splice(0,notes.length,event(body));
+    await assert.rejects(delivery.reviewedMerge(api,request),/Нет независимого/);
+  }
+  for (const body of [title.replace("title","target branch"),title+" added 1 commit",mention+" added 1 commit",
+      title.replace("new","<b>new</b>"),"mentioned in merge request example-sdk!"]) {
+    notes.splice(0,notes.length,event(body),vote);
+    await assert.rejects(delivery.reviewedMerge(api,request),/неизменность/);
+  }
+});
+
+test("Разрешение конфликта привязано к родителям, файлу и проверенному содержимому", async t => {
+  const {api,epic,git,commit,request} = fixture(t);
+  git("switch","-q","main");
+  epic.targetHead = commit("a","new plan");
+  git("switch","-q","epic");
+  assert.throws(()=>git("merge","--no-edit","main"));
+  epic.head = commit("a","approved resolution");
+  const rule = {parent:request.merged,incoming:epic.targetHead,path:"a",blob:git("rev-parse","HEAD:a")};
+  await assert.rejects(delivery.verifyEpic(api,epic));
+  const verify = (...resolutions) => delivery.verifyEpic(api,{...epic,resolutions});
+  assert.equal((await verify(rule))[0].input,request.merged);
+  for (const change of [{parent:epic.base},{incoming:epic.base},{path:"b"},{blob:git("rev-parse","main:a")}])
+    await assert.rejects(verify({...rule,...change}));
+  await assert.rejects(verify(rule,rule));
+  writeFileSync(join(epic.root,"code"),"unexpected");
+  git("add","code");
+  git("commit","--amend","--no-edit","-q");
+  epic.head = git("rev-parse","HEAD");
+  await assert.rejects(verify(rule));
+});
+
+test("Новая редакция следующего этапа сохраняет историю только неизменного этапа", async t => {
+  const {api,epic,git,commit,request} = fixture(t);
+  git("switch","-q","main");
+  epic.targetHead = commit("plan","new second stage");
+  git("switch","-q","epic");
+  git("merge","-q","--no-edit","main");
+  epic.head = git("rev-parse","HEAD");
+  const first = {plan:"P",stage:"ST-01",definition:snapshotDigest({goal:"publish",checks:["unit"]}),
+    result:snapshotDigest(git("show",request.merged+":a"))};
+  const verify = current => delivery.verifyEpic(api,{...epic,stageAt:(sha,iid)=>{
+    assert.equal(iid,request.iid);
+    assert.ok([request.merged,epic.head].includes(sha));
+    return sha===request.merged ? first : current;
+  }});
+  const [proof] = await verify({...first,result:snapshotDigest(git("show",epic.head+":a"))});
+  assert.equal(proof.input,request.merged);
+  assert.equal(proof.approval,11);
+  for (const change of [{plan:"Q"},{stage:"ST-02"},{definition:"c".repeat(64)},{result:"d".repeat(64)},
+      {result:undefined}]) await assert.rejects(verify({...first,...change}),/этапа/);
+  await assert.rejects(verify(undefined),/этапа/);
 });
