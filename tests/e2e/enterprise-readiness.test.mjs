@@ -486,6 +486,8 @@ async function singleHistory(t,{separate=false,review}={}) {
       facts.onGet?.(url);
       if (!url) return {id:7,web_url:project};
       if (url==='/repository/branches/epic') return {name:'epic',commit:{id:requests.at(-1).sha}};
+      if (url==='/merge_requests' && query.state==='merged')
+        return query.source_branch==='codex/stage-timer-ST-01'?facts.children:[];
       if (url==='/merge_requests') return [{iid:42,state:'opened',project_id:7,source_project_id:7,
         target_project_id:7,source_branch:'epic',target_branch:'next',sha:requests.at(-1).sha}];
       if (url==='/repository/branches/next') return {name:'next',commit:{id:requests.at(-1).sha}};
@@ -496,7 +498,7 @@ async function singleHistory(t,{separate=false,review}={}) {
       if (url.endsWith('/approvals')) return {iid,project_id:7,sha,approved:facts.revoked!==iid,approved_by:[].concat(facts.reviewers?.[iid]??facts.reviewer??12).map(id=>({user:{id}}))};
       if (url.startsWith('/pipelines/')) return {id:iid,sha,source:'merge_request_event',ref:'refs/merge-requests/'+iid+'/head',status:'success',project_id:7};
       return {iid,web_url:project+'/-/merge_requests/'+iid,project_id:7,source_project_id:7,target_project_id:7,
-        state:'merged',title:'Таймер',draft:false,sha,source_branch:source,target_branch:'next',author:{id:facts[author]},has_conflicts:false,
+        state:'merged',title:'Таймер',draft:false,sha,source_branch:source,target_branch:facts.targets?.[iid]??'next',author:{id:facts[author]},has_conflicts:false,
         merge_commit_sha:null,squash_commit_sha:null,diff_refs:{head_sha:sha,start_sha:start,base_sha:start},head_pipeline:{id:iid,sha,status:'success'}};
     }});
   const api=createPlanStage({root,provider,hooks:{classify:path=>path.startsWith('docs/feature-assets/')?'Описание':null}});
@@ -581,7 +583,7 @@ async function switchDelivery(t,edit=text=>text) {
     change(body.replace('!2 '+merged,'!3 '+next));
     return next;
   };
-  return {ready,facts,provider,first,merged,updated,api,id,stage,root,start,correct};
+  return {ready,facts,provider,first,merged,updated,api,id,stage,root,start,correct,git,write,merge,report,header,path};
 }
 
 test('Перенос в Epic сохраняет проверенное ревью только для разрешённой пары редакций',async t=>{
@@ -941,4 +943,43 @@ test('Новый этап расширяет общую проверку без 
   assert.equal(matches({criterion:'Запись'}),false);
   assert.equal(matches({...extended,body:'Удалить'}),false);
   assert.equal(matches({...extended,requirement:'FR-02'}),false);
+});
+
+test('Epic без закрывающего коммита допускает следующий этап только после проверенного слияния',async t=>{
+  const {id,stage,root,git,write,merge,report,header,merged,provider,facts,path}=await switchDelivery(t);
+  const source='codex/stage-timer-ST-01';
+  write('client.js','export const a = 1;\n');
+  write(report+stage+'.md',header+'- ID шага — ST-01\n- Оценка — +1/−0 = 1. Факт — +1/−0 = 1\n'+
+    '- MR плана — [!2]('+project+'/-/merge_requests/2), SHA '+merged+'\n');
+  const sha=merge(source,'stageAuthor');
+  git('update-ref','refs/remotes/origin/epic',sha);
+  const body=readFileSync(join(root,path),'utf8');
+  write('test.log','Passed');
+  const evidence={records:[{plan:id,stage,source:'gitlab',revision:revision(body),check:'CHECK-01',input:sha,
+    log:'test.log',digest:revision('Passed'),author:'Reviewer',limitations:[],result:'passed'}]};
+  const api=createPlanStage({root,hooks:{deliveryTransition:()=>true,classify:file=>file.startsWith('docs/')?'Описание':null},
+    provider:createGitlabProvider({project,get:provider.get,currentUser:provider.currentUser,mergeCompletesStage:true})});
+  facts.targets={3:'epic'};
+  const child=await provider.get('/merge_requests/3');
+  facts.children=[child];
+  const ready=()=>api.readiness(id,{stage:'ST-02',evidence});
+  const result=await ready();
+  assert.equal(result.readiness,'READY',JSON.stringify(result));
+  const next=await api.verifiedNext(id,evidence);
+  assert.equal(next.next,'ST-02',JSON.stringify(next));
+  assert.equal((await api.readiness(id,{stage,evidence})).readiness,'BLOCKED');
+  assert.equal(git('rev-parse','HEAD'),sha);
+  assert.equal(readFileSync(join(root,path),'utf8'),body);
+  const legacy=createPlanStage({root,provider,hooks:{deliveryTransition:()=>true}});
+  assert.notEqual((await legacy.readiness(id,{stage:'ST-02',evidence})).readiness,'READY');
+  facts.reviewers[3]=10;
+  assert.notEqual((await ready()).readiness,'READY');
+  facts.reviewers[3]=12;
+  facts.revoked=3;
+  assert.notEqual((await ready()).readiness,'READY');
+  facts.revoked=undefined;
+  for (const children of [[],[child,child],[{...child,target_branch:'next'}],[{...child,state:'opened'}]]) {
+    facts.children=children;
+    assert.notEqual((await ready()).readiness,'READY');
+  }
 });

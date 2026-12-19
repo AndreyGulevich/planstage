@@ -6,7 +6,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { posix } from 'node:path';
 import { git, requireRoot, resolveCommit, resolveBranch } from '../git/snapshot.mjs';
 import { activePath, approvalHistory, deliveryTransition, commitOrder, historicalApproval, stageHistory } from './enterprise-proof.mjs';
-import { confirmed, inspectPlan } from '../validation/plan.mjs';
+import { amounts, confirmed, inspectPlan } from '../validation/plan.mjs';
 import { measureChanges } from '../git/size.mjs';
 import { witness } from '../providers/manual.js';
 import {
@@ -97,8 +97,39 @@ function mockups(root, dir, plan, info, stage, ref, { baseSha, head, project }) 
 export function stageHeader(info,id) {
   return card(info.parts[18],id).split('#### 18.2.')[0].replace(/^- Проверенная редакция — .*$/gm,'');
 }
+// Только кандидаты для штатной проверки поставки. Не меняем документ и его revision.
+export async function discoverEpicStages(storage,plan,info,provider) {
+  const {epic,delivery}=info.strategy;
+  if (!epic || delivery!=='mr' || !info.ownership || provider?.type!=='gitlab' ||
+      provider.mergeCompletesStage!==true || info.errors.length) return;
+  const dir=storage.owners.get(plan.scope).assets+'/'+plan.slug+'/mr/';
+  const tip=resolveBranch(storage.root,'refs/remotes/origin/'+epic);
+  const files=new Set(text(storage.root,'ls-tree','-rz','--name-only',tip,'--',':(literal)'+dir).split('\0'));
+  for (const [id,step] of info.steps) {
+    const path=dir+id+'.md';
+    if (!files.has(path)) continue;
+    if (!['Pending','In progress','InProgress','Review'].includes(step.status)) continue;
+    const source=storage.stage.replaceAll('{slug}',plan.slug).replaceAll('{stage}',id);
+    const matches=await provider.get('/merge_requests',{
+      scope:'all',state:'merged',source_branch:source,target_branch:epic,per_page:2,
+    });
+    check(Array.isArray(matches) && matches.length<=1,'Нужна однозначная поставка '+id+'.');
+    if (!matches.length) continue;
+    const mr=matches[0];
+    const sha=mr.merge_commit_sha??mr.squash_commit_sha??mr.sha;
+    check(mr.state==='merged' && mr.source_branch===source && mr.target_branch===epic &&
+      Number.isSafeInteger(mr.iid) && mr.iid>0 && typeof sha==='string' && /^[a-f0-9]{40}$/.test(sha),'Другой MR этапа.');
+    const passport=markdown(text(storage.root,'show',sha+':'+path)).find(s=>s.title==='Паспорт');
+    const [,fact]=amounts(passport?.body.split('\n').find(line=>line.startsWith('- Оценка — '))??'');
+    check(fact,'Нет измерения в паспорте '+id+'.');
+    info.steps.set(id,{...step,status:'Merged',mr:'!'+mr.iid,fact,
+      discovered:{iid:mr.iid,sha,stage:id,source}});
+  }
+}
+
 function stageReference(info, id, source, project) {
   const step = info.steps.get(id);
+  if (step.discovered) return step.discovered;
   const header = stageHeader(info,id);
   check(confirmed(info,id),'Не подтверждена карточка этапа '+id);
   if (info.strategy.delivery === 'commit') {
@@ -293,9 +324,9 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
   // Доказательства этапов поступают из отдельной проверки серии.
   const series = delivered && final && options.seriesOnly === true;
   const deps = series ? new Set() : dependencies(info,info.steps.get(stage));
-  const reviewStages=info.ownership && parsed.plan.composition.review.stage==='required';
   if (info.ownership && !delivered) {
-    const {stages,composition,stageFiles}=parsed.plan;
+    const {composition,stageFiles}=parsed.plan;
+    const stages=parsed.plan.stages.map(s=>info.steps.get(s.id)?.discovered?{...s,status:'Merged'}:s);
     const verdict=admit({plan:plan.id,stage,actor:String(info.ownership.owner),
       basis:{...composition.execution,actors:composition.actors,stages},files:stageFiles[stage]??[]},
       {state:{assignments:[]}});
@@ -309,6 +340,8 @@ export async function verifyEnterprise(storage, plan, info, provider, options, g
     }
   }
   if (delivered && !series) deps.add(stage);
+  const reviewStages=info.ownership && (parsed.plan.composition.review.stage==='required' ||
+    [...deps].some(id=>info.steps.get(id)?.discovered));
   const items = new Map();
   const unique = new Set([ref.sha]);
   for (const id of deps) {
@@ -452,6 +485,8 @@ export async function readiness(storage, plan, options, provider, resume=false) 
       resume && info.ownership && step.status==='Blocked'),
       'План или шаг вне доступного состояния.');
     check(!info.errors.length && info.slug === plan.slug,'Нарушена структура плана.');
+    await discoverEpicStages(storage,plan,info,provider);
+    check(!info.steps.get(stage).discovered,'Для этапа уже слит дочерний MR.');
     const guards=[];
     const facts = await verifyEnterprise(storage,plan,info,provider,{
       stage,evidence:options.evidence,base:options.base,targetBranch:options.targetBranch,

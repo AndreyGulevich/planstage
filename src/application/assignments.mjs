@@ -51,7 +51,9 @@ export async function inspect(env,input,snapshot,{replace=false,guards,proofs,ta
     : await checkTransition(env,{...input,stage:undefined},plan,"publish",doc.revision,undefined,undefined,doc);
   if (approval.status!=="READY") return approval;
   const category=env.settings.composition?.actors?.[actor];
-  const {verified,guard}=await decisionsFor(env.storage,env.settings,env.provider,doc,input.evidence);
+  const {verified,guard,plan:checked}=await decisionsFor(env.storage,env.settings,env.provider,doc,input.evidence);
+  const execution=ownership && plan.strategy.epic && env.provider?.mergeCompletesStage===true
+    ? {...basis,stages:checked.stages} : basis;
   // Закрытый этап не попадает в обычную проверку готовности. При снятии
   // блокировки проверяем его согласование и поставки до разрешения записи.
   const resume=target && plan.stages.find(s=>s.id===target)?.status==="Blocked";
@@ -71,7 +73,7 @@ export async function inspect(env,input,snapshot,{replace=false,guards,proofs,ta
   const stages=candidates.map(s=>{
     const choice=verified.get(s.id);
     proofs?.set(s.id,choice);
-    let status=admit({plan:id,stage:s.id,basis,actor,category,coordinated,files:s.files,replace:replace&&s.id===input.stage},snapshot);
+    let status=admit({plan:id,stage:s.id,basis:execution,actor,category,coordinated,files:s.files,replace:replace&&s.id===input.stage},snapshot);
     if (pending(state,id,s.id)) status=blocked("WRITE_IN_PROGRESS");
     else if (!choice) status=unknown("STAGE_UNKNOWN");
     else if (choice.status!=="READY" &&

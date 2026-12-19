@@ -17,7 +17,7 @@ import { inspectWitness, witness } from "../providers/manual.js";
 import { Blocked, type createGitlabProvider } from "../providers/gitlab.mjs";
 import { ids, inspectPlan, confirmed } from "../validation/plan.mjs";
 import { contractProject } from "../validation/contracts.mjs";
-import { verifyEnterprise, stageHeader } from "./readiness.mjs";
+import { discoverEpicStages, verifyEnterprise, stageHeader } from "./readiness.mjs";
 
 type Doc = { id: string; slug: string; text: string; path: string; revision: string };
 type Policy = { version?: number; schema?: string; workflow?: Data; provider?: Data; git?: Data };
@@ -120,7 +120,7 @@ function stagesOf(info: Info): Stage[] {
     .map(({ id, checks, status, mr }) => {
       const header = stageHeader(info,id);
       const merged = header.match(/\b[a-f0-9]{40}\b/g);
-      const declared = status === "Committed" ? mr : status === "Merged" && merged?.length === 1 ? merged[0] : undefined;
+      const declared = info.steps.get(id)?.discovered?.sha ?? (status === "Committed" ? mr : status === "Merged" && merged?.length === 1 ? merged[0] : undefined);
       return { id, checks: checks ?? [], stageStatus:status, declared,
         ...(status === "Merged" && {mr:mr?.match(/!\d+/)?.[0]}) };
     });
@@ -240,6 +240,7 @@ async function evaluate(
     }
   }
   const info = portable ? undefined : inspectPlan({ plan: doc.text, mode: "draft", checkContracts:true }, project);
+  if (info) await discoverEpicStages(project,doc,info,provider);
   const { stages, checks } = info
     ? { stages: stagesOf(info), checks: info.checks }
     : portableStages(portable!, doc.text, final);
@@ -327,7 +328,7 @@ async function evaluate(
     if (mode !== "manual" && (!stage.declared || repeated.has(stage.declared)))
       return fail("Нужно отдельное свидетельство поставки этапа");
     if (!source) return fail("Неподдерживаемая политика поставки", "UNKNOWN");
-    if (!portable && (!info || info.errors.length || !confirmed(info, stage.id))) return fail("Нет записи о поставке этапа");
+    if (!portable && (!info || info.errors.length || (!info.steps.get(stage.id)?.discovered && !confirmed(info, stage.id)))) return fail("Нет записи о поставке этапа");
     if (!stage.checks.length) return fail("Нет привязанных CHECK");
     const evidence: DeliveryRecord[] = [];
     const issues: CheckIssue[] = [];

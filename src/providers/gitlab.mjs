@@ -49,11 +49,12 @@ function pageBody(rows, headers, page) {
 /** Пользовательский get обязан возвращать полные страницы до последней
  * либо отклонять запрос, если полнота не подтверждена.
  * @param {{project:string, jobToken?:string, readToken?:string, fetch?:typeof globalThis.fetch,
- * timeout?:number, get?:(path:string, query:any, options:any)=>Promise<any>,
+ * mergeCompletesStage?:boolean, timeout?:number, get?:(path:string, query:any, options:any)=>Promise<any>,
  * currentUser?:()=>Promise<{id:number}>}} options */
 export function createGitlabProvider({
   project,
   jobToken,
+  mergeCompletesStage=false,
   readToken,
   fetch = globalThis.fetch,
   timeout = 15000,
@@ -124,7 +125,7 @@ export function createGitlabProvider({
     known(id(user?.id));
     return {id:user.id};
   };
-  return { type: /** @type {const} */ ('gitlab'), project, get,
+  return { type: /** @type {const} */ ('gitlab'), project, get, mergeCompletesStage,
     ...(currentUser && {currentUser}),
     async branchHead(name) {
       const branch = await get('/repository/branches/' + encodeURIComponent(name));

@@ -82,6 +82,18 @@ export async function decisionsFor(project: Project, config: Input[1], provider:
     throw Error("Проверьте доказательства и перечитайте редакцию плана");
   });
   config = project.policy(plan);
+  const verifiedMerges=new Set<string>();
+  if (info && plan.strategy.epic && provider && "mergeCompletesStage" in provider && provider.mergeCompletesStage===true) {
+    for (const step of report.steps) {
+      if (step.status!=="READY" || step.stageStatus!=="Merged") continue;
+      const stage=plan.stages.find(s=>s.id===step.id);
+      if (stage && stage.status!=="Merged") {
+        verifiedMerges.add(step.id);
+        stage.status="Merged";
+        info.steps.get(step.id).status="Merged";
+      }
+    }
+  }
   const results = evaluateEligibility(plan,doc.revision,report);
   const policy = startPolicy(config, !!project.portable);
   const verified = new Map<string,ReturnType<typeof finish>>();
@@ -105,12 +117,12 @@ export async function decisionsFor(project: Project, config: Input[1], provider:
     verified.set(stage, finish(stage,facts));
   }
   if (info) guard();
-  return {plan,info,report,verified,guard};
+  return {plan,info,report,verified,guard,verifiedMerges};
 }
 
 export async function graph(project: Project, config: Input[1], provider: Input[2], doc: Input[3], options?: Input[4]) {
   const { text, revision } = doc;
-  const { plan, info, report, verified } = await decisionsFor(project,config,provider,doc,options);
+  const { plan, info, report, verified, verifiedMerges } = await decisionsFor(project,config,provider,doc,options);
   const { id, status, stages, decisions } = plan;
   const card = cards(text);
   const result = progress(report);
@@ -122,7 +134,7 @@ export async function graph(project: Project, config: Input[1], provider: Input[
   }
   const nodes = active.map(s => {
     const proof = result.stage(s);
-    const blocked: string[] = info ? availability(info, info.steps.get(s.id), project).blocked : [
+    const blocked: string[] = info ? availability(info, info.steps.get(s.id), project, verifiedMerges).blocked : [
       ...proof.unverifiedDependencies,
       ...(status === "active" ? [] : [status]),
       ...(["Blocked", "Group", "Merged", "Committed", "Accepted"].includes(s.status) ? [s.status] : []),

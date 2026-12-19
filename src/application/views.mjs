@@ -2,8 +2,8 @@ import { rows } from '../markdown/sections.mjs';
 import { confirmed, ids, inspectPlan } from '../validation/plan.mjs';
 import { parseDocument } from '../markdown/parser.mjs';
 
-export function availability(info, step, config) {
-  const blocked = step.deps.filter((id) => !confirmed(info, id));
+export function availability(info, step, config, verifiedMerges = new Set()) {
+  const blocked = step.deps.filter((id) => !verifiedMerges.has(id) && !confirmed(info, id));
   if (!config?.local && (!/!\d+/.test(info.planning) || !/\b[a-f0-9]{40}\b/.test(info.planning)))
     blocked.unshift('Нет записи о слиянии плана');
   if (info.status !== 'active') blocked.push(info.status);
