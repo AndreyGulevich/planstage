@@ -384,3 +384,127 @@ test("CI, голос и слияние требуют существующего
   const proof = await review("2024-02-29T23:59:59.999Z","2024-02-29T19:00:00-05:00","2024-03-01T03:00:01+03:00");
   assert.equal(proof.approval,11);
 });
+
+test("GitLab CE: ответы не задают порядок голосов и не меняют принадлежность MR", async t => {
+  const {api,request,notes,date}=fixture(t);
+  const comment={...notes[0],id:15,system:false,created_at:date(2)};
+  notes.push(comment);
+  assert.equal((await delivery.reviewedMerge(api,request)).reviewer,6);
+  comment.system=true;
+  await assert.rejects(delivery.reviewedMerge(api,request));
+  comment.system=false;
+  comment.noteable_id=77;
+  await assert.rejects(delivery.reviewedMerge(api,request));
+});
+
+test("Служебное изменение требует точного родителя, файла и содержимого", async t => {
+  const {api,epic,git,commit}=fixture(t);
+  const parent=epic.head;
+  epic.head=commit("plan.md","ready");
+  const rule={parent,commit:epic.head,path:"plan.md",blob:git("rev-parse","HEAD:plan.md")};
+  const run=(...records)=>delivery.verifyEpic(api,{...epic,records});
+  assert.equal((await run(rule)).length,1);
+  await assert.rejects(run(rule,rule));
+  await assert.rejects(run({...rule,blob:git("rev-parse","HEAD:a")}));
+  await assert.rejects(run({...rule,parent:epic.base}));
+  writeFileSync(join(epic.root,"a"),"unexpected");
+  git("commit","-qam","extra","--amend");
+  epic.head=git("rev-parse","HEAD");
+  await assert.rejects(run({...rule,commit:epic.head}));
+});
+
+test("Два конфликта требуют точного набора решений независимо от порядка", async t => {
+  const {api,epic,git,commit}=fixture(t);
+  const parent=commit("plan.md","done");
+  const record={parent:epic.head,commit:parent,path:"plan.md",blob:git("rev-parse","HEAD:plan.md")};
+  git("switch","-q","main");
+  commit("plan.md","new");
+  epic.targetHead=commit("a","base update");
+  git("switch","-q","epic");
+  assert.throws(()=>git("merge","--no-edit","main"));
+  writeFileSync(join(epic.root,"plan.md"),"both");
+  git("add","plan.md");
+  epic.head=commit("a","resolved");
+  const rules=["plan.md","a"].map(path=>({path,parent,incoming:epic.targetHead,blob:git("rev-parse","HEAD:"+path)}));
+  const run=(...resolutions)=>delivery.verifyEpic(api,{...epic,records:[record],resolutions});
+  assert.equal((await run(...rules)).length,1);
+  await assert.rejects(run(rules[0]));
+  await assert.rejects(run(rules[0],rules[0]));
+  await assert.rejects(run(...rules,{...rules[0],path:"other"}));
+});
+
+test("Токен задания проверяет только объявленный MR без approvals и versions", async t=>{
+  const {api,request,base,head,notes}=fixture(t);
+  const calls=[];
+  const get=delivery.jobReader({project:api.project,async get(path,query) {
+    calls.push(path);
+    if(path==="/repository/branches") {
+      assert.equal(query.regex,"^release\\.1$");
+      return [{name:"release.1",commit:{id:base},protected:true}];
+    }
+    if(path.endsWith("approvals")) throw Error("Нет доступа");
+    return api.get(path,query);
+  }},{root:request.root,projectId:1,merges:[request]});
+  assert.equal((await get("/repository/branches/release.1")).protected,true);
+  assert.deepEqual(await get("/repository/merge_base",{"refs[]":[base,head]}),{id:base});
+  assert.equal((await get("/merge_requests/2/approvals")).sha,head);
+  assert.ok(!calls.some(path=>/approvals|versions/.test(path)));
+  await assert.rejects(get("/merge_requests/3/approvals"),/Нет доступа/);
+  notes.length=0;
+  await assert.rejects(get("/merge_requests/2/approvals"));
+});
+
+test("Отдельное ревью подтверждает только указанную редакцию после слияния",async t=>{
+  const {api,request,mr,notes,jobs,date,commit,git}=fixture(t);
+  notes.length=0;
+  const path="review.json", start=request.merged;
+  const marker=JSON.stringify({projectId:1,iid:2,head:mr.sha,merged:start})+"\n";
+  const head=commit(path,marker);
+  const run={...mr.head_pipeline,id:7,ref:"refs/merge-requests/4/head",sha:head,created_at:date(6)};
+  const second={...mr,id:40,iid:4,web_url:api.project+"/-/merge_requests/4",source_branch:"review",
+    author:{id:9},sha:head,merged_at:date(9),head_pipeline:run,squash_commit_sha:null,
+    diff_refs:{head_sha:head,start_sha:start}};
+  const vote={id:77,noteable_type:"MergeRequest",noteable_id:40,noteable_iid:4,project_id:1,
+    created_at:date(7),system:true,imported:false,body:"approved this merge request",author:{id:8}};
+  const events=[vote];
+  const reader={project:api.project,async get(endpoint,query) {
+    if(endpoint==="/merge_requests/4") return second;
+    if(endpoint==="/merge_requests/4/notes") return events;
+    if(endpoint==="/pipelines/7/jobs") return [{...jobs[0],id:99,pipeline:run,commit:{id:run.sha}}];
+    return api.get(endpoint,query);
+  }};
+  const repeatReview={iid:4,source:"review",target:"epic",path,merged:head,jobs:["test"]};
+  const verify=()=>delivery.reviewedMerge(reader,{...request,repeatReview});
+  await assert.rejects(delivery.reviewedMerge(reader,request));
+  const proof=await verify();
+  assert.equal(proof.reviewMR,4);
+  assert.equal(proof.input,start);
+  assert.equal(proof.approval,77);
+  for(const id of [5,9]) {
+    vote.author.id=id;
+    await assert.rejects(verify());
+  }
+  vote.author.id=8;
+  events.unshift({...vote,id:78,created_at:date(8),body:"unapproved this merge request"});
+  await assert.rejects(verify());
+  events.shift();
+  const wrong=commit(path,marker.replace('"iid":2','"iid":3'));
+  second.sha=run.sha=second.diff_refs.head_sha=repeatReview.merged=wrong;
+  await assert.rejects(verify());
+  assert.equal(git("rev-parse","HEAD"),wrong);
+});
+
+test("GitLab CE дополняет пару идентификаторов только для действующего голоса",async t=>{
+  const {api,notes,date}=fixture(t);
+  const path="/merge_requests/2/approvals";
+  const data={approved:true,approved_by:[{user:{id:6},approved_at:date(1)}]};
+  const reader=delivery.communityReader({project:api.project,async get(p,q) {
+    return p===path ? data : api.get(p,q);
+  }},1);
+  assert.deepEqual(await reader(path),{...data,iid:2,project_id:1});
+  notes.unshift({...notes[0],id:33,created_at:date(3),body:"unapproved this merge request"});
+  await assert.rejects(reader(path));
+  notes.shift();
+  notes[0].noteable_iid=3;
+  await assert.rejects(reader(path));
+});

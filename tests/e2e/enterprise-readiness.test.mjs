@@ -553,7 +553,7 @@ async function singleHistory(t,{separate=false,review}={}) {
     write(path,active);
     return active;
   };
-  return {api,id,stage,facts,transfer,deliver,current,git,change:text=>write(path,text),
+  return {api,id,stage,facts,transfer,deliver,current,raw,git,change:text=>write(path,text),
     provider,root,write,merge,path,branch,report,header,link,first};
 }
 
@@ -572,7 +572,16 @@ async function switchDelivery(t,edit=text=>text) {
   const api=createPlanStage({root,provider,hooks:{deliveryTransition:()=>facts.allowed!==false}});
   const start=operationId=>api.write(id,{stage,operationId,revision:api.locate(id).revision,
     section:'17',input:api.model(id).plan.sections.stages.replace('Pending','In progress')});
-  return {ready,facts,provider,first,merged,updated,api,id,stage,root,start};
+  const correct=()=>{
+    const body=updated.replace('!1 '+first,'!2 '+merged).replace('Открытых вопросов нет.','Сверить итоговую сборку.');
+    change(body);
+    write(report+'plan.md',header+'- Операция — корректировка\n- MR плана — [!2]('+project+'/-/merge_requests/2), SHA '+merged+'\n');
+    const next=merge(branch,'author',body);
+    git('update-ref','refs/remotes/origin/epic',next);
+    change(body.replace('!2 '+merged,'!3 '+next));
+    return next;
+  };
+  return {ready,facts,provider,first,merged,updated,api,id,stage,root,start,correct};
 }
 
 test('Перенос в Epic сохраняет проверенное ревью только для разрешённой пары редакций',async t=>{
@@ -864,4 +873,72 @@ test('После передачи прежняя редакция не даёт 
   const outcome=await api.transition(id,'block',{revision:revision(current),reason:'Стоп'});
   assert.notEqual(outcome.status,'READY');
   assert.equal(api.locate(id).text,current);
+});
+
+test('Синхронизация переносит только согласованное описание через второго родителя',async t=>{
+  const {epicPlanHistoryStart}=await import('../../dist/application/enterprise-proof.mjs');
+  const {root,git,save}=repo(t);
+  const base=save('start');
+  const approved=save('report');
+  git('switch','-qc','epic',base);
+  save('stage');
+  git('merge','--no-edit','main');
+  const sync=git('rev-parse','HEAD');
+  const tip=save('note');
+  const visited=[];
+  const verify=()=>epicPlanHistoryStart(root,approved,approved,tip,'report',sha=>visited.push(sha));
+  assert.equal(verify(),sync);
+  assert.deepEqual(visited,[sync]);
+  git('switch','-qc','other',sync);
+  writeFileSync(join(root,'report'),'changed');
+  git('commit','-qam','edit','--amend');
+  const wrong=git('rev-parse','HEAD');
+  assert.throws(()=>epicPlanHistoryStart(root,approved,approved,wrong,'report',()=>{}));
+});
+
+test('Пересборка плана сохраняет запись в эпике и добавление следующего этапа',async t=>{
+  const {root,raw}=await singleHistory(t);
+  const {gitlabDelivery,rebuild}=await import('planstage');
+  const {edit}=await import('../../dist/markdown/entities.mjs');
+  const step=(title,file)=>({title,files:[{path:file,added:1,deleted:0}],
+    chains:[['IM-01','US-01','FR-01','Нет','CHECK-01']]});
+  const update=(text,key,input)=>rebuild(edit({text,slug:'timer'},'ST',key,input).text);
+  const base=update(raw,undefined,step('Запуск','timer.js'));
+  const epic=update(base,'ST-01',{status:'Review'});
+  const target=update(base,undefined,step('Остановка','stop.js'));
+  const result=gitlabDelivery.mergePlan(root,{base,epic,target});
+  assert.equal(result,update(target,'ST-01',{status:'Review'}));
+  assert.throws(()=>gitlabDelivery.mergePlan(root,{base,epic,target:update(base,'ST-01',{status:'Blocked'})}));
+  assert.throws(()=>gitlabDelivery.mergePlan(root,{base,epic:epic.replace('<!-- plan:17 ','<!-- plan:17 0'),target}));
+});
+
+test('Новая корректировка не получает чужое одобрение перехода и сохраняет его в истории',async t=>{
+  const {ready,correct,first,merged,facts}=await switchDelivery(t);
+  const next=correct();
+  const allow=input=>input.previous===first && input.merged===merged;
+  const result=await ready(allow);
+  assert.equal(result.readiness,'READY',JSON.stringify(result));
+  assert.equal(result.deliveryReview,undefined);
+  assert.deepEqual(result.deliveryReviews.map(row=>[row.number,row.planTargetSha]),[[2,next]]);
+  facts.revoked=1;
+  assert.notEqual((await ready(allow)).readiness,'READY');
+});
+
+test('Новый этап расширяет общую проверку без подмены поставленной карточки', async () => {
+  const {sameDeliveredStage}=await import('../../dist/application/readiness.mjs');
+  function plan({extra=false,criterion='Чтение',body='Прочитать',requirement='FR-01'}={}) {
+    const steps=new Map([['ST-01',{checks:['CHECK-01']}]]);
+    if (extra) steps.set('ST-02',{checks:['CHECK-01']});
+    const links=extra?'ST-01, ST-02':'ST-01';
+    const raw='### ST-01\n'+body+(extra?'\n<!-- source:ST-02 -->\n### ST-02\nЗаписать':'');
+    const registry='| CHECK-01 | Доступ | '+requirement+' | US-01 | '+links+' | Pending |';
+    return {steps,sections:[{title:'18. Этапы',raw}],
+      parts:{15:registry+'\n- [ ] CHECK-01: '+criterion}};
+  }
+  const matches=options=>sameDeliveredStage(plan(),plan(options),'ST-01');
+  const extended={extra:true,criterion:'Чтение и запись'};
+  assert.equal(matches(extended),true);
+  assert.equal(matches({criterion:'Запись'}),false);
+  assert.equal(matches({...extended,body:'Удалить'}),false);
+  assert.equal(matches({...extended,requirement:'FR-02'}),false);
 });

@@ -1,10 +1,13 @@
 import { readHeader } from '../core/diagnostics.js';
-import { git, resolveCommit } from '../git/snapshot.mjs';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { rebuild } from '../markdown/derived.mjs';
+import { comparisonDirectory, git, resolveCommit } from '../git/snapshot.mjs';
 import { requireEvidence as check } from '../providers/gitlab.mjs';
 import { historicalPlan } from '../markdown/directory.js';
 import { folder } from '../markdown/render.js';
 import { markdown } from '../markdown/parser.mjs';
-import { revision } from '../markdown/entities.mjs';
+import { blocks, revision } from '../markdown/entities.mjs';
 import { fieldsOf } from '../validation/documents.mjs';
 import { agreement, firstApproval, matchesTransition, ownerTransfer } from '../validation/snapshot.mjs';
 import { amounts, inspectPlan } from '../validation/plan.mjs';
@@ -96,6 +99,25 @@ function changed(root, from, to, paths) {
   return list ? list.split('\n') : [];
 }
 
+// A reviewed revision can enter an existing epic through its second parent.
+// Start the first-parent audit at that integration, never at the unrelated fork.
+export function epicPlanHistoryStart(root, approved, target, tip, report, inspect) {
+  if (approved === tip) return approved;
+  const chain=run(root,'rev-list','--first-parent','--parents',approved+'..'+tip)
+    .split('\n').map(line=>line.split(' '));
+  if (chain.at(-1)?.[1]===approved) return approved;
+  for (const [commit,parent,incoming,extra] of chain.reverse()) {
+    if (!incoming || extra || run(root,'merge-base',approved,incoming)!==approved) continue;
+    ancestor(root,incoming,target);
+    check(run(root,'merge-base',approved,parent)!==approved &&
+      blob(root,commit,report)===blob(root,approved,report),
+      'Синхронизация Epic изменила согласованное описание.');
+    inspect(commit);
+    return commit;
+  }
+  throw Error('Не подтверждена синхронизация согласованной редакции в Epic.');
+}
+
 export function approvalHistory(storage, plan, info, capture, dir, until, defer=false) {
   const {root} = storage;
   const {planText, sources:[source]} = capture;
@@ -163,9 +185,12 @@ export function approvalHistory(storage, plan, info, capture, dir, until, defer=
   }
   const verifying = path.replace('/active/','/verifying/');
   for (const tip of new Set([planTargetSha,targetSha])) {
-    for(const sha of changed(root,approved,tip,[report]))
+    const start=tip!==planTargetSha && info.strategy.epic
+      ? epicPlanHistoryStart(root,approved,planTargetSha,tip,report,sha=>inspect(document(root,sha,path)))
+      : approved;
+    for(const sha of changed(root,start,tip,[report]))
       check(metadata(root,sha,report,plan.id).get('Операция') === 'lifecycle','Устаревшая редакция плана.');
-    for(const sha of changed(root,approved,tip,[path,folder(path),verifying,folder(verifying)]))
+    for(const sha of changed(root,start,tip,[path,folder(path),verifying,folder(verifying)]))
       inspect(document(root,sha,path));
   }
   const prior = inspect(document(root,targetSha,path));
@@ -229,4 +254,33 @@ export function historicalApproval(root, plan, capture, dir, before) {
   check(document(root,source.mergedSha,path) === planText && document(root,source.headSha,path) === planText &&
     ['создание','корректировка'].includes(operation),'Не подтверждено прежнее согласование.');
   return planText;
+}
+
+// Merge authored content only. Never resolve a conflict in an authored card by choosing a side.
+/** @param {string} root @param {{base:string, epic:string, target:string}} inputs */
+export function mergePlan(root, {base,epic,target}) {
+  const keys=['2','17','19'];
+  const canonical=blocks(target);
+  const dir=comparisonDirectory();
+  try {
+    const paths=[epic,base,target].map((body,index)=>{
+      const markers=blocks(body);
+      check(markers.has('17') && rebuild(body)===body,'Нужен проверенный план с дорожной картой.');
+      for (const key of keys)
+        check(markers.has(key)===canonical.has(key),'Изменился формат плана.');
+      for (const block of [...markers.values()].reverse()) {
+        if (!keys.includes(block.key)) continue;
+        const ref=canonical.get(block.key);
+        check(block.kind==='plan' && ref.kind==='plan','Изменился тип раздела.');
+        body=body.slice(0,block.from)+target.slice(ref.from,ref.to)+body.slice(block.to);
+      }
+      const path=join(dir,String(index));
+      writeFileSync(path,body);
+      return path;
+    });
+    const output=git(root,['merge-file','-p',...paths],{},{strict:true});
+    return rebuild(new TextDecoder('utf-8',{fatal:true}).decode(output));
+  } finally {
+    rmSync(dir,{recursive:true,force:true});
+  }
 }
